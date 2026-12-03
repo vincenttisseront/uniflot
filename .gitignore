@@ -1,0 +1,13 @@
+.env
+.secrets/
+*.exe
+bin/
+dist/
+node_modules/
+.nuxt/
+.output/
+.DS_Store
+*.log
+coverage/
+gateway/gateway
+fake-ollama/fake-ollama
