@@ -39,7 +39,24 @@ type KeyScope string
 
 const (
 	ScopeFleet  KeyScope = "fleet"
+	ScopeGroup  KeyScope = "group"
 	ScopeModels KeyScope = "models"
+)
+
+type KeyStatus string
+
+const (
+	KeyActive    KeyStatus = "active"
+	KeySuspended KeyStatus = "suspended"
+	KeyRevoked   KeyStatus = "revoked"
+)
+
+type Role string
+
+const (
+	RoleAdmin    Role = "administrateur"
+	RoleOperator Role = "operateur"
+	RoleChat     Role = "utilisateur_chat"
 )
 
 type Host struct {
@@ -124,13 +141,57 @@ type ModelRoutingOverride struct {
 }
 
 type ClientKey struct {
-	ID               string    `json:"id"`
-	Label            string    `json:"label"`
-	KeyValue         string    `json:"-"`
-	Scope            KeyScope  `json:"scope"`
-	AllowedModels    []string  `json:"allowed_models"`
-	AllowedServices  []string  `json:"allowed_services"` // MCP services; empty + non-fleet = denied
-	CreatedAt        time.Time `json:"created_at"`
+	ID              string     `json:"id"`
+	Label           string     `json:"label"`
+	KeyValue        string     `json:"-"`
+	Fingerprint     string     `json:"fingerprint"`
+	Scope           KeyScope   `json:"scope"`
+	Status          KeyStatus  `json:"status"`
+	RPMLimit        int        `json:"rpm_limit"`
+	AllowedModels   []string   `json:"allowed_models"`
+	AllowedServices []string   `json:"allowed_services"` // MCP services; empty + non-fleet = denied
+	AllowedGroups   []string   `json:"allowed_groups"`   // capacity group names / ids for scope=group
+	SuspendedAt     *time.Time `json:"suspended_at,omitempty"`
+	RevokedAt       *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+type LocalUser struct {
+	ID           string    `json:"id"`
+	Username     string    `json:"username"`
+	PasswordHash string    `json:"-"`
+	Role         Role      `json:"role"`
+	Enabled      bool      `json:"enabled"`
+	Emergency    bool      `json:"emergency"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+type AuditEvent struct {
+	ID            string    `json:"id"`
+	CreatedAt     time.Time `json:"created_at"`
+	Actor         string    `json:"actor"`
+	Role          string    `json:"role"`
+	Action        string    `json:"action"`
+	TargetType    string    `json:"target_type"`
+	TargetID      string    `json:"target_id"`
+	Result        string    `json:"result"`
+	Detail        string    `json:"detail,omitempty"`
+	CorrelationID string    `json:"correlation_id,omitempty"`
+}
+
+type RefusalEvent struct {
+	ID            string    `json:"id"`
+	CreatedAt     time.Time `json:"created_at"`
+	Kind          string    `json:"kind"` // client_quota | fleet_saturated | queue_full | suspended_key | revoked_key
+	Reason        string    `json:"reason"`
+	KeyID         string    `json:"key_id"`
+	KeyLabel      string    `json:"key_label"`
+	PublicModel   string    `json:"public_model"`
+	ServiceID     string    `json:"service_id"`
+	HostName      string    `json:"host_name"`
+	HTTPStatus    int       `json:"http_status"`
+	CorrelationID string    `json:"correlation_id"`
 }
 
 // InventoryTTL documents the default retention of a last-known upstream inventory

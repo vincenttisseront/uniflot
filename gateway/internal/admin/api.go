@@ -12,6 +12,8 @@ import (
 	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
 	"github.com/vincenttisseront/uniflot/gateway/internal/connectors"
 	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
+	"github.com/vincenttisseront/uniflot/gateway/internal/oidc"
+	"github.com/vincenttisseront/uniflot/gateway/internal/quota"
 	"github.com/vincenttisseront/uniflot/gateway/internal/router"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 )
@@ -19,28 +21,35 @@ import (
 type API struct {
 	Store      *store.Store
 	Fleet      *router.Fleet
-	Auth       *auth.DemoAuth
+	Auth       *auth.Auth
 	Controller connectors.Controller
 	EnvLabel   string
 	SyncNow    func() error
 	Proxy      *router.Proxy
 	PublicBase string // public gateway base URL for MCP client addresses
+	OIDC       *oidc.Client
+	Limiter    *quota.Limiter
+	OnKeys     func()
 }
 
 func (a *API) Mount(mux *http.ServeMux) {
+	ops := []store.Role{store.RoleAdmin, store.RoleOperator}
+	anyUser := []store.Role{store.RoleAdmin, store.RoleOperator, store.RoleChat}
+
 	mux.HandleFunc("/api/admin/login", a.handleLogin)
-	mux.HandleFunc("/api/admin/me", a.Auth.RequireAdmin(a.handleMe))
-	mux.HandleFunc("/api/admin/overview", a.Auth.RequireAdmin(a.handleOverview))
-	mux.HandleFunc("/api/admin/fleet", a.Auth.RequireAdmin(a.handleFleet))
-	mux.HandleFunc("/api/admin/hosts/", a.Auth.RequireAdmin(a.handleHostRoutes))
-	mux.HandleFunc("/api/admin/sync", a.Auth.RequireAdmin(a.handleSync))
-	mux.HandleFunc("/api/admin/models", a.Auth.RequireAdmin(a.handleModels))
-	mux.HandleFunc("/api/admin/models/", a.Auth.RequireAdmin(a.handleModelRoutes))
-	mux.HandleFunc("/api/admin/routing", a.Auth.RequireAdmin(a.handleRouting))
-	mux.HandleFunc("/api/admin/mcp", a.Auth.RequireAdmin(a.handleMCPList))
-	mux.HandleFunc("/api/admin/mcp/", a.Auth.RequireAdmin(a.handleMCPDetail))
-	mux.HandleFunc("/api/admin/chat/models", a.Auth.RequireAdmin(a.handleChatModels))
-	mux.HandleFunc("/api/admin/chat/completions", a.Auth.RequireAdmin(a.handleChatCompletions))
+	mux.HandleFunc("/api/admin/me", a.Auth.RequireSession(a.handleMe))
+	mux.HandleFunc("/api/admin/overview", a.Auth.RequireRoles(a.handleOverview, ops...))
+	mux.HandleFunc("/api/admin/fleet", a.Auth.RequireRoles(a.handleFleet, ops...))
+	mux.HandleFunc("/api/admin/hosts/", a.Auth.RequireRoles(a.handleHostRoutes, ops...))
+	mux.HandleFunc("/api/admin/sync", a.Auth.RequireRoles(a.handleSync, ops...))
+	mux.HandleFunc("/api/admin/models", a.Auth.RequireRoles(a.handleModels, ops...))
+	mux.HandleFunc("/api/admin/models/", a.Auth.RequireRoles(a.handleModelRoutes, ops...))
+	mux.HandleFunc("/api/admin/routing", a.Auth.RequireRoles(a.handleRouting, ops...))
+	mux.HandleFunc("/api/admin/mcp", a.Auth.RequireRoles(a.handleMCPList, ops...))
+	mux.HandleFunc("/api/admin/mcp/", a.Auth.RequireRoles(a.handleMCPDetail, ops...))
+	mux.HandleFunc("/api/admin/chat/models", a.Auth.RequireRoles(a.handleChatModels, anyUser...))
+	mux.HandleFunc("/api/admin/chat/completions", a.Auth.RequireRoles(a.handleChatCompletions, anyUser...))
+	a.mountLot4(mux)
 }
 
 func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -56,11 +65,20 @@ func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
 		return
 	}
-	token, sess, ok := a.Auth.Login(body.Username, body.Password)
+	token, sess, errMsg, ok := a.Auth.LoginLocal(r.Context(), body.Username, body.Password)
 	if !ok {
-		http.Error(w, `{"error":"identifiants incorrects"}`, http.StatusUnauthorized)
+		msg := errMsg
+		if msg == "" {
+			msg = "identifiants incorrects"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 		return
 	}
+	_, _ = a.Store.AddAuditEvent(r.Context(), store.AuditEvent{
+		Actor: sess.User, Role: string(sess.Role), Action: "login_local", Result: "ok", Detail: "via=" + sess.Via,
+	})
 	http.SetCookie(w, &http.Cookie{
 		Name:     "uniflot_session",
 		Value:    token,
@@ -73,16 +91,40 @@ func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
 		"token":       token,
 		"user":        sess.User,
 		"role":        sess.Role,
+		"via":         sess.Via,
 		"environment": a.EnvLabel,
+		"home":        homeForRole(sess.Role),
 	})
 }
 
+func homeForRole(role store.Role) string {
+	if role == store.RoleChat {
+		return "/chat"
+	}
+	return "/vue-ensemble"
+}
+
 func (a *API) handleMe(w http.ResponseWriter, r *http.Request) {
+	role := store.Role(r.Header.Get("X-Uniflot-Role"))
 	writeJSON(w, map[string]any{
 		"user":        r.Header.Get("X-Uniflot-User"),
-		"role":        r.Header.Get("X-Uniflot-Role"),
+		"role":        role,
+		"via":         r.Header.Get("X-Uniflot-Auth-Via"),
 		"environment": a.EnvLabel,
+		"home":        homeForRole(role),
+		"nav":         navForRole(role),
 	})
+}
+
+func navForRole(role store.Role) []string {
+	switch role {
+	case store.RoleChat:
+		return []string{"chat"}
+	case store.RoleOperator:
+		return []string{"vue-ensemble", "activite", "flotte", "modeles", "mcp", "applications-lecture", "audit", "chat"}
+	default:
+		return []string{"vue-ensemble", "activite", "flotte", "modeles", "mcp", "applications", "audit", "chat", "backup"}
+	}
 }
 
 func (a *API) handleOverview(w http.ResponseWriter, r *http.Request) {
@@ -360,6 +402,10 @@ func modelNames(models []store.ModelReplica) []string {
 }
 
 func (a *API) handleDrain(w http.ResponseWriter, r *http.Request, svc store.Service) {
+	if !auth.CanOperateFleet(store.Role(r.Header.Get("X-Uniflot-Role"))) {
+		http.Error(w, `{"error":"accès refusé pour ce rôle"}`, http.StatusForbidden)
+		return
+	}
 	operator := r.Header.Get("X-Uniflot-User")
 	if err := a.Store.SetDesiredState(r.Context(), svc.ID, store.DesiredMaintenance); err != nil {
 		http.Error(w, `{"error":"échec mise à jour"}`, http.StatusInternalServerError)
@@ -445,6 +491,23 @@ func (a *API) handleUpdateToken(w http.ResponseWriter, r *http.Request, svc stor
 
 func (a *API) handleRemote(w http.ResponseWriter, r *http.Request, svc store.Service, action string) {
 	operator := r.Header.Get("X-Uniflot-User")
+	role := store.Role(r.Header.Get("X-Uniflot-Role"))
+	if !auth.CanRemoteControl(role) {
+		_, _ = a.Store.AddOperation(r.Context(), store.Operation{
+			ServiceID: svc.ID,
+			Action:    action,
+			Operator:  operator,
+			Result:    "refusé",
+			Detail:    "rôle utilisateur chat — pilotage interdit",
+		})
+		_, _ = a.Store.AddAuditEvent(r.Context(), store.AuditEvent{
+			Actor: operator, Role: string(role), Action: "remote_" + action,
+			TargetType: "service", TargetID: svc.ID, Result: "refusé",
+			Detail: "utilisateur du chat ne peut pas arrêter/piloter",
+		})
+		http.Error(w, `{"error":"arrêt et pilotage refusés pour un utilisateur du chat"}`, http.StatusForbidden)
+		return
+	}
 	var err error
 	switch action {
 	case "stop":

@@ -19,6 +19,27 @@ type Config struct {
 	SyncInterval     time.Duration
 	CORSOrigin       string
 	MigrationsPath   string
+	PublicBase       string
+
+	LocalAuthEnabled bool
+	// Emergency break-glass local account (always usable even if local auth disabled).
+	EmergencyUser     string
+	EmergencyPassword string
+
+	OIDCEnabled      bool
+	OIDCMock         bool
+	OIDCIssuer       string
+	OIDCClientID     string
+	OIDCClientSecret string
+	OIDCRedirectURI  string
+	OIDCScopes       string
+
+	OperatorUser     string
+	OperatorPassword string
+	ChatUser         string
+	ChatPassword     string
+	QuotaDemoKey     string
+	QuotaDemoRPM     int
 }
 
 func Load() Config {
@@ -35,6 +56,27 @@ func Load() Config {
 		SyncInterval:     durationOr("SYNC_INTERVAL", 30*time.Second),
 		CORSOrigin:       envOr("CORS_ORIGIN", "http://localhost:3000"),
 		MigrationsPath:   envOr("MIGRATIONS_PATH", "migrations"),
+		PublicBase:       envOr("PUBLIC_GATEWAY_URL", "http://localhost:8080"),
+
+		// Default true only when DEMO_MODE — prod must set LOCAL_AUTH_ENABLED explicitly.
+		LocalAuthEnabled: envBoolDefault("LOCAL_AUTH_ENABLED", envOr("DEMO_MODE", "true") == "true"),
+		EmergencyUser:    envOr("EMERGENCY_ADMIN_USER", ""),
+		EmergencyPassword: envOr("EMERGENCY_ADMIN_PASSWORD", ""),
+
+		OIDCEnabled:      envOr("OIDC_ENABLED", "false") == "true",
+		OIDCMock:         envOr("OIDC_MOCK", "false") == "true",
+		OIDCIssuer:       envOr("OIDC_ISSUER", "http://localhost:8080"),
+		OIDCClientID:     envOr("OIDC_CLIENT_ID", "uniflot-demo"),
+		OIDCClientSecret: envOr("OIDC_CLIENT_SECRET", "uniflot-demo-secret"),
+		OIDCRedirectURI:  envOr("OIDC_REDIRECT_URI", "http://localhost:3000/login/oidc/callback"),
+		OIDCScopes:       envOr("OIDC_SCOPES", "openid profile email"),
+
+		OperatorUser:     envOr("DEMO_OPERATOR_USER", "operateur"),
+		OperatorPassword: envOr("DEMO_OPERATOR_PASSWORD", "demo-operator-password"),
+		ChatUser:         envOr("DEMO_CHAT_USER", "chat"),
+		ChatPassword:     envOr("DEMO_CHAT_PASSWORD", "demo-chat-password"),
+		QuotaDemoKey:     envOr("DEMO_QUOTA_API_KEY", "demo-quota-key"),
+		QuotaDemoRPM:     intOr("DEMO_QUOTA_RPM", 2),
 	}
 }
 
@@ -43,6 +85,26 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+func envBoolDefault(k string, def bool) bool {
+	v := os.Getenv(k)
+	if v == "" {
+		return def
+	}
+	return v == "true" || v == "1"
+}
+
+func intOr(k string, def int) int {
+	v := os.Getenv(k)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return n
 }
 
 func durationOr(k string, def time.Duration) time.Duration {

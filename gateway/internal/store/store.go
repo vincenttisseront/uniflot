@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +14,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// FingerprintKey returns a short non-reversible display fingerprint (never the secret).
+func FingerprintKey(keyValue string) string {
+	sum := sha256.Sum256([]byte(keyValue))
+	return hex.EncodeToString(sum[:])[:12]
+}
 
 type Store struct {
 	pool *pgxpool.Pool
@@ -468,38 +476,63 @@ func (s *Store) UpsertClientKey(ctx context.Context, key ClientKey) (ClientKey, 
 	if key.Scope == "" {
 		key.Scope = ScopeFleet
 	}
+	if key.Status == "" {
+		key.Status = KeyActive
+	}
 	if key.AllowedModels == nil {
 		key.AllowedModels = []string{}
 	}
 	if key.AllowedServices == nil {
 		key.AllowedServices = []string{}
 	}
+	if key.AllowedGroups == nil {
+		key.AllowedGroups = []string{}
+	}
+	if key.Fingerprint == "" && key.KeyValue != "" {
+		key.Fingerprint = FingerprintKey(key.KeyValue)
+	}
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO client_keys (id, label, key_value, scope, allowed_models, allowed_services)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO client_keys (
+			id, label, key_value, scope, allowed_models, allowed_services,
+			status, rpm_limit, allowed_groups, fingerprint, suspended_at, revoked_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW())
 		ON CONFLICT (key_value) DO UPDATE SET
 			label = EXCLUDED.label,
 			scope = EXCLUDED.scope,
 			allowed_models = EXCLUDED.allowed_models,
-			allowed_services = EXCLUDED.allowed_services
-		RETURNING id, label, key_value, scope, allowed_models, allowed_services, created_at
-	`, key.ID, key.Label, key.KeyValue, key.Scope, key.AllowedModels, key.AllowedServices).Scan(
-		&key.ID, &key.Label, &key.KeyValue, &key.Scope, &key.AllowedModels, &key.AllowedServices, &key.CreatedAt,
+			allowed_services = EXCLUDED.allowed_services,
+			status = EXCLUDED.status,
+			rpm_limit = EXCLUDED.rpm_limit,
+			allowed_groups = EXCLUDED.allowed_groups,
+			fingerprint = COALESCE(NULLIF(EXCLUDED.fingerprint, ''), client_keys.fingerprint),
+			suspended_at = EXCLUDED.suspended_at,
+			revoked_at = EXCLUDED.revoked_at,
+			updated_at = NOW()
+		RETURNING id, label, key_value, scope, allowed_models, allowed_services,
+			status, rpm_limit, allowed_groups, fingerprint, suspended_at, revoked_at, created_at, updated_at
+	`, key.ID, key.Label, key.KeyValue, key.Scope, key.AllowedModels, key.AllowedServices,
+		key.Status, key.RPMLimit, key.AllowedGroups, key.Fingerprint, key.SuspendedAt, key.RevokedAt,
+	).Scan(
+		&key.ID, &key.Label, &key.KeyValue, &key.Scope, &key.AllowedModels, &key.AllowedServices,
+		&key.Status, &key.RPMLimit, &key.AllowedGroups, &key.Fingerprint, &key.SuspendedAt, &key.RevokedAt,
+		&key.CreatedAt, &key.UpdatedAt,
 	)
 	return key, err
 }
 
 func (s *Store) ListClientKeys(ctx context.Context) ([]ClientKey, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, label, key_value, scope, allowed_models, allowed_services, created_at FROM client_keys ORDER BY label`)
+		SELECT id, label, key_value, scope, allowed_models, allowed_services,
+			status, rpm_limit, allowed_groups, fingerprint, suspended_at, revoked_at, created_at, updated_at
+		FROM client_keys ORDER BY label`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []ClientKey
 	for rows.Next() {
-		var k ClientKey
-		if err := rows.Scan(&k.ID, &k.Label, &k.KeyValue, &k.Scope, &k.AllowedModels, &k.AllowedServices, &k.CreatedAt); err != nil {
+		k, err := scanClientKey(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, k)
@@ -507,12 +540,21 @@ func (s *Store) ListClientKeys(ctx context.Context) ([]ClientKey, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) GetClientKey(ctx context.Context, id string) (ClientKey, error) {
+	row := s.pool.QueryRow(ctx, `
+		SELECT id, label, key_value, scope, allowed_models, allowed_services,
+			status, rpm_limit, allowed_groups, fingerprint, suspended_at, revoked_at, created_at, updated_at
+		FROM client_keys WHERE id = $1`, id)
+	return scanClientKey(row)
+}
+
 func (s *Store) FindClientKey(ctx context.Context, keyValue string) (ClientKey, bool, error) {
-	var k ClientKey
-	err := s.pool.QueryRow(ctx, `
-		SELECT id, label, key_value, scope, allowed_models, allowed_services, created_at
+	row := s.pool.QueryRow(ctx, `
+		SELECT id, label, key_value, scope, allowed_models, allowed_services,
+			status, rpm_limit, allowed_groups, fingerprint, suspended_at, revoked_at, created_at, updated_at
 		FROM client_keys WHERE key_value = $1
-	`, keyValue).Scan(&k.ID, &k.Label, &k.KeyValue, &k.Scope, &k.AllowedModels, &k.AllowedServices, &k.CreatedAt)
+	`, keyValue)
+	k, err := scanClientKey(row)
 	if err == pgx.ErrNoRows {
 		return ClientKey{}, false, nil
 	}
@@ -520,6 +562,297 @@ func (s *Store) FindClientKey(ctx context.Context, keyValue string) (ClientKey, 
 		return ClientKey{}, false, err
 	}
 	return k, true, nil
+}
+
+func (s *Store) SetClientKeyStatus(ctx context.Context, id string, status KeyStatus) (ClientKey, error) {
+	now := time.Now().UTC()
+	var suspended, revoked *time.Time
+	switch status {
+	case KeySuspended:
+		suspended = &now
+	case KeyRevoked:
+		revoked = &now
+	case KeyActive:
+		// clear suspension/revocation markers
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE client_keys SET
+			status = $2,
+			suspended_at = $3,
+			revoked_at = $4,
+			updated_at = NOW()
+		WHERE id = $1
+	`, id, status, suspended, revoked)
+	if err != nil {
+		return ClientKey{}, err
+	}
+	return s.GetClientKey(ctx, id)
+}
+
+func (s *Store) UpdateClientKeyMeta(ctx context.Context, id string, label string, scope KeyScope, rpm int, models, services, groups []string) (ClientKey, error) {
+	if models == nil {
+		models = []string{}
+	}
+	if services == nil {
+		services = []string{}
+	}
+	if groups == nil {
+		groups = []string{}
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE client_keys SET
+			label = $2, scope = $3, rpm_limit = $4,
+			allowed_models = $5, allowed_services = $6, allowed_groups = $7,
+			updated_at = NOW()
+		WHERE id = $1 AND status <> 'revoked'
+	`, id, label, scope, rpm, models, services, groups)
+	if err != nil {
+		return ClientKey{}, err
+	}
+	return s.GetClientKey(ctx, id)
+}
+
+func (s *Store) UpsertLocalUser(ctx context.Context, u LocalUser) (LocalUser, error) {
+	if u.ID == "" {
+		u.ID = uuid.NewString()
+	}
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO local_users (id, username, password_hash, role, enabled, emergency)
+		VALUES ($1,$2,$3,$4,$5,$6)
+		ON CONFLICT (username) DO UPDATE SET
+			password_hash = EXCLUDED.password_hash,
+			role = EXCLUDED.role,
+			enabled = EXCLUDED.enabled,
+			emergency = EXCLUDED.emergency
+		RETURNING id, username, password_hash, role, enabled, emergency, created_at
+	`, u.ID, u.Username, u.PasswordHash, u.Role, u.Enabled, u.Emergency).Scan(
+		&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Enabled, &u.Emergency, &u.CreatedAt,
+	)
+	return u, err
+}
+
+func (s *Store) FindLocalUser(ctx context.Context, username string) (LocalUser, bool, error) {
+	var u LocalUser
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, username, password_hash, role, enabled, emergency, created_at
+		FROM local_users WHERE username = $1
+	`, username).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Enabled, &u.Emergency, &u.CreatedAt)
+	if err == pgx.ErrNoRows {
+		return LocalUser{}, false, nil
+	}
+	if err != nil {
+		return LocalUser{}, false, err
+	}
+	return u, true, nil
+}
+
+func (s *Store) ListLocalUsers(ctx context.Context) ([]LocalUser, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, username, password_hash, role, enabled, emergency, created_at
+		FROM local_users ORDER BY username`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LocalUser
+	for rows.Next() {
+		var u LocalUser
+		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Enabled, &u.Emergency, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AddAuditEvent(ctx context.Context, ev AuditEvent) (AuditEvent, error) {
+	if ev.ID == "" {
+		ev.ID = uuid.NewString()
+	}
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO audit_events (id, actor, role, action, target_type, target_id, result, detail, correlation_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		RETURNING id, created_at, actor, role, action, target_type, target_id, result, detail, correlation_id
+	`, ev.ID, ev.Actor, ev.Role, ev.Action, ev.TargetType, ev.TargetID, ev.Result, ev.Detail, ev.CorrelationID).Scan(
+		&ev.ID, &ev.CreatedAt, &ev.Actor, &ev.Role, &ev.Action, &ev.TargetType, &ev.TargetID, &ev.Result, &ev.Detail, &ev.CorrelationID,
+	)
+	return ev, err
+}
+
+func (s *Store) ListAuditEvents(ctx context.Context, limit int) ([]AuditEvent, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, created_at, actor, role, action, target_type, target_id, result, detail, correlation_id
+		FROM audit_events ORDER BY created_at DESC LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditEvent
+	for rows.Next() {
+		var ev AuditEvent
+		if err := rows.Scan(&ev.ID, &ev.CreatedAt, &ev.Actor, &ev.Role, &ev.Action, &ev.TargetType, &ev.TargetID, &ev.Result, &ev.Detail, &ev.CorrelationID); err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AddRefusalEvent(ctx context.Context, ev RefusalEvent) (RefusalEvent, error) {
+	if ev.ID == "" {
+		ev.ID = uuid.NewString()
+	}
+	if ev.HTTPStatus == 0 {
+		ev.HTTPStatus = 429
+	}
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO refusal_events (id, kind, reason, key_id, key_label, public_model, service_id, host_name, http_status, correlation_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+		RETURNING id, created_at, kind, reason, key_id, key_label, public_model, service_id, host_name, http_status, correlation_id
+	`, ev.ID, ev.Kind, ev.Reason, ev.KeyID, ev.KeyLabel, ev.PublicModel, ev.ServiceID, ev.HostName, ev.HTTPStatus, ev.CorrelationID).Scan(
+		&ev.ID, &ev.CreatedAt, &ev.Kind, &ev.Reason, &ev.KeyID, &ev.KeyLabel, &ev.PublicModel, &ev.ServiceID, &ev.HostName, &ev.HTTPStatus, &ev.CorrelationID,
+	)
+	return ev, err
+}
+
+type RefusalFilter struct {
+	Kind    string
+	KeyID   string
+	Model   string
+	Service string
+	Since   *time.Time
+	Until   *time.Time
+	Limit   int
+}
+
+func (s *Store) ListRefusalEvents(ctx context.Context, f RefusalFilter) ([]RefusalEvent, error) {
+	if f.Limit <= 0 {
+		f.Limit = 200
+	}
+	q := `
+		SELECT id, created_at, kind, reason, key_id, key_label, public_model, service_id, host_name, http_status, correlation_id
+		FROM refusal_events WHERE 1=1`
+	args := []any{}
+	n := 1
+	if f.Kind != "" {
+		q += fmt.Sprintf(` AND kind = $%d`, n)
+		args = append(args, f.Kind)
+		n++
+	}
+	if f.KeyID != "" {
+		q += fmt.Sprintf(` AND key_id = $%d`, n)
+		args = append(args, f.KeyID)
+		n++
+	}
+	if f.Model != "" {
+		q += fmt.Sprintf(` AND public_model = $%d`, n)
+		args = append(args, f.Model)
+		n++
+	}
+	if f.Service != "" {
+		q += fmt.Sprintf(` AND service_id = $%d`, n)
+		args = append(args, f.Service)
+		n++
+	}
+	if f.Since != nil {
+		q += fmt.Sprintf(` AND created_at >= $%d`, n)
+		args = append(args, *f.Since)
+		n++
+	}
+	if f.Until != nil {
+		q += fmt.Sprintf(` AND created_at <= $%d`, n)
+		args = append(args, *f.Until)
+		n++
+	}
+	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT $%d`, n)
+	args = append(args, f.Limit)
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RefusalEvent
+	for rows.Next() {
+		var ev RefusalEvent
+		if err := rows.Scan(&ev.ID, &ev.CreatedAt, &ev.Kind, &ev.Reason, &ev.KeyID, &ev.KeyLabel, &ev.PublicModel, &ev.ServiceID, &ev.HostName, &ev.HTTPStatus, &ev.CorrelationID); err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AggregateRefusals(ctx context.Context, f RefusalFilter) ([]map[string]any, error) {
+	q := `
+		SELECT kind, COALESCE(NULLIF(key_label,''), key_id) AS app, public_model, service_id, COUNT(*)::int AS count
+		FROM refusal_events WHERE 1=1`
+	args := []any{}
+	n := 1
+	if f.Kind != "" {
+		q += fmt.Sprintf(` AND kind = $%d`, n)
+		args = append(args, f.Kind)
+		n++
+	}
+	if f.KeyID != "" {
+		q += fmt.Sprintf(` AND key_id = $%d`, n)
+		args = append(args, f.KeyID)
+		n++
+	}
+	if f.Model != "" {
+		q += fmt.Sprintf(` AND public_model = $%d`, n)
+		args = append(args, f.Model)
+		n++
+	}
+	if f.Service != "" {
+		q += fmt.Sprintf(` AND service_id = $%d`, n)
+		args = append(args, f.Service)
+		n++
+	}
+	if f.Since != nil {
+		q += fmt.Sprintf(` AND created_at >= $%d`, n)
+		args = append(args, *f.Since)
+		n++
+	}
+	if f.Until != nil {
+		q += fmt.Sprintf(` AND created_at <= $%d`, n)
+		args = append(args, *f.Until)
+		n++
+	}
+	q += ` GROUP BY kind, app, public_model, service_id ORDER BY count DESC`
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var kind, app, model, service string
+		var count int
+		if err := rows.Scan(&kind, &app, &model, &service, &count); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]any{
+			"kind":         kind,
+			"application":  app,
+			"public_model": model,
+			"service_id":   service,
+			"count":        count,
+		})
+	}
+	return out, rows.Err()
+}
+
+func scanClientKey(row scanner) (ClientKey, error) {
+	var k ClientKey
+	err := row.Scan(
+		&k.ID, &k.Label, &k.KeyValue, &k.Scope, &k.AllowedModels, &k.AllowedServices,
+		&k.Status, &k.RPMLimit, &k.AllowedGroups, &k.Fingerprint, &k.SuspendedAt, &k.RevokedAt,
+		&k.CreatedAt, &k.UpdatedAt,
+	)
+	return k, err
 }
 
 func scanModels(rows pgx.Rows) ([]ModelReplica, error) {

@@ -1,0 +1,47 @@
+# Matrice de compatibilité Uniflot
+
+Routes, paramètres et versions **réellement testés**. Une option non listée peut renvoyer une erreur explicite.
+
+## Façades clients
+
+| Interface | Route | Paramètres / notes | Version / statut |
+|---|---|---|---|
+| Ollama | `GET /api/tags` | Catalogue fédéré filtrée par droits clé | Testé lots 2–4 |
+| Ollama | `POST /api/show` | `model` | Testé lot 2 |
+| Ollama | `POST /api/chat`, `/api/generate` | `model`, stream NDJSON / JSON | Testé lots 1–2 |
+| Ollama | `POST /api/embed` | si modèle embeddings | Présent |
+| Ollama | `pull` / `delete` / `create` / `push` | **non exposés** → 405 | Testé |
+| OpenAI | `GET /v1/models` | Même registre | Testé lot 2 |
+| OpenAI | `POST /v1/chat/completions` | ± SSE | Testé lots 2–3 |
+| MCP | `/mcp/{service}` | Streamable HTTP, `tools/list`, `tools/call` | **2025-03-26** lot 3 |
+| Admin | `/api/admin/*` | Cookie / Bearer session ; RBAC rôles | Lot 4 |
+
+## Authentification
+
+| Mécanisme | Config | Testé |
+|---|---|---|
+| Clé cliente Bearer / `X-API-Key` | DB + seed démo | Oui |
+| Quota RPM par clé | `rpm_limit` ; 429 `kind=client_quota` avant amont | Oui (unit) |
+| Suspendre / révoquer | Statuts `suspended` / `revoked` | Oui (unit) |
+| Session locale | Comptes DB ; désactivable `LOCAL_AUTH_ENABLED` | Oui |
+| Compte de secours | `EMERGENCY_ADMIN_*` + flag `emergency` | Documenté + seed |
+| OIDC code flow | Env `OIDC_*` ; mock `OIDC_MOCK=true` | Oui (mock unit) |
+
+## Rôles serveur
+
+| Rôle | Droits |
+|---|---|
+| `administrateur` | Tout admin + clés + backup |
+| `operateur` | Flotte / activité / audit lecture ; pas révocation clés |
+| `utilisateur_chat` | Chat uniquement ; arrêt/pilotage **refusé** (403) |
+
+## Codes d’erreur routage
+
+| Situation | HTTP | `kind` / corps |
+|---|---|---|
+| Quota application | 429 | `client_quota` |
+| Flotte saturée / file | 429 | `fleet saturated` (+ journal `fleet_saturated`) |
+| Modèle sans réplique | 503 | no healthy replica |
+| Modèle inconnu / interdit | 404 | model not found |
+| Clé suspendue | 403 | `suspended_key` |
+| Clé révoquée / invalide | 401 | — |

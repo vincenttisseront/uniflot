@@ -89,8 +89,17 @@ services:
       ENVIRONMENT_LABEL: Démonstration
       DEMO_ADMIN_USER: admin
       DEMO_ADMIN_PASSWORD: demo-admin-password
+      DEMO_OPERATOR_USER: operateur
+      DEMO_OPERATOR_PASSWORD: demo-operator-password
+      DEMO_CHAT_USER: chat
+      DEMO_CHAT_PASSWORD: demo-chat-password
+      EMERGENCY_ADMIN_USER: secours
+      EMERGENCY_ADMIN_PASSWORD: demo-emergency-password
+      LOCAL_AUTH_ENABLED: "true"
       DEMO_CLIENT_API_KEY: demo-client-key
       DEMO_REDACTION_API_KEY: demo-redaction-key
+      DEMO_QUOTA_API_KEY: demo-quota-key
+      DEMO_QUOTA_RPM: "2"
       DEMO_CAPACITY: "4"
       SESSION_SECRET: demo-session-secret-change-me
       DEMO_OLLAMA_A_URL: http://ollama-fake-a:11434
@@ -104,6 +113,13 @@ services:
       CORS_ORIGIN: http://localhost:3000
       HEALTH_INTERVAL: "8"
       MIGRATIONS_PATH: /app/migrations
+      OIDC_ENABLED: "true"
+      OIDC_MOCK: "true"
+      OIDC_ISSUER: http://localhost:8080
+      OIDC_CLIENT_ID: uniflot-demo
+      OIDC_CLIENT_SECRET: uniflot-demo-secret
+      OIDC_REDIRECT_URI: http://localhost:3000/login/oidc/callback
+
     ports:
       - "8080:8080"
     healthcheck:

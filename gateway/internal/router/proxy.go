@@ -212,7 +212,7 @@ func rightsFromRequest(r *http.Request) ClientRights {
 	if info == nil {
 		return ClientRights{Scope: store.ScopeFleet}
 	}
-	return ClientRights{Scope: info.Scope, Allowed: info.AllowedModels}
+	return ClientRights{Scope: info.Scope, Allowed: info.AllowedModels, Groups: info.AllowedGroups}
 }
 
 func writeRouteError(w http.ResponseWriter, err error) {

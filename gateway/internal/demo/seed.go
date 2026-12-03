@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 
+	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 )
 
@@ -20,6 +21,17 @@ type SeedConfig struct {
 	Capacity     int
 	FleetKey     string
 	RedactionKey string
+	QuotaKey     string
+	QuotaRPM     int
+
+	AdminUser        string
+	AdminPassword    string
+	OperatorUser     string
+	OperatorPassword string
+	ChatUser         string
+	ChatPassword     string
+	EmergencyUser    string
+	EmergencyPassword string
 }
 
 func DefaultSeedConfig() SeedConfig {
@@ -29,17 +41,33 @@ func DefaultSeedConfig() SeedConfig {
 			cap = n
 		}
 	}
+	rpm := 2
+	if v := os.Getenv("DEMO_QUOTA_RPM"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			rpm = n
+		}
+	}
 	return SeedConfig{
-		OllamaAURL:   envOr("DEMO_OLLAMA_A_URL", "http://ollama-fake-a:11434"),
-		OllamaAToken: envOr("DEMO_OLLAMA_A_TOKEN", "fake-token-a"),
-		OllamaBURL:   envOr("DEMO_OLLAMA_B_URL", "http://ollama-fake-b:11434"),
-		OllamaBToken: envOr("DEMO_OLLAMA_B_TOKEN", "fake-token-b"),
-		MCPURL:       envOr("DEMO_MCP_URL", "http://fake-mcp:8090"),
-		MCPToken:     envOr("DEMO_MCP_TOKEN", "fake-mcp-token"),
-		MCPName:      envOr("DEMO_MCP_NAME", "demo-readonly"),
-		Capacity:     cap,
-		FleetKey:     envOr("DEMO_CLIENT_API_KEY", "demo-client-key"),
-		RedactionKey: envOr("DEMO_REDACTION_API_KEY", "demo-redaction-key"),
+		OllamaAURL:        envOr("DEMO_OLLAMA_A_URL", "http://ollama-fake-a:11434"),
+		OllamaAToken:      envOr("DEMO_OLLAMA_A_TOKEN", "fake-token-a"),
+		OllamaBURL:        envOr("DEMO_OLLAMA_B_URL", "http://ollama-fake-b:11434"),
+		OllamaBToken:      envOr("DEMO_OLLAMA_B_TOKEN", "fake-token-b"),
+		MCPURL:            envOr("DEMO_MCP_URL", "http://fake-mcp:8090"),
+		MCPToken:          envOr("DEMO_MCP_TOKEN", "fake-mcp-token"),
+		MCPName:           envOr("DEMO_MCP_NAME", "demo-readonly"),
+		Capacity:          cap,
+		FleetKey:          envOr("DEMO_CLIENT_API_KEY", "demo-client-key"),
+		RedactionKey:      envOr("DEMO_REDACTION_API_KEY", "demo-redaction-key"),
+		QuotaKey:          envOr("DEMO_QUOTA_API_KEY", "demo-quota-key"),
+		QuotaRPM:          rpm,
+		AdminUser:         envOr("DEMO_ADMIN_USER", "admin"),
+		AdminPassword:     envOr("DEMO_ADMIN_PASSWORD", "demo-admin-password"),
+		OperatorUser:      envOr("DEMO_OPERATOR_USER", "operateur"),
+		OperatorPassword:  envOr("DEMO_OPERATOR_PASSWORD", "demo-operator-password"),
+		ChatUser:          envOr("DEMO_CHAT_USER", "chat"),
+		ChatPassword:      envOr("DEMO_CHAT_PASSWORD", "demo-chat-password"),
+		EmergencyUser:     envOr("EMERGENCY_ADMIN_USER", "secours"),
+		EmergencyPassword: envOr("EMERGENCY_ADMIN_PASSWORD", "demo-emergency-password"),
 	}
 }
 
@@ -101,6 +129,7 @@ func Seed(ctx context.Context, st *store.Store, cfg SeedConfig) error {
 		Label:    "Démo flotte",
 		KeyValue: cfg.FleetKey,
 		Scope:    store.ScopeFleet,
+		Status:   store.KeyActive,
 	})
 	if err != nil {
 		return err
@@ -109,8 +138,19 @@ func Seed(ctx context.Context, st *store.Store, cfg SeedConfig) error {
 		Label:           "Démo rédaction seule",
 		KeyValue:        cfg.RedactionKey,
 		Scope:           store.ScopeModels,
+		Status:          store.KeyActive,
 		AllowedModels:   []string{"redaction:latest"},
-		AllowedServices: []string{}, // aucun MCP — refus lot 3
+		AllowedServices: []string{},
+	})
+	if err != nil {
+		return err
+	}
+	_, err = st.UpsertClientKey(ctx, store.ClientKey{
+		Label:    "Démo quota 2 rpm",
+		KeyValue: cfg.QuotaKey,
+		Scope:    store.ScopeFleet,
+		Status:   store.KeyActive,
+		RPMLimit: cfg.QuotaRPM,
 	})
 	if err != nil {
 		return err
@@ -138,6 +178,21 @@ func Seed(ctx context.Context, st *store.Store, cfg SeedConfig) error {
 		return err
 	}
 
+	if err := seedUser(ctx, st, cfg.AdminUser, cfg.AdminPassword, store.RoleAdmin, true, false); err != nil {
+		return err
+	}
+	if err := seedUser(ctx, st, cfg.OperatorUser, cfg.OperatorPassword, store.RoleOperator, true, false); err != nil {
+		return err
+	}
+	if err := seedUser(ctx, st, cfg.ChatUser, cfg.ChatPassword, store.RoleChat, true, false); err != nil {
+		return err
+	}
+	if cfg.EmergencyUser != "" && cfg.EmergencyPassword != "" {
+		if err := seedUser(ctx, st, cfg.EmergencyUser, cfg.EmergencyPassword, store.RoleAdmin, true, true); err != nil {
+			return err
+		}
+	}
+
 	_, _ = st.UpdateFleetSettings(ctx, store.FleetSettings{
 		RoutingPolicy:       store.PolicyMinLoad,
 		InventoryTTLSeconds: store.DefaultInventoryTTLSeconds,
@@ -145,8 +200,23 @@ func Seed(ctx context.Context, st *store.Store, cfg SeedConfig) error {
 		QueueMax:            0,
 	})
 
-	log.Printf("demo seed: hosts ubuntu-a / ubuntu-b / mcp-lab capacity=%d keys=fleet+redaction mcp=%s", cfg.Capacity, cfg.MCPName)
+	log.Printf("demo seed: hosts A/B/mcp keys=fleet+redaction+quota(%drpm) users=admin/operateur/chat/secours", cfg.QuotaRPM)
 	return nil
+}
+
+func seedUser(ctx context.Context, st *store.Store, username, password string, role store.Role, enabled, emergency bool) error {
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return err
+	}
+	_, err = st.UpsertLocalUser(ctx, store.LocalUser{
+		Username:     username,
+		PasswordHash: hash,
+		Role:         role,
+		Enabled:      enabled,
+		Emergency:    emergency,
+	})
+	return err
 }
 
 func envOr(k, def string) string {

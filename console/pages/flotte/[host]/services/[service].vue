@@ -110,11 +110,11 @@
           <span class="hint" v-if="!canAdmit"> · indisponible tant que drain/santé</span>
         </li>
         <li>
-          <button class="btn" type="button" disabled>Arrêter le service</button>
-          <span class="hint"> · {{ detail.remote_control_msg }}</span>
+          <button class="btn" type="button" :disabled="busy" @click="remote('stop')">Arrêter le service</button>
+          <span class="hint"> · {{ detail.remote_control_msg }} · contrôle serveur selon le rôle</span>
         </li>
         <li>
-          <button class="btn" type="button" disabled>Redémarrer</button>
+          <button class="btn" type="button" :disabled="busy" @click="remote('restart')">Redémarrer</button>
           <span class="hint"> · {{ detail.remote_control_msg }}</span>
         </li>
         <li>
@@ -235,6 +235,26 @@ async function renewToken() {
     })
     newToken.value = ''
     lastSteps.value = ['Jeton mis à jour', res.note || 'Pas de redémarrage automatique']
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function remote(action: 'stop' | 'restart' | 'start') {
+  const label = action === 'stop' ? 'Arrêter' : action === 'restart' ? 'Redémarrer' : 'Démarrer'
+  const n = detail.value?.active ?? 0
+  const ok = window.confirm(
+    `${label} ${service.value} sur ${host.value} ?\n${n} requête(s) en cours. Le pilotage attendra le drainage si le connecteur est configuré.\nAnnuler / confirmer.`,
+  )
+  if (!ok) return
+  busy.value = true
+  actionError.value = ''
+  try {
+    await api(`/api/admin/hosts/${host.value}/services/${service.value}/${action}`, { method: 'POST' })
+    lastSteps.value = ['Commande acceptée']
     await refresh()
   } catch (e: any) {
     actionError.value = e.message
