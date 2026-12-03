@@ -32,6 +32,8 @@ type server struct {
 	active        int
 	totalRequests atomic.Int64
 	byModel       sync.Map // model -> *atomic.Int64
+	forceStatus   int      // optional override for next tags (0 = normal)
+	rejectAuth    bool
 }
 
 func main() {
@@ -53,19 +55,9 @@ func main() {
 		if m == "" {
 			continue
 		}
-		digest := fmt.Sprintf("sha256:fake-%s-%s", name, strings.ReplaceAll(m, ":", "-"))
-		s.models = append(s.models, modelInfo{
-			Name:       m,
-			Model:      m,
-			ModifiedAt: time.Now().UTC().Format(time.RFC3339),
-			Size:       1_000_000_000,
-			Digest:     digest,
-		})
-		s.byModel.Store(m, &atomic.Int64{})
-		base := strings.Split(m, ":")[0]
-		if base != m {
-			s.byModel.Store(base, &atomic.Int64{})
-		}
+		// Digest stable per model name so replica identity matches across fake hosts
+		// (override via /debug/set-digest for divergence tests).
+		s.addModelLocked(m, fmt.Sprintf("sha256:fake-%s", strings.ReplaceAll(m, ":", "-")))
 	}
 
 	mux := http.NewServeMux()
@@ -73,8 +65,14 @@ func main() {
 	mux.HandleFunc("/api/show", s.auth(s.handleShow))
 	mux.HandleFunc("/api/generate", s.auth(s.handleGenerate))
 	mux.HandleFunc("/api/chat", s.auth(s.handleChat))
+	mux.HandleFunc("/api/embed", s.auth(s.handleEmbed))
+	mux.HandleFunc("/api/embeddings", s.auth(s.handleEmbed))
 	mux.HandleFunc("/api/version", s.auth(s.handleVersion))
 	mux.HandleFunc("/debug/stats", s.handleStats)
+	mux.HandleFunc("/debug/add-model", s.handleAddModel)
+	mux.HandleFunc("/debug/set-digest", s.handleSetDigest)
+	mux.HandleFunc("/debug/set-token", s.handleSetToken)
+	mux.HandleFunc("/debug/force-status", s.handleForceStatus)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -84,11 +82,38 @@ func main() {
 	log.Fatal(http.ListenAndServe(addr, mux))
 }
 
+func (s *server) addModelLocked(name, digest string) {
+	s.models = append(s.models, modelInfo{
+		Name:       name,
+		Model:      name,
+		ModifiedAt: time.Now().UTC().Format(time.RFC3339),
+		Size:       1_000_000_000,
+		Digest:     digest,
+	})
+	s.byModel.Store(name, &atomic.Int64{})
+	base := strings.Split(name, ":")[0]
+	if base != name {
+		s.byModel.Store(base, &atomic.Int64{})
+	}
+}
+
 func (s *server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		reject := s.rejectAuth
+		token := s.token
+		force := s.forceStatus
+		s.mu.Unlock()
+		if force != 0 && strings.HasSuffix(r.URL.Path, "/api/tags") {
+			if force == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "3")
+			}
+			http.Error(w, fmt.Sprintf(`{"error":"forced %d"}`, force), force)
+			return
+		}
 		auth := r.Header.Get("Authorization")
-		want := "Bearer " + s.token
-		if auth != want {
+		want := "Bearer " + token
+		if reject || auth != want {
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
@@ -97,7 +122,10 @@ func (s *server) auth(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *server) handleTags(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, map[string]any{"models": s.models})
+	s.mu.Lock()
+	models := append([]modelInfo{}, s.models...)
+	s.mu.Unlock()
+	writeJSON(w, map[string]any{"models": models})
 }
 
 func (s *server) handleShow(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +138,8 @@ func (s *server) handleShow(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = body.Model
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, m := range s.models {
 		if m.Name == name || strings.Split(m.Name, ":")[0] == name {
 			writeJSON(w, map[string]any{
@@ -161,6 +191,28 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		stream = *body.Stream
 	}
 	s.serveGeneration(w, r, body.Model, stream, "chat")
+}
+
+func (s *server) handleEmbed(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Model string `json:"model"`
+		Input any    `json:"input"`
+		Prompt string `json:"prompt"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
+		return
+	}
+	if !s.hasModel(body.Model) {
+		http.Error(w, `{"error":"model not found"}`, http.StatusNotFound)
+		return
+	}
+	s.totalRequests.Add(1)
+	s.incModel(body.Model)
+	writeJSON(w, map[string]any{
+		"model":      body.Model,
+		"embeddings": [][]float64{{0.1, 0.2, 0.3}},
+	})
 }
 
 func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model string, stream bool, kind string) {
@@ -232,12 +284,12 @@ func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model s
 	}
 
 	final := map[string]any{
-		"model":            model,
-		"created_at":       time.Now().UTC().Format(time.RFC3339),
-		"done":             true,
-		"done_reason":      "stop",
-		"total_duration":   int64(s.chunkDelay) * int64(s.chunkCount),
-		"eval_count":       s.chunkCount,
+		"model":             model,
+		"created_at":        time.Now().UTC().Format(time.RFC3339),
+		"done":              true,
+		"done_reason":       "stop",
+		"total_duration":    int64(s.chunkDelay) * int64(s.chunkCount),
+		"eval_count":        s.chunkCount,
 		"prompt_eval_count": 1,
 	}
 	if kind == "chat" {
@@ -254,6 +306,7 @@ func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model s
 func (s *server) handleStats(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	active := s.active
+	models := append([]modelInfo{}, s.models...)
 	s.mu.Unlock()
 	byModel := map[string]int64{}
 	s.byModel.Range(func(k, v any) bool {
@@ -265,10 +318,106 @@ func (s *server) handleStats(w http.ResponseWriter, _ *http.Request) {
 		"active":         active,
 		"total_requests": s.totalRequests.Load(),
 		"by_model":       byModel,
+		"models":         models,
 	})
 }
 
+func (s *server) handleAddModel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Name   string `json:"name"`
+		Digest string `json:"digest"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" {
+		http.Error(w, `{"error":"name required"}`, http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.models {
+		if m.Name == body.Name {
+			writeJSON(w, map[string]any{"ok": true, "exists": true})
+			return
+		}
+	}
+	digest := body.Digest
+	if digest == "" {
+		digest = fmt.Sprintf("sha256:fake-%s", strings.ReplaceAll(body.Name, ":", "-"))
+	}
+	s.addModelLocked(body.Name, digest)
+	writeJSON(w, map[string]any{"ok": true, "name": body.Name, "digest": digest})
+}
+
+func (s *server) handleSetDigest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Name   string `json:"name"`
+		Digest string `json:"digest"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" || body.Digest == "" {
+		http.Error(w, `{"error":"name and digest required"}`, http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, m := range s.models {
+		if m.Name == body.Name {
+			s.models[i].Digest = body.Digest
+			writeJSON(w, map[string]any{"ok": true})
+			return
+		}
+	}
+	http.Error(w, `{"error":"model not found"}`, http.StatusNotFound)
+}
+
+func (s *server) handleSetToken(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Token      string `json:"token"`
+		RejectAuth *bool  `json:"reject_auth"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if body.Token != "" {
+		s.token = body.Token
+	}
+	if body.RejectAuth != nil {
+		s.rejectAuth = *body.RejectAuth
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *server) handleForceStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Status int `json:"status"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	s.mu.Lock()
+	s.forceStatus = body.Status
+	s.mu.Unlock()
+	writeJSON(w, map[string]any{"ok": true, "status": body.Status})
+}
+
 func (s *server) hasModel(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, m := range s.models {
 		if m.Name == name || strings.Split(m.Name, ":")[0] == name {
 			return true

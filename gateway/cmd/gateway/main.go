@@ -42,8 +42,13 @@ func main() {
 		}
 	}
 
-	fleet := router.NewFleet()
-	sel := &router.Selector{Store: st, Fleet: fleet}
+	settings, _ := st.GetFleetSettings(ctx)
+	fleet := router.NewFleetWithOptions(router.FleetOptions{
+		Policy:    settings.RoutingPolicy,
+		QueueWait: time.Duration(settings.QueueWaitMs) * time.Millisecond,
+		QueueMax:  settings.QueueMax,
+	})
+	sel := &router.Selector{Store: st, Fleet: fleet, Policy: st}
 	proxy := router.NewProxy(sel)
 	demoAuth := &auth.DemoAuth{
 		AdminUser:     cfg.AdminUser,
@@ -51,10 +56,29 @@ func main() {
 		ClientAPIKey:  cfg.ClientAPIKey,
 		Secret:        []byte(cfg.SessionSecret),
 	}
+	if keys, err := st.ListClientKeys(ctx); err == nil {
+		demoAuth.SetKeys(keys)
+	}
 
 	sync := &admin.SyncLoop{Store: st, Fleet: fleet, Client: &http.Client{Timeout: 10 * time.Second}}
 	_ = sync.RunOnce(ctx)
 	sync.Start(ctx, cfg.HealthInterval)
+
+	// Refresh key cache periodically after sync (new keys from seed/admin).
+	go func() {
+		t := time.NewTicker(cfg.HealthInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if keys, err := st.ListClientKeys(ctx); err == nil {
+					demoAuth.SetKeys(keys)
+				}
+			}
+		}
+	}()
 
 	api := &admin.API{
 		Store:      st,
@@ -63,7 +87,11 @@ func main() {
 		Controller: connectors.StubController{},
 		EnvLabel:   cfg.EnvironmentLabel,
 		SyncNow: func() error {
-			return sync.RunOnce(context.Background())
+			err := sync.RunOnce(context.Background())
+			if keys, e2 := st.ListClientKeys(context.Background()); e2 == nil {
+				demoAuth.SetKeys(keys)
+			}
+			return err
 		},
 	}
 
@@ -72,9 +100,22 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+
+	// Native Ollama façade
 	mux.HandleFunc("/api/tags", demoAuth.RequireClientKey(proxy.HandleTags))
+	mux.HandleFunc("/api/show", demoAuth.RequireClientKey(proxy.HandleShow))
 	mux.HandleFunc("/api/generate", demoAuth.RequireClientKey(proxy.HandleGenerate))
 	mux.HandleFunc("/api/chat", demoAuth.RequireClientKey(proxy.HandleChat))
+	mux.HandleFunc("/api/embed", demoAuth.RequireClientKey(proxy.HandleEmbed))
+	mux.HandleFunc("/api/pull", methodNotAllowed("pull non exposé par la passerelle"))
+	mux.HandleFunc("/api/delete", methodNotAllowed("delete non exposé par la passerelle"))
+	mux.HandleFunc("/api/create", methodNotAllowed("create non exposé par la passerelle"))
+	mux.HandleFunc("/api/push", methodNotAllowed("push non exposé par la passerelle"))
+
+	// OpenAI-compatible façade
+	mux.HandleFunc("/v1/models", demoAuth.RequireClientKey(proxy.HandleOpenAIModels))
+	mux.HandleFunc("/v1/chat/completions", demoAuth.RequireClientKey(proxy.HandleOpenAIChatCompletions))
+
 	api.Mount(mux)
 
 	handler := withCORS(cfg.CORSOrigin, mux)
@@ -93,6 +134,12 @@ func main() {
 	_ = srv.Shutdown(shutdownCtx)
 }
 
+func methodNotAllowed(msg string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"`+msg+`"}`, http.StatusMethodNotAllowed)
+	}
+}
+
 func withCORS(origin string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		o := origin
@@ -103,13 +150,12 @@ func withCORS(origin string, next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", o)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		// Support path prefix when console proxies /gateway
 		if strings.HasPrefix(r.URL.Path, "/gateway/") {
 			r2 := r.Clone(r.Context())
 			r2.URL.Path = strings.TrimPrefix(r.URL.Path, "/gateway")

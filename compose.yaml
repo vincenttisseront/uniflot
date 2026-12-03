@@ -72,6 +72,8 @@ services:
       DEMO_ADMIN_USER: admin
       DEMO_ADMIN_PASSWORD: demo-admin-password
       DEMO_CLIENT_API_KEY: demo-client-key
+      DEMO_REDACTION_API_KEY: demo-redaction-key
+      DEMO_CAPACITY: "4"
       SESSION_SECRET: demo-session-secret-change-me
       DEMO_OLLAMA_A_URL: http://ollama-fake-a:11434
       DEMO_OLLAMA_A_TOKEN: fake-token-a

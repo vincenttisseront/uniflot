@@ -1,0 +1,220 @@
+package router
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// HandleOpenAIModels implements GET /v1/models from the federated catalogue.
+func (p *Proxy) HandleOpenAIModels(w http.ResponseWriter, r *http.Request) {
+	rights := rightsFromRequest(r)
+	models, err := p.Selector.Catalogue(r.Context(), rights)
+	if err != nil {
+		http.Error(w, `{"error":{"message":"inventory unavailable","type":"server_error"}}`, http.StatusInternalServerError)
+		return
+	}
+	type item struct {
+		ID      string `json:"id"`
+		Object  string `json:"object"`
+		Created int64  `json:"created"`
+		OwnedBy string `json:"owned_by"`
+	}
+	data := make([]item, 0, len(models))
+	for _, m := range models {
+		live := false
+		for _, rep := range m.Replicas {
+			if !rep.Stale {
+				live = true
+				break
+			}
+		}
+		if !live && len(m.Replicas) > 0 {
+			continue
+		}
+		data = append(data, item{
+			ID:      m.PublicName,
+			Object:  "model",
+			Created: m.LastSeenAt.Unix(),
+			OwnedBy: "uniflot",
+		})
+	}
+	writeJSON(w, map[string]any{"object": "list", "data": data})
+}
+
+// HandleOpenAIChatCompletions implements POST /v1/chat/completions (± SSE).
+func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, `{"error":{"message":"bad request","type":"invalid_request_error"}}`, http.StatusBadRequest)
+		return
+	}
+	var req struct {
+		Model    string `json:"model"`
+		Stream   bool   `json:"stream"`
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil || req.Model == "" {
+		http.Error(w, `{"error":{"message":"model required","type":"invalid_request_error"}}`, http.StatusBadRequest)
+		return
+	}
+
+	rights := rightsFromRequest(r)
+	live, cand, err := p.Selector.AcquireForModelRights(r.Context(), req.Model, rights)
+	if err != nil {
+		writeOpenAIRouteError(w, err)
+		return
+	}
+	defer p.Selector.Fleet.Release(live.ServiceID, live.ID)
+
+	ollamaMsgs := make([]map[string]string, 0, len(req.Messages))
+	for _, m := range req.Messages {
+		ollamaMsgs = append(ollamaMsgs, map[string]string{"role": m.Role, "content": m.Content})
+	}
+	stream := req.Stream
+	upstreamPayload, _ := json.Marshal(map[string]any{
+		"model":    cand.UpstreamName,
+		"messages": ollamaMsgs,
+		"stream":   stream,
+	})
+
+	svc := cand.Service
+	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+"/api/chat", bytes.NewReader(upstreamPayload))
+	if err != nil {
+		http.Error(w, `{"error":{"message":"upstream request failed","type":"server_error"}}`, http.StatusBadGateway)
+		return
+	}
+	upReq.Header.Set("Content-Type", "application/json")
+	if svc.UpstreamToken != "" {
+		upReq.Header.Set(svc.AuthHeaderName, authValue(svc))
+	}
+	resp, err := p.HTTP.Do(upReq)
+	if err != nil {
+		http.Error(w, `{"error":{"message":"upstream unreachable","type":"server_error"}}`, http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(resp.Body)
+		http.Error(w, fmt.Sprintf(`{"error":{"message":%q,"type":"upstream_error"}}`, strings.TrimSpace(string(b))), resp.StatusCode)
+		return
+	}
+
+	w.Header().Set("X-Uniflot-Service", svc.ID)
+	w.Header().Set("X-Uniflot-Request", live.ID)
+	id := "chatcmpl-" + live.ID
+	created := time.Now().Unix()
+
+	if !stream {
+		raw, _ := io.ReadAll(resp.Body)
+		var ollama struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			Response string `json:"response"`
+		}
+		_ = json.Unmarshal(raw, &ollama)
+		content := ollama.Message.Content
+		if content == "" {
+			content = ollama.Response
+		}
+		writeJSON(w, map[string]any{
+			"id":      id,
+			"object":  "chat.completion",
+			"created": created,
+			"model":   req.Model,
+			"choices": []map[string]any{{
+				"index": 0,
+				"message": map[string]any{
+					"role":    "assistant",
+					"content": content,
+				},
+				"finish_reason": "stop",
+			}},
+		})
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+
+	dec := json.NewDecoder(resp.Body)
+	for {
+		var chunk struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			Response string `json:"response"`
+			Done     bool   `json:"done"`
+		}
+		if err := dec.Decode(&chunk); err != nil {
+			if err != io.EOF {
+				return
+			}
+			break
+		}
+		piece := chunk.Message.Content
+		if piece == "" {
+			piece = chunk.Response
+		}
+		finish := any(nil)
+		if chunk.Done {
+			finish = "stop"
+		}
+		event := map[string]any{
+			"id":      id,
+			"object":  "chat.completion.chunk",
+			"created": created,
+			"model":   req.Model,
+			"choices": []map[string]any{{
+				"index": 0,
+				"delta": map[string]any{
+					"role":    "assistant",
+					"content": piece,
+				},
+				"finish_reason": finish,
+			}},
+		}
+		b, _ := json.Marshal(event)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+		if flusher != nil {
+			flusher.Flush()
+		}
+		if chunk.Done {
+			_, _ = fmt.Fprintf(w, "data: [DONE]\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return
+		}
+	}
+	_, _ = fmt.Fprintf(w, "data: [DONE]\n\n")
+	if flusher != nil {
+		flusher.Flush()
+	}
+}
+
+func writeOpenAIRouteError(w http.ResponseWriter, err error) {
+	switch err {
+	case ErrModelUnknown, ErrForbidden:
+		http.Error(w, `{"error":{"message":"model not found","type":"invalid_request_error"}}`, http.StatusNotFound)
+	case ErrNoReplica:
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, `{"error":{"message":"no healthy replica","type":"server_error"}}`, http.StatusServiceUnavailable)
+	case ErrSaturated, ErrQueueFull:
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, `{"error":{"message":"fleet saturated","type":"server_error"}}`, http.StatusTooManyRequests)
+	default:
+		http.Error(w, fmt.Sprintf(`{"error":{"message":%q,"type":"server_error"}}`, err.Error()), http.StatusInternalServerError)
+	}
+}

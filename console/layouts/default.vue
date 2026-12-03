@@ -9,7 +9,7 @@
       <nav class="side" aria-label="Navigation principale">
         <NuxtLink to="/vue-ensemble">Vue d’ensemble</NuxtLink>
         <NuxtLink to="/flotte">Flotte</NuxtLink>
-        <span class="soon" title="Lot ultérieur">Modèles</span>
+        <NuxtLink to="/modeles">Modèles</NuxtLink>
         <span class="soon" title="Lot ultérieur">MCP</span>
         <span class="soon" title="Lot ultérieur">Applis</span>
         <span class="soon" title="Lot ultérieur">Chat</span>
