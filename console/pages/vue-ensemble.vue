@@ -1,0 +1,88 @@
+<template>
+  <div>
+    <h1>Vue d’ensemble</h1>
+    <p class="meta">Dernière actualisation : {{ formatTime(data?.refreshed_at) }}</p>
+
+    <section v-if="data?.incidents?.length" class="panel incidents" aria-label="Incidents">
+      <h2>Incidents nécessitant une action</h2>
+      <div v-for="(inc, i) in data.incidents" :key="i" class="incident">
+        <strong>{{ inc.title }}</strong>
+        <span> · {{ inc.service }}</span>
+        <NuxtLink v-if="hostName(inc)" class="open" :to="ficheLink(inc)">Ouvrir la fiche</NuxtLink>
+      </div>
+    </section>
+    <p v-else class="ok-line">Aucun incident nécessitant une action.</p>
+
+    <section class="stats panel">
+      <div>Capacité flotte : <strong class="tabular">{{ data?.capacity_used ?? '—' }} / {{ data?.capacity_total ?? '—' }}</strong> places occupées</div>
+      <div>Requêtes en cours : <strong class="tabular">{{ data?.active_requests ?? '—' }}</strong></div>
+      <div>File d’attente : <strong class="tabular">{{ data?.queue_depth ?? 0 }}</strong></div>
+      <div>GPU : {{ data?.gpu || 'non disponible' }}</div>
+    </section>
+
+    <p v-if="error" class="error-box">{{ error }}</p>
+  </div>
+</template>
+
+<script setup lang="ts">
+const { api } = useApi()
+const env = useState<string | null>('env', () => null)
+const fleet = ref<any>(null)
+const data = ref<any>(null)
+const error = ref('')
+
+const hostByService = computed(() => {
+  const map: Record<string, string> = {}
+  for (const s of fleet.value?.services || []) {
+    map[s.service_id] = s.host_name
+  }
+  return map
+})
+
+function hostName(inc: any) {
+  return hostByService.value[inc.service_id]
+}
+
+function ficheLink(inc: any) {
+  const host = hostName(inc)
+  return `/flotte/${host}/services/${inc.service}`
+}
+
+function formatTime(v?: string) {
+  if (!v) return '—'
+  return new Intl.DateTimeFormat('fr-FR', {
+    timeZone: 'Europe/Paris',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(new Date(v)) + ' Europe/Paris'
+}
+
+async function refresh() {
+  try {
+    data.value = await api('/api/admin/overview')
+    fleet.value = await api('/api/admin/fleet')
+    env.value = data.value.environment
+    error.value = ''
+  } catch (e: any) {
+    error.value = e.message
+  }
+}
+
+onMounted(() => {
+  refresh()
+  const id = setInterval(refresh, 5000)
+  onBeforeUnmount(() => clearInterval(id))
+})
+</script>
+
+<style scoped>
+h1 { margin: 0 0 4px; font-size: 1.4rem; }
+.meta { color: var(--muted); margin-bottom: var(--space-5); }
+.incidents { margin-bottom: var(--space-4); border-color: #f0c36d; }
+.incidents h2 { margin: 0 0 12px; font-size: 1rem; }
+.incident { margin-bottom: 8px; }
+.open { margin-left: 12px; }
+.ok-line { color: var(--ok); }
+.stats { display: grid; gap: 8px; }
+</style>

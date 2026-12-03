@@ -1,0 +1,108 @@
+name: uniflot
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["demo"]
+    environment:
+      POSTGRES_USER: uniflot
+      POSTGRES_PASSWORD: uniflot
+      POSTGRES_DB: uniflot
+    ports:
+      - "5432:5432"
+    volumes:
+      - uniflot_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U uniflot -d uniflot"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  ollama-fake-a:
+    build: ./fake-ollama
+    profiles: ["demo"]
+    environment:
+      FAKE_NAME: ollama-fake-a
+      FAKE_TOKEN: fake-token-a
+      FAKE_MODELS: code:latest,redaction:latest
+      CHUNK_DELAY_MS: "250"
+      CHUNK_COUNT: "20"
+      LISTEN_ADDR: ":11434"
+    ports:
+      - "11434:11434"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:11434/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  ollama-fake-b:
+    build: ./fake-ollama
+    profiles: ["demo"]
+    environment:
+      FAKE_NAME: ollama-fake-b
+      FAKE_TOKEN: fake-token-b
+      FAKE_MODELS: code:latest,traduction:latest
+      CHUNK_DELAY_MS: "250"
+      CHUNK_COUNT: "20"
+      LISTEN_ADDR: ":11434"
+    ports:
+      - "11435:11434"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:11434/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  gateway:
+    build: ./gateway
+    profiles: ["demo"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama-fake-a:
+        condition: service_healthy
+      ollama-fake-b:
+        condition: service_healthy
+    environment:
+      GATEWAY_LISTEN: ":8080"
+      DATABASE_URL: postgres://uniflot:uniflot@postgres:5432/uniflot?sslmode=disable
+      DEMO_MODE: "true"
+      ENVIRONMENT_LABEL: Démonstration
+      DEMO_ADMIN_USER: admin
+      DEMO_ADMIN_PASSWORD: demo-admin-password
+      DEMO_CLIENT_API_KEY: demo-client-key
+      SESSION_SECRET: demo-session-secret-change-me
+      DEMO_OLLAMA_A_URL: http://ollama-fake-a:11434
+      DEMO_OLLAMA_A_TOKEN: fake-token-a
+      DEMO_OLLAMA_B_URL: http://ollama-fake-b:11434
+      DEMO_OLLAMA_B_TOKEN: fake-token-b
+      CORS_ORIGIN: http://localhost:3000
+      HEALTH_INTERVAL: "8"
+      MIGRATIONS_PATH: /app/migrations
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  console:
+    build:
+      context: ./console
+      args:
+        NUXT_PUBLIC_API_BASE: http://localhost:8080
+    profiles: ["demo"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      NUXT_PUBLIC_API_BASE: http://localhost:8080
+      HOST: 0.0.0.0
+      PORT: "3000"
+    ports:
+      - "3000:3000"
+
+volumes:
+  uniflot_pg:
