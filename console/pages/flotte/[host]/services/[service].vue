@@ -110,24 +110,54 @@
           <span class="hint" v-if="!canAdmit"> · indisponible tant que drain/santé</span>
         </li>
         <li>
-          <button class="btn" type="button" :disabled="busy" @click="remote('stop')">Arrêter le service</button>
-          <span class="hint"> · {{ detail.remote_control_msg }} · contrôle serveur selon le rôle</span>
+          <button
+            class="btn"
+            type="button"
+            :disabled="busy || !detail.remote_configured"
+            @click="remote('stop')"
+          >
+            Arrêter le service
+          </button>
+          <span class="hint"> · {{ detail.remote_control_msg }}</span>
         </li>
         <li>
-          <button class="btn" type="button" :disabled="busy" @click="remote('restart')">Redémarrer</button>
+          <button
+            class="btn"
+            type="button"
+            :disabled="busy || !detail.remote_configured"
+            @click="remote('restart')"
+          >
+            Drainer puis redémarrer
+          </button>
           <span class="hint"> · {{ detail.remote_control_msg }}</span>
+        </li>
+        <li>
+          <button
+            class="btn"
+            type="button"
+            :disabled="busy || !detail.remote_configured"
+            @click="remote('start')"
+          >
+            Démarrer le service
+          </button>
+          <span class="hint"> · canal agent (indépendant d’Ollama)</span>
         </li>
         <li>
           <button class="btn" type="button" disabled>Retirer de l’inventaire</button>
           <span class="hint"> · (n’arrête pas le processus)</span>
         </li>
       </ul>
+      <p class="note" v-if="remotePhase">
+        Phase opération : <span class="mono">{{ remotePhase }}</span>
+        <span v-if="remoteOpId"> · id {{ remoteOpId }}</span>
+      </p>
       <div v-if="actionError" class="error-box" role="alert">{{ actionError }}</div>
       <div v-if="lastSteps?.length" class="steps">
         <h3>Étapes confirmées par le serveur</h3>
         <ol>
           <li v-for="(s, i) in lastSteps" :key="i">{{ s }}</li>
         </ol>
+        <p class="note">Commande acceptée ≠ service redémarré ≠ prêt au trafic. Remettre en rotation seulement après santé OK.</p>
       </div>
     </section>
 
@@ -154,6 +184,8 @@ const busy = ref(false)
 const actionError = ref('')
 const lastSteps = ref<string[] | null>(null)
 const newToken = ref('')
+const remotePhase = ref('')
+const remoteOpId = ref('')
 const env = useState<string | null>('env', () => null)
 const canAdmit = computed(() => {
   if (!detail.value) return false
@@ -244,22 +276,54 @@ async function renewToken() {
 }
 
 async function remote(action: 'stop' | 'restart' | 'start') {
-  const label = action === 'stop' ? 'Arrêter' : action === 'restart' ? 'Redémarrer' : 'Démarrer'
+  if (!detail.value?.remote_configured) {
+    actionError.value = 'Pilotage distant non configuré'
+    return
+  }
+  const label = action === 'stop' ? 'Arrêter' : action === 'restart' ? 'Drainer puis redémarrer' : 'Démarrer'
   const n = detail.value?.active ?? 0
   const ok = window.confirm(
-    `${label} ${service.value} sur ${host.value} ?\n${n} requête(s) en cours. Le pilotage attendra le drainage si le connecteur est configuré.\nAnnuler / confirmer.`,
+    `${label} ${service.value} sur ${host.value} ?\n${n} requête(s) en cours. Le redémarrage attendra leur fin ; un timeout n’arrête pas de force.\nBoutons : Annuler / confirmer.`,
   )
   if (!ok) return
   busy.value = true
   actionError.value = ''
+  remotePhase.value = ''
+  remoteOpId.value = ''
   try {
-    await api(`/api/admin/hosts/${host.value}/services/${service.value}/${action}`, { method: 'POST' })
-    lastSteps.value = ['Commande acceptée']
+    const res = await api<any>(`/api/admin/hosts/${host.value}/services/${service.value}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    })
+    lastSteps.value = res.steps || ['Commande acceptée']
+    remotePhase.value = res.phase || ''
+    remoteOpId.value = res.operation_id || ''
+    if (res.error) {
+      actionError.value = res.error
+    }
+    if (res.operation_id) {
+      await pollOperation(res.operation_id)
+    }
     await refresh()
   } catch (e: any) {
     actionError.value = e.message
   } finally {
     busy.value = false
+  }
+}
+
+async function pollOperation(opId: string) {
+  for (let i = 0; i < 30; i++) {
+    try {
+      const op = await api<any>(`/api/admin/hosts/${host.value}/services/${service.value}/operations/${opId}`)
+      remotePhase.value = op.phase || remotePhase.value
+      if (op.phase === 'completed' || op.phase === 'failed' || op.phase === 'timed_out') {
+        return
+      }
+    } catch {
+      return
+    }
+    await new Promise((r) => setTimeout(r, 500))
   }
 }
 

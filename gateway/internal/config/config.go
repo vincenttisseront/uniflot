@@ -40,6 +40,12 @@ type Config struct {
 	ChatPassword     string
 	QuotaDemoKey     string
 	QuotaDemoRPM     int
+
+	// Lot 5 — optional demo wiring to a host agent (independent of Ollama API).
+	DrainTimeout          time.Duration
+	DemoHostAgentURL      string
+	DemoHostAgentToken    string
+	DemoHostAgentTLSSkip  bool
 }
 
 func Load() Config {
@@ -77,6 +83,11 @@ func Load() Config {
 		ChatPassword:     envOr("DEMO_CHAT_PASSWORD", "demo-chat-password"),
 		QuotaDemoKey:     envOr("DEMO_QUOTA_API_KEY", "demo-quota-key"),
 		QuotaDemoRPM:     intOr("DEMO_QUOTA_RPM", 2),
+
+		DrainTimeout:         durationOr("DRAIN_TIMEOUT", 2*time.Minute),
+		DemoHostAgentURL:     envOr("DEMO_HOST_AGENT_URL", ""),
+		DemoHostAgentToken:   envOr("DEMO_HOST_AGENT_TOKEN", ""),
+		DemoHostAgentTLSSkip: envOr("DEMO_HOST_AGENT_TLS_SKIP", "false") == "true",
 	}
 }
 

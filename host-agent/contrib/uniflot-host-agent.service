@@ -1,0 +1,13 @@
+[Unit]
+Description=Uniflot host agent (pilotage local restreint)
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/uniflot/host-agent.env
+ExecStart=/usr/local/bin/uniflot-host-agent -config /etc/uniflot/host-agent.yaml
+Restart=on-failure
+# Ajuster User/CapabilityBoundingSet selon le backend (systemd unit vs process).
+
+[Install]
+WantedBy=multi-user.target

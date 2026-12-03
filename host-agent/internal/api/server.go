@@ -1,0 +1,220 @@
+package api
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/vincenttisseront/uniflot/host-agent/internal/auth"
+	"github.com/vincenttisseront/uniflot/host-agent/internal/backend"
+	"github.com/vincenttisseront/uniflot/host-agent/internal/config"
+	"github.com/vincenttisseront/uniflot/host-agent/internal/ops"
+)
+
+type Server struct {
+	cfg     config.Config
+	ops     *ops.Registry
+	ctrls   map[string]backend.Controller
+	mux     http.Handler
+	httpSrv *http.Server
+}
+
+func New(cfg config.Config) (*Server, error) {
+	ctrls := make(map[string]backend.Controller, len(cfg.Services))
+	for _, spec := range cfg.Services {
+		c, err := backend.New(spec)
+		if err != nil {
+			return nil, err
+		}
+		ctrls[spec.Name] = c
+	}
+	s := &Server{cfg: cfg, ops: ops.NewRegistry(), ctrls: ctrls}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	protected := auth.Bearer(cfg.Token, http.HandlerFunc(s.route))
+	mux.Handle("/v1/", protected)
+	s.mux = mux
+	s.httpSrv = &http.Server{
+		Addr:              cfg.Listen,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	return s, nil
+}
+
+// Handler exposes the HTTP mux for tests (httptest) without binding a port.
+func (s *Server) Handler() http.Handler { return s.mux }
+
+func (s *Server) ListenAndServe() error {
+	if s.cfg.TLS.CertFile != "" && s.cfg.TLS.KeyFile != "" {
+		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+		if s.cfg.TLS.ClientCA != "" {
+			pem, err := os.ReadFile(s.cfg.TLS.ClientCA)
+			if err != nil {
+				return err
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(pem) {
+				return errInvalidCA
+			}
+			tlsCfg.ClientCAs = pool
+			tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
+		}
+		s.httpSrv.TLSConfig = tlsCfg
+		log.Printf("uniflot-host-agent listening https %s (mTLS client_ca=%v)", s.cfg.Listen, s.cfg.TLS.ClientCA != "")
+		return s.httpSrv.ListenAndServeTLS(s.cfg.TLS.CertFile, s.cfg.TLS.KeyFile)
+	}
+	log.Printf("uniflot-host-agent listening http %s (%d services)", s.cfg.Listen, len(s.ctrls))
+	return s.httpSrv.ListenAndServe()
+}
+
+func (s *Server) Shutdown(ctx context.Context) error {
+	return s.httpSrv.Shutdown(ctx)
+}
+
+var errInvalidCA = &caError{}
+
+type caError struct{}
+
+func (*caError) Error() string { return "client_ca invalide" }
+
+func (s *Server) route(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/v1")
+	path = strings.Trim(path, "/")
+	parts := strings.Split(path, "/")
+	if len(parts) == 0 || parts[0] == "" {
+		http.NotFound(w, r)
+		return
+	}
+	switch {
+	case parts[0] == "services" && len(parts) == 1 && r.Method == http.MethodGet:
+		s.listServices(w, r)
+	case parts[0] == "services" && len(parts) == 2 && r.Method == http.MethodGet:
+		s.getService(w, r, parts[1])
+	case parts[0] == "services" && len(parts) == 3 && parts[2] == "start" && r.Method == http.MethodPost:
+		s.act(w, r, parts[1], "start")
+	case parts[0] == "services" && len(parts) == 3 && parts[2] == "stop" && r.Method == http.MethodPost:
+		s.act(w, r, parts[1], "stop")
+	case parts[0] == "services" && len(parts) == 3 && parts[2] == "restart" && r.Method == http.MethodPost:
+		s.act(w, r, parts[1], "restart")
+	case parts[0] == "operations" && len(parts) == 2 && r.Method == http.MethodGet:
+		s.getOp(w, r, parts[1])
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
+	type row struct {
+		Name         string `json:"name"`
+		State        string `json:"state"`
+		Detail       string `json:"detail,omitempty"`
+		Capabilities struct {
+			Start   bool `json:"start"`
+			Stop    bool `json:"stop"`
+			Restart bool `json:"restart"`
+			Status  bool `json:"status"`
+		} `json:"capabilities"`
+	}
+	out := make([]row, 0, len(s.cfg.Services))
+	for _, spec := range s.cfg.Services {
+		c := s.ctrls[spec.Name]
+		st, detail, _ := c.Status(r.Context())
+		var item row
+		item.Name = spec.Name
+		item.State = string(st)
+		item.Detail = detail
+		item.Capabilities.Start = true
+		item.Capabilities.Stop = true
+		item.Capabilities.Restart = true
+		item.Capabilities.Status = true
+		out = append(out, item)
+	}
+	writeJSON(w, map[string]any{"services": out})
+}
+
+func (s *Server) getService(w http.ResponseWriter, r *http.Request, name string) {
+	c, ok := s.ctrls[name]
+	if !ok {
+		http.Error(w, `{"error":"service non déclaré"}`, http.StatusNotFound)
+		return
+	}
+	st, detail, _ := c.Status(r.Context())
+	writeJSON(w, map[string]any{
+		"name":   name,
+		"state":  st,
+		"detail": detail,
+		"capabilities": map[string]bool{
+			"start": true, "stop": true, "restart": true, "status": true,
+		},
+	})
+}
+
+func (s *Server) act(w http.ResponseWriter, r *http.Request, name, action string) {
+	c, ok := s.ctrls[name]
+	if !ok {
+		http.Error(w, `{"error":"service non déclaré"}`, http.StatusNotFound)
+		return
+	}
+	op := s.ops.Create(name, action)
+	writeJSON(w, map[string]any{
+		"operation_id": op.ID,
+		"phase":        op.Phase,
+		"note":         "commande acceptée — distinct de service redémarré / prêt au trafic",
+	})
+	go s.runOp(op.ID, c, action)
+}
+
+func (s *Server) runOp(id string, c backend.Controller, action string) {
+	s.ops.Update(id, ops.PhaseRunning, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var err error
+	switch action {
+	case "start":
+		err = c.Start(ctx)
+	case "stop":
+		err = c.Stop(ctx)
+	case "restart":
+		err = c.Restart(ctx)
+	default:
+		err = errUnknownAction
+	}
+	if err != nil {
+		s.ops.Update(id, ops.PhaseFailed, err.Error())
+		return
+	}
+	st, detail, _ := c.Status(context.Background())
+	s.ops.Update(id, ops.PhaseSucceeded, string(st)+": "+detail)
+}
+
+var errUnknownAction = &actionError{}
+
+type actionError struct{}
+
+func (*actionError) Error() string { return "action inconnue" }
+
+func (s *Server) getOp(w http.ResponseWriter, r *http.Request, id string) {
+	op, ok := s.ops.Get(id)
+	if !ok {
+		http.Error(w, `{"error":"opération introuvable"}`, http.StatusNotFound)
+		return
+	}
+	writeJSON(w, op)
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(true)
+	_ = enc.Encode(v)
+}

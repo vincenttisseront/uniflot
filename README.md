@@ -6,6 +6,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 2** : catalogue fédéré `/api/tags`, répartiteur global, façades Ollama + OpenAI.
 - **Lot 3** : proxy MCP Streamable HTTP, chat web.
 - **Lot 4** : SSO OIDC + locaux, rôles, clés/quotas, audit, activité, backup, a11y.
+- **Lot 5** : agent local `uniflot-host-agent` + adaptateur `ServiceController` (drain → stop/restart → santé → rotation).
 
 ## Démarrage démo (sans GPU)
 
@@ -48,20 +49,32 @@ bash scripts/demo-lot4.sh
 
 Attendu : 3ᵉ requête avec `demo-quota-key` → `429` `kind=client_quota` **avant** amont ; clé flotte intacte ; arrêt distant refusé pour `chat` (403) ; audit sans secrets.
 
+## Recette lot 5 (pilotage)
+
+```bash
+bash scripts/demo-lot5.sh
+# Install agent Ubuntu : docs/host-agent.md
+# Recette hôte autorisé : docs/lot5-recette.md
+```
+
+Sans essai sur hôte Ubuntu réel : **lot 5 non validé sur hôte réel** (même si simulateur / CI verts).
+
 ## Tests automatisés
 
 ```bash
-cd gateway && go test ./internal/router/ ./internal/mcp/ ./internal/auth/ ./internal/quota/ ./internal/oidc/ ./internal/admin/ -count=1 -v
+cd gateway && go test ./internal/connectors/ ./internal/admin/ ./internal/router/ ./internal/mcp/ ./internal/auth/ ./internal/quota/ ./internal/oidc/ -count=1
+cd host-agent && go test ./... -count=1
 cd console && pnpm install && pnpm run build
 ```
 
-Docs : `docs/webui.md` (composants + a11y), `docs/compatibility.md` (matrice routes).
+Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/host-agent.md`, `docs/lot5-recette.md`.
 
 ## Architecture
 
-- `gateway/` — Go (routeur, admin RBAC, OIDC mock, quotas, audit)
+- `gateway/` — Go (routeur, admin RBAC, OIDC mock, quotas, audit, connecteur host-agent)
+- `host-agent/` — binaire `uniflot-host-agent` (API restreinte sur l’hôte)
 - `console/` — Nuxt 3
 - `fake-ollama/`, `fake-mcp/`
-- Migrations `001`…`004_lot4`
+- Migrations `001`…`005_lot5`
 
 Limite V1 : une instance gateway ; compteurs / quotas / drainage en mémoire processus.
