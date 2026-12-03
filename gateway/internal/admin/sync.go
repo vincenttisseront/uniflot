@@ -4,8 +4,10 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
 	"github.com/vincenttisseront/uniflot/gateway/internal/router"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 )
@@ -63,6 +65,22 @@ func (s *SyncLoop) RunOnce(ctx context.Context) error {
 		}
 
 		probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		if svc.Kind == "mcp" {
+			health, detail, ver := mcp.ProbeMCP(probeCtx, client, svc)
+			cancel()
+			if ver != "" {
+				_ = s.Store.UpdateMCPProtocolVersion(ctx, svc.ID, ver)
+				svc.MCPProtocolVersion = ver
+			}
+			results = append(results, svcResult{
+				svc:     svc,
+				health:  health,
+				detail:  detail,
+				okSync:  false, // MCP has no model inventory
+				netFail: health == store.HealthUnhealthy && !strings.HasPrefix(detail, "HTTP "),
+			})
+			continue
+		}
 		res := router.ProbeUpstreamDetailed(probeCtx, client, svc)
 		cancel()
 		results = append(results, svcResult{

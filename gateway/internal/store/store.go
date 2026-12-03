@@ -141,8 +141,8 @@ func (s *Store) UpsertService(ctx context.Context, svc Service) (Service, error)
 			id, host_id, name, kind, base_url, auth_header_name, auth_header_type,
 			upstream_token, capacity, capacity_group_id, weight, priority,
 			desired_state, health, last_probe_at, last_probe_detail,
-			suspended_until, consecutive_failures
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+			suspended_until, consecutive_failures, mcp_protocol_version
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
 		ON CONFLICT (host_id, name) DO UPDATE SET
 			base_url = EXCLUDED.base_url,
 			auth_header_name = EXCLUDED.auth_header_name,
@@ -151,20 +151,22 @@ func (s *Store) UpsertService(ctx context.Context, svc Service) (Service, error)
 			capacity = EXCLUDED.capacity,
 			capacity_group_id = EXCLUDED.capacity_group_id,
 			weight = EXCLUDED.weight,
-			priority = EXCLUDED.priority
+			priority = EXCLUDED.priority,
+			kind = EXCLUDED.kind,
+			mcp_protocol_version = COALESCE(NULLIF(EXCLUDED.mcp_protocol_version, ''), services.mcp_protocol_version)
 		RETURNING id, host_id, name, kind, base_url, auth_header_name, auth_header_type,
 			upstream_token, capacity, capacity_group_id, weight, priority,
 			desired_state, health, last_probe_at, last_probe_detail,
-			suspended_until, consecutive_failures, created_at
+			suspended_until, consecutive_failures, mcp_protocol_version, created_at
 	`, svc.ID, svc.HostID, svc.Name, svc.Kind, svc.BaseURL, svc.AuthHeaderName, svc.AuthHeaderType,
 		svc.UpstreamToken, svc.Capacity, svc.CapacityGroupID, svc.Weight, svc.Priority,
 		svc.DesiredState, svc.Health, svc.LastProbeAt, svc.LastProbeDetail,
-		svc.SuspendedUntil, svc.ConsecutiveFailures,
+		svc.SuspendedUntil, svc.ConsecutiveFailures, svc.MCPProtocolVersion,
 	).Scan(
 		&svc.ID, &svc.HostID, &svc.Name, &svc.Kind, &svc.BaseURL, &svc.AuthHeaderName, &svc.AuthHeaderType,
 		&svc.UpstreamToken, &svc.Capacity, &svc.CapacityGroupID, &svc.Weight, &svc.Priority,
 		&svc.DesiredState, &svc.Health, &svc.LastProbeAt, &svc.LastProbeDetail,
-		&svc.SuspendedUntil, &svc.ConsecutiveFailures, &svc.CreatedAt,
+		&svc.SuspendedUntil, &svc.ConsecutiveFailures, &svc.MCPProtocolVersion, &svc.CreatedAt,
 	)
 	return svc, err
 }
@@ -191,7 +193,7 @@ func (s *Store) ListServices(ctx context.Context) ([]Service, error) {
 		SELECT id, host_id, name, kind, base_url, auth_header_name, auth_header_type,
 			upstream_token, capacity, capacity_group_id, weight, priority,
 			desired_state, health, last_probe_at, last_probe_detail,
-			suspended_until, consecutive_failures, created_at
+			suspended_until, consecutive_failures, mcp_protocol_version, created_at
 		FROM services ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -205,9 +207,38 @@ func (s *Store) GetService(ctx context.Context, id string) (Service, error) {
 		SELECT id, host_id, name, kind, base_url, auth_header_name, auth_header_type,
 			upstream_token, capacity, capacity_group_id, weight, priority,
 			desired_state, health, last_probe_at, last_probe_detail,
-			suspended_until, consecutive_failures, created_at
+			suspended_until, consecutive_failures, mcp_protocol_version, created_at
 		FROM services WHERE id = $1`, id)
 	return scanService(row)
+}
+
+func (s *Store) ListMCPServices(ctx context.Context) ([]Service, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, host_id, name, kind, base_url, auth_header_name, auth_header_type,
+			upstream_token, capacity, capacity_group_id, weight, priority,
+			desired_state, health, last_probe_at, last_probe_detail,
+			suspended_until, consecutive_failures, mcp_protocol_version, created_at
+		FROM services WHERE kind = 'mcp' ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanServices(rows)
+}
+
+func (s *Store) GetMCPServiceByName(ctx context.Context, name string) (Service, error) {
+	row := s.pool.QueryRow(ctx, `
+		SELECT id, host_id, name, kind, base_url, auth_header_name, auth_header_type,
+			upstream_token, capacity, capacity_group_id, weight, priority,
+			desired_state, health, last_probe_at, last_probe_detail,
+			suspended_until, consecutive_failures, mcp_protocol_version, created_at
+		FROM services WHERE kind = 'mcp' AND name = $1`, name)
+	return scanService(row)
+}
+
+func (s *Store) UpdateMCPProtocolVersion(ctx context.Context, id, version string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE services SET mcp_protocol_version = $2 WHERE id = $1`, id, version)
+	return err
 }
 
 func (s *Store) GetServiceByHostAndName(ctx context.Context, hostName, serviceName string) (Service, Host, error) {
@@ -217,7 +248,7 @@ func (s *Store) GetServiceByHostAndName(ctx context.Context, hostName, serviceNa
 		SELECT s.id, s.host_id, s.name, s.kind, s.base_url, s.auth_header_name, s.auth_header_type,
 			s.upstream_token, s.capacity, s.capacity_group_id, s.weight, s.priority,
 			s.desired_state, s.health, s.last_probe_at, s.last_probe_detail,
-			s.suspended_until, s.consecutive_failures, s.created_at,
+			s.suspended_until, s.consecutive_failures, s.mcp_protocol_version, s.created_at,
 			h.id, h.name, h.created_at
 		FROM services s
 		JOIN hosts h ON h.id = s.host_id
@@ -226,7 +257,7 @@ func (s *Store) GetServiceByHostAndName(ctx context.Context, hostName, serviceNa
 		&svc.ID, &svc.HostID, &svc.Name, &svc.Kind, &svc.BaseURL, &svc.AuthHeaderName, &svc.AuthHeaderType,
 		&svc.UpstreamToken, &svc.Capacity, &svc.CapacityGroupID, &svc.Weight, &svc.Priority,
 		&svc.DesiredState, &svc.Health, &svc.LastProbeAt, &svc.LastProbeDetail,
-		&svc.SuspendedUntil, &svc.ConsecutiveFailures, &svc.CreatedAt,
+		&svc.SuspendedUntil, &svc.ConsecutiveFailures, &svc.MCPProtocolVersion, &svc.CreatedAt,
 		&host.ID, &host.Name, &host.CreatedAt,
 	)
 	return svc, host, err
@@ -440,23 +471,27 @@ func (s *Store) UpsertClientKey(ctx context.Context, key ClientKey) (ClientKey, 
 	if key.AllowedModels == nil {
 		key.AllowedModels = []string{}
 	}
+	if key.AllowedServices == nil {
+		key.AllowedServices = []string{}
+	}
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO client_keys (id, label, key_value, scope, allowed_models)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO client_keys (id, label, key_value, scope, allowed_models, allowed_services)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (key_value) DO UPDATE SET
 			label = EXCLUDED.label,
 			scope = EXCLUDED.scope,
-			allowed_models = EXCLUDED.allowed_models
-		RETURNING id, label, key_value, scope, allowed_models, created_at
-	`, key.ID, key.Label, key.KeyValue, key.Scope, key.AllowedModels).Scan(
-		&key.ID, &key.Label, &key.KeyValue, &key.Scope, &key.AllowedModels, &key.CreatedAt,
+			allowed_models = EXCLUDED.allowed_models,
+			allowed_services = EXCLUDED.allowed_services
+		RETURNING id, label, key_value, scope, allowed_models, allowed_services, created_at
+	`, key.ID, key.Label, key.KeyValue, key.Scope, key.AllowedModels, key.AllowedServices).Scan(
+		&key.ID, &key.Label, &key.KeyValue, &key.Scope, &key.AllowedModels, &key.AllowedServices, &key.CreatedAt,
 	)
 	return key, err
 }
 
 func (s *Store) ListClientKeys(ctx context.Context) ([]ClientKey, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, label, key_value, scope, allowed_models, created_at FROM client_keys ORDER BY label`)
+		SELECT id, label, key_value, scope, allowed_models, allowed_services, created_at FROM client_keys ORDER BY label`)
 	if err != nil {
 		return nil, err
 	}
@@ -464,7 +499,7 @@ func (s *Store) ListClientKeys(ctx context.Context) ([]ClientKey, error) {
 	var out []ClientKey
 	for rows.Next() {
 		var k ClientKey
-		if err := rows.Scan(&k.ID, &k.Label, &k.KeyValue, &k.Scope, &k.AllowedModels, &k.CreatedAt); err != nil {
+		if err := rows.Scan(&k.ID, &k.Label, &k.KeyValue, &k.Scope, &k.AllowedModels, &k.AllowedServices, &k.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, k)
@@ -475,9 +510,9 @@ func (s *Store) ListClientKeys(ctx context.Context) ([]ClientKey, error) {
 func (s *Store) FindClientKey(ctx context.Context, keyValue string) (ClientKey, bool, error) {
 	var k ClientKey
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, label, key_value, scope, allowed_models, created_at
+		SELECT id, label, key_value, scope, allowed_models, allowed_services, created_at
 		FROM client_keys WHERE key_value = $1
-	`, keyValue).Scan(&k.ID, &k.Label, &k.KeyValue, &k.Scope, &k.AllowedModels, &k.CreatedAt)
+	`, keyValue).Scan(&k.ID, &k.Label, &k.KeyValue, &k.Scope, &k.AllowedModels, &k.AllowedServices, &k.CreatedAt)
 	if err == pgx.ErrNoRows {
 		return ClientKey{}, false, nil
 	}
@@ -521,7 +556,7 @@ func scanService(row scanner) (Service, error) {
 		&svc.ID, &svc.HostID, &svc.Name, &svc.Kind, &svc.BaseURL, &svc.AuthHeaderName, &svc.AuthHeaderType,
 		&svc.UpstreamToken, &svc.Capacity, &svc.CapacityGroupID, &svc.Weight, &svc.Priority,
 		&svc.DesiredState, &svc.Health, &svc.LastProbeAt, &svc.LastProbeDetail,
-		&svc.SuspendedUntil, &svc.ConsecutiveFailures, &svc.CreatedAt,
+		&svc.SuspendedUntil, &svc.ConsecutiveFailures, &svc.MCPProtocolVersion, &svc.CreatedAt,
 	)
 	return svc, err
 }

@@ -21,10 +21,11 @@ type Session struct {
 }
 
 type ClientKeyInfo struct {
-	ID            string
-	Label         string
-	Scope         store.KeyScope
-	AllowedModels []string
+	ID               string
+	Label            string
+	Scope            store.KeyScope
+	AllowedModels    []string
+	AllowedServices  []string // MCP service names; fleet scope implies all
 }
 
 type keyCtxType struct{}
@@ -56,10 +57,11 @@ func (a *DemoAuth) SetKeys(keys []store.ClientKey) {
 	a.keys = map[string]ClientKeyInfo{}
 	for _, k := range keys {
 		a.keys[k.KeyValue] = ClientKeyInfo{
-			ID:            k.ID,
-			Label:         k.Label,
-			Scope:         k.Scope,
-			AllowedModels: append([]string{}, k.AllowedModels...),
+			ID:              k.ID,
+			Label:           k.Label,
+			Scope:           k.Scope,
+			AllowedModels:   append([]string{}, k.AllowedModels...),
+			AllowedServices: append([]string{}, k.AllowedServices...),
 		}
 	}
 	if a.ClientAPIKey != "" {
