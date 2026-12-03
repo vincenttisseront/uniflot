@@ -72,9 +72,38 @@ func (s *Store) UpsertHost(ctx context.Context, name string) (Host, error) {
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO hosts (id, name) VALUES ($1, $2)
 		ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-		RETURNING id, name, created_at
-	`, id, name).Scan(&h.ID, &h.Name, &h.CreatedAt)
+		RETURNING id, name, COALESCE(agent_base_url, ''), COALESCE(agent_token, ''), COALESCE(agent_tls_skip_verify, false), created_at
+	`, id, name).Scan(&h.ID, &h.Name, &h.AgentBaseURL, &h.AgentToken, &h.AgentTLSSkipVerify, &h.CreatedAt)
 	return h, err
+}
+
+// UpdateHostAgent configures the local host-agent connector for an Ubuntu host.
+func (s *Store) UpdateHostAgent(ctx context.Context, hostID, baseURL, token string, tlsSkipVerify bool) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE hosts SET agent_base_url = $2, agent_token = $3, agent_tls_skip_verify = $4 WHERE id = $1
+	`, hostID, baseURL, token, tlsSkipVerify)
+	return err
+}
+
+func (s *Store) GetHostByName(ctx context.Context, name string) (Host, error) {
+	var h Host
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, name, COALESCE(agent_base_url, ''), COALESCE(agent_token, ''), COALESCE(agent_tls_skip_verify, false), created_at
+		FROM hosts WHERE name = $1
+	`, name).Scan(&h.ID, &h.Name, &h.AgentBaseURL, &h.AgentToken, &h.AgentTLSSkipVerify, &h.CreatedAt)
+	return h, err
+}
+
+// GetHostAgentEndpoint resolves the restricted agent API for a gateway service.
+func (s *Store) GetHostAgentEndpoint(ctx context.Context, serviceID string) (baseURL, token, agentService string, tlsSkip bool, err error) {
+	err = s.pool.QueryRow(ctx, `
+		SELECT COALESCE(h.agent_base_url, ''), COALESCE(h.agent_token, ''), COALESCE(h.agent_tls_skip_verify, false),
+			COALESCE(NULLIF(s.agent_service_name, ''), s.name)
+		FROM services s
+		LEFT JOIN hosts h ON h.id = s.host_id
+		WHERE s.id = $1
+	`, serviceID).Scan(&baseURL, &token, &tlsSkip, &agentService)
+	return
 }
 
 func (s *Store) UpsertCapacityGroup(ctx context.Context, name string, capacity int) (CapacityGroup, error) {
@@ -180,7 +209,9 @@ func (s *Store) UpsertService(ctx context.Context, svc Service) (Service, error)
 }
 
 func (s *Store) ListHosts(ctx context.Context) ([]Host, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, name, created_at FROM hosts ORDER BY name`)
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, name, COALESCE(agent_base_url, ''), COALESCE(agent_token, ''), COALESCE(agent_tls_skip_verify, false), created_at
+		FROM hosts ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +219,7 @@ func (s *Store) ListHosts(ctx context.Context) ([]Host, error) {
 	var out []Host
 	for rows.Next() {
 		var h Host
-		if err := rows.Scan(&h.ID, &h.Name, &h.CreatedAt); err != nil {
+		if err := rows.Scan(&h.ID, &h.Name, &h.AgentBaseURL, &h.AgentToken, &h.AgentTLSSkipVerify, &h.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, h)
@@ -257,7 +288,7 @@ func (s *Store) GetServiceByHostAndName(ctx context.Context, hostName, serviceNa
 			s.upstream_token, s.capacity, s.capacity_group_id, s.weight, s.priority,
 			s.desired_state, s.health, s.last_probe_at, s.last_probe_detail,
 			s.suspended_until, s.consecutive_failures, s.mcp_protocol_version, s.created_at,
-			h.id, h.name, h.created_at
+			h.id, h.name, COALESCE(h.agent_base_url, ''), COALESCE(h.agent_token, ''), COALESCE(h.agent_tls_skip_verify, false), h.created_at
 		FROM services s
 		JOIN hosts h ON h.id = s.host_id
 		WHERE h.name = $1 AND s.name = $2
@@ -266,7 +297,7 @@ func (s *Store) GetServiceByHostAndName(ctx context.Context, hostName, serviceNa
 		&svc.UpstreamToken, &svc.Capacity, &svc.CapacityGroupID, &svc.Weight, &svc.Priority,
 		&svc.DesiredState, &svc.Health, &svc.LastProbeAt, &svc.LastProbeDetail,
 		&svc.SuspendedUntil, &svc.ConsecutiveFailures, &svc.MCPProtocolVersion, &svc.CreatedAt,
-		&host.ID, &host.Name, &host.CreatedAt,
+		&host.ID, &host.Name, &host.AgentBaseURL, &host.AgentToken, &host.AgentTLSSkipVerify, &host.CreatedAt,
 	)
 	return svc, host, err
 }

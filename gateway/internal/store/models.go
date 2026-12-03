@@ -60,9 +60,12 @@ const (
 )
 
 type Host struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                 string    `json:"id"`
+	Name               string    `json:"name"`
+	AgentBaseURL       string    `json:"agent_base_url,omitempty"`
+	AgentToken         string    `json:"-"`
+	AgentTLSSkipVerify bool      `json:"agent_tls_skip_verify,omitempty"`
+	CreatedAt          time.Time `json:"created_at"`
 }
 
 type CapacityGroup struct {
@@ -92,6 +95,7 @@ type Service struct {
 	SuspendedUntil       *time.Time   `json:"suspended_until,omitempty"`
 	ConsecutiveFailures  int          `json:"consecutive_failures"`
 	MCPProtocolVersion   string       `json:"mcp_protocol_version,omitempty"`
+	AgentServiceName     string       `json:"agent_service_name,omitempty"` // empty → service.Name
 	CreatedAt            time.Time    `json:"created_at"`
 }
 

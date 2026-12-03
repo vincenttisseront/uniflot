@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -19,17 +20,19 @@ import (
 )
 
 type API struct {
-	Store      *store.Store
-	Fleet      *router.Fleet
-	Auth       *auth.Auth
-	Controller connectors.Controller
-	EnvLabel   string
-	SyncNow    func() error
-	Proxy      *router.Proxy
-	PublicBase string // public gateway base URL for MCP client addresses
-	OIDC       *oidc.Client
-	Limiter    *quota.Limiter
-	OnKeys     func()
+	Store         *store.Store
+	Fleet         *router.Fleet
+	Auth          *auth.Auth
+	Controller    connectors.Controller
+	Ops           *connectors.OpTracker
+	DrainTimeout  time.Duration
+	EnvLabel      string
+	SyncNow       func() error
+	Proxy         *router.Proxy
+	PublicBase    string // public gateway base URL for MCP client addresses
+	OIDC          *oidc.Client
+	Limiter       *quota.Limiter
+	OnKeys        func()
 }
 
 func (a *API) Mount(mux *http.ServeMux) {
@@ -290,6 +293,10 @@ func (a *API) handleFleet(w http.ResponseWriter, r *http.Request) {
 func (a *API) handleHostRoutes(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/admin/hosts/")
 	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) == 2 && parts[1] == "agent" {
+		a.handleHostAgentConfig(w, r, parts[0])
+		return
+	}
 	if len(parts) < 3 || parts[1] != "services" {
 		http.NotFound(w, r)
 		return
@@ -322,6 +329,10 @@ func (a *API) handleHostRoutes(w http.ResponseWriter, r *http.Request) {
 		a.handleRemote(w, r, svc, "restart")
 	case action == "start" && r.Method == http.MethodPost:
 		a.handleRemote(w, r, svc, "start")
+	case action == "remote-status" && r.Method == http.MethodGet:
+		a.handleRemoteStatus(w, r, svc)
+	case action == "operations" && len(parts) >= 5 && r.Method == http.MethodGet:
+		a.handleRemoteOperation(w, r, parts[4])
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -359,11 +370,23 @@ func (a *API) writeServiceDetail(w http.ResponseWriter, r *http.Request, host st
 		"routable_now":       adm == store.AdmissionAdmitting && svc.Health == store.HealthHealthy && (svc.SuspendedUntil == nil || time.Now().After(*svc.SuspendedUntil)),
 		"operations":         ops,
 		"remote_control":     caps,
-		"remote_control_msg": "Pilotage distant non configuré",
+		"remote_control_msg": remoteControlMsg(caps, host),
+		"remote_configured":  caps.Start || caps.Stop || caps.Restart || caps.Status,
+		"agent_base_url":     host.AgentBaseURL,
 		"gpu":                "non disponible",
 		"environment":        a.EnvLabel,
 		"diagnostic":         diagnosticView(svc),
 	})
+}
+
+func remoteControlMsg(caps connectors.Capabilities, host store.Host) string {
+	if caps.Start || caps.Stop || caps.Restart || caps.Status {
+		if host.AgentBaseURL != "" {
+			return "Agent local configuré (" + host.AgentBaseURL + ")"
+		}
+		return "Connecteur de pilotage actif"
+	}
+	return "Pilotage distant non configuré"
 }
 
 func diagnosticView(svc store.Service) map[string]any {
@@ -489,18 +512,32 @@ func (a *API) handleUpdateToken(w http.ResponseWriter, r *http.Request, svc stor
 	})
 }
 
+func (a *API) recordOp(ctx context.Context, op store.Operation) {
+	if a.Store == nil {
+		return
+	}
+	_, _ = a.Store.AddOperation(ctx, op)
+}
+
+func (a *API) recordAudit(ctx context.Context, ev store.AuditEvent) {
+	if a.Store == nil {
+		return
+	}
+	_, _ = a.Store.AddAuditEvent(ctx, ev)
+}
+
 func (a *API) handleRemote(w http.ResponseWriter, r *http.Request, svc store.Service, action string) {
 	operator := r.Header.Get("X-Uniflot-User")
 	role := store.Role(r.Header.Get("X-Uniflot-Role"))
 	if !auth.CanRemoteControl(role) {
-		_, _ = a.Store.AddOperation(r.Context(), store.Operation{
+		a.recordOp(r.Context(), store.Operation{
 			ServiceID: svc.ID,
 			Action:    action,
 			Operator:  operator,
 			Result:    "refusé",
 			Detail:    "rôle utilisateur chat — pilotage interdit",
 		})
-		_, _ = a.Store.AddAuditEvent(r.Context(), store.AuditEvent{
+		a.recordAudit(r.Context(), store.AuditEvent{
 			Actor: operator, Role: string(role), Action: "remote_" + action,
 			TargetType: "service", TargetID: svc.ID, Result: "refusé",
 			Detail: "utilisateur du chat ne peut pas arrêter/piloter",
@@ -508,17 +545,11 @@ func (a *API) handleRemote(w http.ResponseWriter, r *http.Request, svc store.Ser
 		http.Error(w, `{"error":"arrêt et pilotage refusés pour un utilisateur du chat"}`, http.StatusForbidden)
 		return
 	}
-	var err error
-	switch action {
-	case "stop":
-		err = a.Controller.Stop(r.Context(), svc.ID)
-	case "start":
-		err = a.Controller.Start(r.Context(), svc.ID)
-	case "restart":
-		err = a.Controller.Restart(r.Context(), svc.ID)
-	}
-	if errors.Is(err, connectors.ErrNotConfigured) {
-		_, _ = a.Store.AddOperation(r.Context(), store.Operation{
+
+	caps := a.Controller.Capabilities(r.Context(), svc.ID)
+	configured := caps.Start || caps.Stop || caps.Restart
+	if !configured {
+		a.recordOp(r.Context(), store.Operation{
 			ServiceID: svc.ID,
 			Action:    action,
 			Operator:  operator,
@@ -528,11 +559,238 @@ func (a *API) handleRemote(w http.ResponseWriter, r *http.Request, svc store.Ser
 		http.Error(w, `{"error":"Pilotage distant non configuré"}`, http.StatusNotImplemented)
 		return
 	}
+
+	var body struct {
+		SkipDrain bool `json:"skip_drain"`
+		Confirm   bool `json:"confirm"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	if !body.Confirm && action != "start" {
+		http.Error(w, `{"error":"confirmation requise (confirm=true)"}`, http.StatusBadRequest)
+		return
+	}
+
+	tracker := a.Ops
+	if tracker == nil {
+		tracker = connectors.NewOpTracker()
+		a.Ops = tracker
+	}
+	op := tracker.Begin(svc.ID, action)
+	steps := []string{"Commande acceptée"}
+
+	// Before stop/restart: drain and wait for in-flight streams. Never force on timeout.
+	if action == "stop" || action == "restart" {
+		if !body.SkipDrain {
+			if a.Store != nil {
+				_ = a.Store.SetDesiredState(r.Context(), svc.ID, store.DesiredMaintenance)
+			}
+			adm := a.Fleet.Drain(svc.ID)
+			tracker.Update(op.ID, connectors.PhaseDraining, "drainage "+string(adm))
+			steps = append(steps, "Drainage demandé ("+string(adm)+")")
+			timeout := a.DrainTimeout
+			if timeout <= 0 {
+				timeout = 2 * time.Minute
+			}
+			waitCtx, cancel := context.WithTimeout(r.Context(), timeout)
+			err := a.Fleet.WaitUntilIdle(waitCtx, svc.ID)
+			cancel()
+			if err != nil {
+				tracker.Update(op.ID, connectors.PhaseTimedOut, "délai de drainage dépassé — arrêt non forcé")
+				a.recordOp(r.Context(), store.Operation{
+					ServiceID: svc.ID, Action: action, Operator: operator,
+					Result: "timeout drainage", Detail: "arrêt non forcé",
+				})
+				a.recordAudit(r.Context(), store.AuditEvent{
+					Actor: operator, Role: string(role), Action: "remote_" + action,
+					TargetType: "service", TargetID: svc.ID, Result: "timeout",
+					Detail: "drainage non terminé — pas d’arrêt forcé", CorrelationID: op.ID,
+				})
+				writeJSON(w, map[string]any{
+					"ok":           false,
+					"operation_id": op.ID,
+					"phase":        connectors.PhaseTimedOut,
+					"error":        "délai de drainage dépassé — arrêt non forcé",
+					"steps":        append(steps, "Timeout — commande agent non envoyée"),
+					"note":         "Commande acceptée ≠ service arrêté. Aucun arrêt forcé.",
+				})
+				return
+			}
+			steps = append(steps, "Flux en cours terminés")
+		}
+	}
+
+	var (
+		agentOp string
+		err     error
+	)
+	switch action {
+	case "stop":
+		agentOp, err = a.Controller.Stop(r.Context(), svc.ID)
+	case "start":
+		agentOp, err = a.Controller.Start(r.Context(), svc.ID)
+	case "restart":
+		agentOp, err = a.Controller.Restart(r.Context(), svc.ID)
+	}
+	if errors.Is(err, connectors.ErrNotConfigured) {
+		tracker.Update(op.ID, connectors.PhaseFailed, "Pilotage distant non configuré")
+		http.Error(w, `{"error":"Pilotage distant non configuré"}`, http.StatusNotImplemented)
+		return
+	}
 	if err != nil {
+		tracker.Update(op.ID, connectors.PhaseFailed, err.Error())
+		a.recordOp(r.Context(), store.Operation{
+			ServiceID: svc.ID, Action: action, Operator: operator,
+			Result: "échec", Detail: err.Error(),
+		})
 		http.Error(w, `{"error":"échec pilotage"}`, http.StatusBadGateway)
 		return
 	}
-	writeJSON(w, map[string]any{"ok": true})
+	tracker.SetAgentOp(op.ID, agentOp)
+	tracker.Update(op.ID, connectors.PhaseCommandAccepted, "commande agent acceptée")
+	steps = append(steps, "Commande agent acceptée (≠ redémarré ≠ prêt au trafic)")
+
+	// Best-effort poll until agent reports completion (bounded).
+	if ha, ok := a.Controller.(*connectors.HostAgentController); ok && agentOp != "" {
+		pollCtx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		defer cancel()
+		for {
+			ref, err := ha.RefreshAgentOperation(pollCtx, agentOp)
+			if err == nil && (ref.Phase == connectors.PhaseCompleted || ref.Phase == connectors.PhaseFailed) {
+				tracker.Update(op.ID, ref.Phase, ref.Detail)
+				if ref.Phase == connectors.PhaseCompleted {
+					steps = append(steps, "Agent: opération terminée sur l’hôte")
+					steps = append(steps, "Pas encore prêt au trafic — vérifier santé puis Remettre en rotation")
+				} else {
+					steps = append(steps, "Agent: échec — "+ref.Detail)
+				}
+				break
+			}
+			if pollCtx.Err() != nil {
+				steps = append(steps, "Suivi agent encore en cours (phase command_accepted)")
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	} else {
+		tracker.Update(op.ID, connectors.PhaseCompleted, "connecteur local/simu terminé")
+		steps = append(steps, "Opération connecteur terminée")
+		steps = append(steps, "Pas encore prêt au trafic — vérifier santé puis Remettre en rotation")
+	}
+
+	final, _ := tracker.Get(op.ID)
+	a.recordOp(r.Context(), store.Operation{
+		ServiceID: svc.ID, Action: action, Operator: operator,
+		Result: string(final.Phase), Detail: final.Detail,
+	})
+	a.recordAudit(r.Context(), store.AuditEvent{
+		Actor: operator, Role: string(role), Action: "remote_" + action,
+		TargetType: "service", TargetID: svc.ID, Result: string(final.Phase),
+		Detail: final.Detail, CorrelationID: op.ID,
+	})
+
+	// Trigger a health/sync probe so readiness can be observed separately.
+	if a.SyncNow != nil {
+		_ = a.SyncNow()
+	}
+
+	writeJSON(w, map[string]any{
+		"ok":           final.Phase == connectors.PhaseCompleted || final.Phase == connectors.PhaseCommandAccepted,
+		"operation_id": op.ID,
+		"phase":        final.Phase,
+		"detail":       final.Detail,
+		"steps":        steps,
+		"note":         "Commande acceptée ≠ service redémarré ≠ prêt à reprendre du trafic",
+	})
+}
+
+func (a *API) handleHostAgentConfig(w http.ResponseWriter, r *http.Request, hostName string) {
+	host, err := a.Store.GetHostByName(r.Context(), hostName)
+	if err != nil {
+		http.Error(w, `{"error":"hôte introuvable"}`, http.StatusNotFound)
+		return
+	}
+	operator := r.Header.Get("X-Uniflot-User")
+	role := store.Role(r.Header.Get("X-Uniflot-Role"))
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, map[string]any{
+			"host":                 host.Name,
+			"agent_base_url":       host.AgentBaseURL,
+			"agent_configured":     host.AgentBaseURL != "" && host.AgentToken != "",
+			"agent_tls_skip_verify": host.AgentTLSSkipVerify,
+			"token_set":            host.AgentToken != "",
+		})
+	case http.MethodPut, http.MethodPost:
+		if role != store.RoleAdmin {
+			http.Error(w, `{"error":"administrateur requis"}`, http.StatusForbidden)
+			return
+		}
+		var body struct {
+			BaseURL       string `json:"agent_base_url"`
+			Token         string `json:"agent_token"`
+			TLSSkipVerify bool   `json:"agent_tls_skip_verify"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
+			return
+		}
+		token := body.Token
+		if token == "" {
+			token = host.AgentToken
+		}
+		if err := a.Store.UpdateHostAgent(r.Context(), host.ID, body.BaseURL, token, body.TLSSkipVerify); err != nil {
+			http.Error(w, `{"error":"échec enregistrement"}`, http.StatusInternalServerError)
+			return
+		}
+		_, _ = a.Store.AddAuditEvent(r.Context(), store.AuditEvent{
+			Actor: operator, Role: string(role), Action: "configure_host_agent",
+			TargetType: "host", TargetID: host.ID, Result: "ok",
+			Detail: body.BaseURL,
+		})
+		writeJSON(w, map[string]any{"ok": true})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (a *API) handleRemoteStatus(w http.ResponseWriter, r *http.Request, svc store.Service) {
+	st, err := a.Controller.Status(r.Context(), svc.ID)
+	if errors.Is(err, connectors.ErrNotConfigured) {
+		http.Error(w, `{"error":"Pilotage distant non configuré"}`, http.StatusNotImplemented)
+		return
+	}
+	if err != nil {
+		http.Error(w, `{"error":"statut agent indisponible"}`, http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, map[string]any{
+		"service_id":   svc.ID,
+		"agent_state":  st,
+		"gateway_health": svc.Health,
+		"admission":    a.Fleet.Admission(svc.ID),
+		"note":         "État agent ≠ santé passerelle ≠ admission trafic",
+	})
+}
+
+func (a *API) handleRemoteOperation(w http.ResponseWriter, r *http.Request, opID string) {
+	if a.Ops == nil {
+		http.Error(w, `{"error":"opération introuvable"}`, http.StatusNotFound)
+		return
+	}
+	op, ok := a.Ops.Get(opID)
+	if !ok {
+		http.Error(w, `{"error":"opération introuvable"}`, http.StatusNotFound)
+		return
+	}
+	if ha, ok := a.Controller.(*connectors.HostAgentController); ok && op.AgentOpID != "" {
+		if ref, err := ha.RefreshAgentOperation(r.Context(), op.AgentOpID); err == nil {
+			if ref.Phase == connectors.PhaseCompleted || ref.Phase == connectors.PhaseFailed {
+				a.Ops.Update(op.ID, ref.Phase, ref.Detail)
+				op, _ = a.Ops.Get(op.ID)
+			}
+		}
+	}
+	writeJSON(w, op)
 }
 
 func (a *API) handleSync(w http.ResponseWriter, r *http.Request) {

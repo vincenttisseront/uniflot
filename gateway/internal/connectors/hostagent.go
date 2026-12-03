@@ -1,0 +1,219 @@
+package connectors
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+// HostAgentEndpoint describes how the gateway reaches one Ubuntu host agent.
+type HostAgentEndpoint struct {
+	BaseURL        string
+	Token          string
+	TLSSkipVerify  bool
+	AgentService   string // name declared in agent allow-list (defaults to gateway service name)
+}
+
+// HostAgentResolver maps a gateway service id to its host agent endpoint.
+type HostAgentResolver interface {
+	ResolveAgent(ctx context.Context, serviceID string) (HostAgentEndpoint, error)
+}
+
+// HostAgentController talks to uniflot-host-agent over a channel independent of Ollama.
+type HostAgentController struct {
+	Resolver HostAgentResolver
+	Client   *http.Client
+
+	mu  sync.Mutex
+	ops map[string]*RemoteOperation
+}
+
+func NewHostAgentController(r HostAgentResolver) *HostAgentController {
+	return &HostAgentController{
+		Resolver: r,
+		Client:   &http.Client{Timeout: 30 * time.Second},
+		ops:      map[string]*RemoteOperation{},
+	}
+}
+
+func (h *HostAgentController) Capabilities(ctx context.Context, serviceID string) Capabilities {
+	ep, err := h.Resolver.ResolveAgent(ctx, serviceID)
+	if err != nil || strings.TrimSpace(ep.BaseURL) == "" {
+		return Capabilities{}
+	}
+	return Capabilities{Start: true, Stop: true, Restart: true, Status: true}
+}
+
+func (h *HostAgentController) Start(ctx context.Context, serviceID string) (string, error) {
+	return h.act(ctx, serviceID, "start")
+}
+
+func (h *HostAgentController) Stop(ctx context.Context, serviceID string) (string, error) {
+	return h.act(ctx, serviceID, "stop")
+}
+
+func (h *HostAgentController) Restart(ctx context.Context, serviceID string) (string, error) {
+	return h.act(ctx, serviceID, "restart")
+}
+
+func (h *HostAgentController) Status(ctx context.Context, serviceID string) (string, error) {
+	ep, err := h.Resolver.ResolveAgent(ctx, serviceID)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(ep.BaseURL) == "" {
+		return "", ErrNotConfigured
+	}
+	name := ep.AgentService
+	var body struct {
+		State string `json:"state"`
+	}
+	if err := h.doJSON(ctx, ep, http.MethodGet, "/v1/services/"+name, nil, &body); err != nil {
+		return "", err
+	}
+	return body.State, nil
+}
+
+func (h *HostAgentController) GetOperation(_ context.Context, opID string) (RemoteOperation, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	op, ok := h.ops[opID]
+	if !ok {
+		return RemoteOperation{}, ErrUnknownService
+	}
+	cp := *op
+	return cp, nil
+}
+
+// RefreshAgentOperation polls the host agent and updates the gateway operation phase.
+func (h *HostAgentController) RefreshAgentOperation(ctx context.Context, opID string) (RemoteOperation, error) {
+	h.mu.Lock()
+	op, ok := h.ops[opID]
+	if !ok {
+		h.mu.Unlock()
+		return RemoteOperation{}, ErrUnknownService
+	}
+	cp := *op
+	h.mu.Unlock()
+
+	if cp.AgentOpID == "" || cp.Phase == PhaseCompleted || cp.Phase == PhaseFailed || cp.Phase == PhaseTimedOut {
+		return cp, nil
+	}
+	ep, err := h.Resolver.ResolveAgent(ctx, cp.ServiceID)
+	if err != nil {
+		return cp, err
+	}
+	var body struct {
+		Phase  string `json:"phase"`
+		Detail string `json:"detail"`
+	}
+	if err := h.doJSON(ctx, ep, http.MethodGet, "/v1/operations/"+cp.AgentOpID, nil, &body); err != nil {
+		return cp, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	op = h.ops[opID]
+	switch body.Phase {
+	case "succeeded":
+		op.Phase = PhaseCompleted
+	case "failed":
+		op.Phase = PhaseFailed
+	case "accepted", "running":
+		op.Phase = PhaseCommandAccepted
+	}
+	if body.Detail != "" {
+		op.Detail = body.Detail
+	}
+	op.UpdatedAt = time.Now().UTC()
+	return *op, nil
+}
+
+func (h *HostAgentController) act(ctx context.Context, serviceID, action string) (string, error) {
+	ep, err := h.Resolver.ResolveAgent(ctx, serviceID)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(ep.BaseURL) == "" || strings.TrimSpace(ep.Token) == "" {
+		return "", ErrNotConfigured
+	}
+	name := ep.AgentService
+	now := time.Now().UTC()
+	op := &RemoteOperation{
+		ID:        fmt.Sprintf("gw-%s-%s-%d", action, serviceID[:min(8, len(serviceID))], now.UnixNano()),
+		ServiceID: serviceID,
+		Action:    action,
+		Phase:     PhaseCommandAccepted,
+		Detail:    "appel agent local",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	var resp struct {
+		OperationID string `json:"operation_id"`
+		Phase       string `json:"phase"`
+		Note        string `json:"note"`
+	}
+	if err := h.doJSON(ctx, ep, http.MethodPost, "/v1/services/"+name+"/"+action, map[string]any{}, &resp); err != nil {
+		return "", err
+	}
+	op.AgentOpID = resp.OperationID
+	if resp.Note != "" {
+		op.Detail = resp.Note
+	}
+	h.mu.Lock()
+	h.ops[op.ID] = op
+	h.mu.Unlock()
+	return op.ID, nil
+}
+
+func (h *HostAgentController) doJSON(ctx context.Context, ep HostAgentEndpoint, method, path string, in any, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	url := strings.TrimRight(ep.BaseURL, "/") + path
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+ep.Token)
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := h.Client
+	if ep.TLSSkipVerify {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // explicit host opt-in for lab CAs
+		client = &http.Client{Timeout: h.Client.Timeout, Transport: tr}
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode >= 300 {
+		return fmt.Errorf("agent %s: %s", res.Status, strings.TrimSpace(string(b)))
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(b, out)
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

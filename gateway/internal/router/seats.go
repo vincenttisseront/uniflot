@@ -138,6 +138,38 @@ func (f *Fleet) Drain(serviceID string) store.AdmissionState {
 	return rt.admission
 }
 
+// WaitUntilIdle blocks until the service has no active requests or the context expires.
+// On timeout the caller must not force-stop the remote process.
+func (f *Fleet) WaitUntilIdle(ctx context.Context, serviceID string) error {
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		select {
+		case <-ctx.Done():
+			f.mu.Lock()
+			f.cond.Broadcast()
+			f.mu.Unlock()
+		case <-stop:
+		}
+	}()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for {
+		rt := f.getOrCreateLocked(serviceID)
+		if len(rt.active) == 0 {
+			if rt.admission == store.AdmissionDraining {
+				rt.admission = store.AdmissionClosed
+			}
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		f.cond.Wait()
+	}
+}
+
 func (f *Fleet) Admit(serviceID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

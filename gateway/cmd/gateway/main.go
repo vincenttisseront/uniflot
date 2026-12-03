@@ -112,17 +112,31 @@ func main() {
 
 	mcpProxy := mcp.NewProxy(st, cfg.CORSOrigin)
 
+	// Lot 5: host-agent controller (falls back to « Pilotage distant non configuré » per host).
+	hostCtrl := connectors.NewHostAgentController(connectors.StoreResolver{Store: st})
+	if cfg.DemoHostAgentURL != "" && cfg.DemoHostAgentToken != "" {
+		if hosts, err := st.ListHosts(ctx); err == nil {
+			for _, h := range hosts {
+				if h.Name == "ubuntu-a" {
+					_ = st.UpdateHostAgent(ctx, h.ID, cfg.DemoHostAgentURL, cfg.DemoHostAgentToken, cfg.DemoHostAgentTLSSkip)
+				}
+			}
+		}
+	}
+
 	api := &admin.API{
-		Store:      st,
-		Fleet:      fleet,
-		Auth:       gatewayAuth,
-		Controller: connectors.StubController{},
-		EnvLabel:   cfg.EnvironmentLabel,
-		Proxy:      proxy,
-		PublicBase: cfg.PublicBase,
-		OIDC:       oidcClient,
-		Limiter:    limiter,
-		OnKeys:     refreshKeys,
+		Store:        st,
+		Fleet:        fleet,
+		Auth:         gatewayAuth,
+		Controller:   hostCtrl,
+		Ops:          connectors.NewOpTracker(),
+		DrainTimeout: cfg.DrainTimeout,
+		EnvLabel:     cfg.EnvironmentLabel,
+		Proxy:        proxy,
+		PublicBase:   cfg.PublicBase,
+		OIDC:         oidcClient,
+		Limiter:      limiter,
+		OnKeys:       refreshKeys,
 		SyncNow: func() error {
 			err := sync.RunOnce(context.Background())
 			refreshKeys()

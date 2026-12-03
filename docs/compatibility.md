@@ -15,6 +15,10 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 | OpenAI | `POST /v1/chat/completions` | ± SSE | Testé lots 2–3 |
 | MCP | `/mcp/{service}` | Streamable HTTP, `tools/list`, `tools/call` | **2025-03-26** lot 3 |
 | Admin | `/api/admin/*` | Cookie / Bearer session ; RBAC rôles | Lot 4 |
+| Admin pilotage | `POST .../services/{svc}/start\|stop\|restart` | `confirm=true` ; drain+timeout sans force ; phases opération | Lot 5 |
+| Admin pilotage | `GET .../operations/{id}`, `.../remote-status` | Suivi phase / état agent | Lot 5 |
+| Admin hôte | `PUT /api/admin/hosts/{host}/agent` | URL + jeton agent (admin) | Lot 5 |
+| Host agent | `/v1/services/*`, `/v1/operations/*` | Bearer fort ; allow-list uniquement | Lot 5 |
 
 ## Authentification
 
@@ -34,6 +38,14 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 | `administrateur` | Tout admin + clés + backup |
 | `operateur` | Flotte / activité / audit lecture ; pas révocation clés |
 | `utilisateur_chat` | Chat uniquement ; arrêt/pilotage **refusé** (403) |
+
+## Pilotage (lot 5)
+
+| Situation | Comportement |
+|---|---|
+| Pas d’agent sur l’hôte | UI « Pilotage distant non configuré » ; API `501` |
+| Drain timeout | Phase `timed_out` ; **pas** d’arrêt forcé |
+| Commande agent OK | Phase `completed` ≠ admission trafic (rotation manuelle après santé) |
 
 ## Codes d’erreur routage
 

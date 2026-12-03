@@ -1,0 +1,24 @@
+# Exemple uniflot-host-agent — Ubuntu 24.04
+# Copier vers /etc/uniflot/host-agent.yaml et restreindre les permissions (root:uniflot 0640).
+# Le jeton peut aussi venir de UNIFLOT_AGENT_TOKEN (recommandé).
+
+listen: "127.0.0.1:9100"
+token: "change-me-to-a-long-random-token"
+
+# TLS optionnel (recommandé hors loopback). client_ca active le mTLS.
+tls:
+  cert_file: ""
+  key_file: ""
+  client_ca: ""
+
+# Seuls les services déclarés ici sont pilotables. Aucune commande libre.
+services:
+  - name: ollama
+    backend: systemd
+    unit: ollama.service
+
+  # Variante tests / CI sans systemd :
+  # - name: demo-svc
+  #   backend: process
+  #   pid_file: /var/run/uniflot/demo-svc.pid
+  #   start_cmd: ["/usr/local/bin/demo-svc", "--listen", ":18080"]

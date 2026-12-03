@@ -38,6 +38,7 @@ Console d’exploitation (thème clair ops). Pas d’assistant IA dans l’admin
 | Audit / export refus | oui | oui | non |
 | Backup / restore | oui | non | non |
 | Chat | oui | oui | **seul** espace |
+| Pilotage distant (stop/restart) | si agent | si agent | jamais |
 
 Masquage UI ≠ contrôle serveur (RBAC sur `/api/admin/*` et arrêt distant).
 
@@ -61,6 +62,13 @@ Masquage UI ≠ contrôle serveur (RBAC sur `/api/admin/*` et arrêt distant).
 - Vérification contrastes WCAG AA sur badges d’état
 - Lecteur d’écran : libellés français des incidents et actions
 - Capture profil démo aux trois viewports
+
+## Pilotage distant (fiche service)
+
+- Boutons Arrêter / Drainer puis redémarrer / Démarrer actifs seulement si `remote_configured`
+- Sinon libellé **Pilotage distant non configuré** (drain / rotation restent disponibles)
+- Confirmation nomme la cible et le nombre de requêtes ; timeout drainage → pas d’arrêt forcé
+- Étapes serveur affichées ; phase `accepted` ≠ `completed` ≠ prêt au trafic (rotation après santé)
 
 ## États dégradés
 
