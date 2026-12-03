@@ -1,0 +1,28 @@
+# Allowlist documented demo placeholders only — never real production secrets.
+title = "uniflot"
+
+[allowlist]
+description = "Demo/lab placeholders (Scanoria/gitleaks false positives)"
+regexes = [
+  '''demo-admin-password''',
+  '''demo-operator-password''',
+  '''demo-chat-password''',
+  '''demo-emergency-password''',
+  '''demo-client-key''',
+  '''demo-redaction-key''',
+  '''demo-quota-key''',
+  '''demo-session-secret-change-me''',
+  '''uniflot-demo-secret''',
+  '''fake-token-a''',
+  '''fake-token-b''',
+  '''fake-mcp-token''',
+  '''lab-token-16chars''',
+  '''change-me-to-a-long-random-token''',
+  '''change-me-long-random''',
+]
+paths = [
+  '''(.*?)(\.env\.example)$''',
+  '''(.*?)(compose\.yaml)$''',
+  '''(.*?)(scripts/demo-.*\.sh)$''',
+  '''(.*?)(\.gitleaks\.toml)$''',
+]

@@ -1,3 +1,3 @@
 module github.com/vincenttisseront/uniflot/fake-ollama
 
-go 1.22
+go 1.26.0

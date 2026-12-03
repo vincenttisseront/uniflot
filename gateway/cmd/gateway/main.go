@@ -114,6 +114,10 @@ func main() {
 
 	// Lot 5: host-agent controller (falls back to « Pilotage distant non configuré » per host).
 	hostCtrl := connectors.NewHostAgentController(connectors.StoreResolver{Store: st})
+	hostCtrl.AllowInsecureTLS = cfg.AllowInsecureHostAgentTLS
+	if err := hostCtrl.LoadCACertFile(cfg.HostAgentCAFile); err != nil {
+		log.Fatalf("host agent CA: %v", err)
+	}
 	if cfg.DemoHostAgentURL != "" && cfg.DemoHostAgentToken != "" {
 		if hosts, err := st.ListHosts(ctx); err == nil {
 			for _, h := range hosts {

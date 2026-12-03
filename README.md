@@ -22,7 +22,7 @@ docker compose --profile demo up --build
 | Faux MCP | :8090 |
 | PostgreSQL | :5432 |
 
-Identifiants **démo uniquement** (voir `.env.example` — **jamais** en production) :
+Identifiants **démo uniquement** (placeholders fictifs, voir `.env.example` — **jamais** de vrais secrets en Git ni en production) :
 
 | Compte / clé | Valeur |
 |---|---|

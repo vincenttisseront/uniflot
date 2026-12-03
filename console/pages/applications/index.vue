@@ -71,8 +71,8 @@
         <p v-if="pending">{{ pending.label }} · empreinte <code class="mono">{{ pending.fingerprint }}</code></p>
         <p class="muted">Irréversible. Distinguez de « Suspendre ».</p>
         <div class="dlg-actions">
-          <button class="btn" value="cancel" @click="pending = null">Annuler</button>
-          <button class="btn btn-primary" value="ok" @click="doRevoke">Révoquer</button>
+          <button class="btn" type="button" value="cancel" @click="pending = null">Annuler</button>
+          <button class="btn btn-primary" type="button" value="ok" @click="doRevoke">Révoquer</button>
         </div>
       </form>
     </dialog>

@@ -88,6 +88,7 @@ services:
       DEMO_MODE: "true"
       ENVIRONMENT_LABEL: Démonstration
       DEMO_ADMIN_USER: admin
+      # PLACEHOLDERS démo (faux positifs gitleaks/Sonar) — jamais en prod
       DEMO_ADMIN_PASSWORD: demo-admin-password
       DEMO_OPERATOR_USER: operateur
       DEMO_OPERATOR_PASSWORD: demo-operator-password

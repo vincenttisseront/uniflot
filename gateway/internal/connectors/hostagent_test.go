@@ -161,3 +161,28 @@ func TestHostAgentNotConfigured(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestHostAgentTLSSkipRefusedWithoutAllow(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"state":"running"}`))
+	}))
+	t.Cleanup(ts.Close)
+
+	ctrl := NewHostAgentController(fixedResolver{ep: HostAgentEndpoint{
+		BaseURL:       ts.URL,
+		Token:         "lab-token-16chars",
+		AgentService:  "ollama",
+		TLSSkipVerify: true,
+	}})
+	// Production posture: skip-verify must not apply without AllowInsecureTLS.
+	if _, err := ctrl.Status(context.Background(), "svc-1"); err == nil {
+		t.Fatal("expected TLS skip refused")
+	}
+
+	ctrl.AllowInsecureTLS = true
+	st, err := ctrl.Status(context.Background(), "svc-1")
+	if err != nil || st != "running" {
+		t.Fatalf("status with allow: %v %q", err, st)
+	}
+}

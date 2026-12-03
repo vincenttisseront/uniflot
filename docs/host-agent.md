@@ -77,6 +77,9 @@ PUT /api/admin/hosts/{host}/agent
 {"agent_base_url":"https://ubuntu-a:9100","agent_token":"…","agent_tls_skip_verify":false}
 ```
 
+TLS : vérification des certificats **par défaut**. Fournir une CA via `HOST_AGENT_CA_FILE` (ou `DEMO_HOST_AGENT_CA_FILE`).  
+`agent_tls_skip_verify` / `DEMO_HOST_AGENT_TLS_SKIP` ne s’appliquent que si `DEMO_MODE=true` **ou** `ALLOW_INSECURE_HOST_AGENT_TLS=true` (lab explicite) — sinon l’appel est refusé.
+
 Ou variables démo : `DEMO_HOST_AGENT_URL`, `DEMO_HOST_AGENT_TOKEN` (applique à `ubuntu-a` au démarrage).
 
 Migration `005_lot5` : colonnes `hosts.agent_*`, `services.agent_service_name`.
