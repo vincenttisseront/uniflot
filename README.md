@@ -73,7 +73,7 @@ Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/host-agent.md`, `docs/lot
 
 - `gateway/` — Go (routeur, admin RBAC, OIDC mock, quotas, audit, connecteur host-agent)
 - `host-agent/` — binaire `uniflot-host-agent` (API restreinte sur l’hôte)
-- `console/` — Nuxt 3
+- `console/` — Nuxt 4.6.4
 - `fake-ollama/`, `fake-mcp/`
 - Migrations `001`…`005_lot5`
 
