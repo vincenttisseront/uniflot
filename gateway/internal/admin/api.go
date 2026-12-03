@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
 	"github.com/vincenttisseront/uniflot/gateway/internal/connectors"
+	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
 	"github.com/vincenttisseront/uniflot/gateway/internal/router"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 )
@@ -21,6 +23,8 @@ type API struct {
 	Controller connectors.Controller
 	EnvLabel   string
 	SyncNow    func() error
+	Proxy      *router.Proxy
+	PublicBase string // public gateway base URL for MCP client addresses
 }
 
 func (a *API) Mount(mux *http.ServeMux) {
@@ -33,6 +37,10 @@ func (a *API) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/models", a.Auth.RequireAdmin(a.handleModels))
 	mux.HandleFunc("/api/admin/models/", a.Auth.RequireAdmin(a.handleModelRoutes))
 	mux.HandleFunc("/api/admin/routing", a.Auth.RequireAdmin(a.handleRouting))
+	mux.HandleFunc("/api/admin/mcp", a.Auth.RequireAdmin(a.handleMCPList))
+	mux.HandleFunc("/api/admin/mcp/", a.Auth.RequireAdmin(a.handleMCPDetail))
+	mux.HandleFunc("/api/admin/chat/models", a.Auth.RequireAdmin(a.handleChatModels))
+	mux.HandleFunc("/api/admin/chat/completions", a.Auth.RequireAdmin(a.handleChatCompletions))
 }
 
 func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +96,9 @@ func (a *API) handleOverview(w http.ResponseWriter, r *http.Request) {
 	occupied := 0
 	var incidents []map[string]any
 	for _, svc := range services {
+		if svc.Kind == "mcp" {
+			continue // capacité LLM uniquement
+		}
 		capacity += svc.Capacity
 		occupied += a.Fleet.ActiveCount(svc.ID)
 		if svc.Health == store.HealthAuthRefused {
@@ -707,6 +718,278 @@ func (a *API) handleRouting(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (a *API) handleMCPList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	services, err := a.Store.ListMCPServices(r.Context())
+	if err != nil {
+		http.Error(w, `{"error":"inventaire indisponible"}`, http.StatusInternalServerError)
+		return
+	}
+	base := strings.TrimRight(a.PublicBase, "/")
+	if base == "" {
+		base = "http://localhost:8080"
+	}
+	client := &http.Client{Timeout: 8 * time.Second}
+	type toolView struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		ReadOnly    bool   `json:"read_only"`
+	}
+	type row struct {
+		ServiceID       string     `json:"service_id"`
+		Name            string     `json:"name"`
+		ClientURL       string     `json:"client_url"`
+		ProtocolVersion string     `json:"protocol_version"`
+		Health          string     `json:"health"`
+		HealthLabel     string     `json:"health_label"`
+		Reachable       bool       `json:"reachable"`
+		CallAuthorized  bool       `json:"call_authorized_note"`
+		Tools           []toolView `json:"tools"`
+		ToolsNote       string     `json:"tools_note"`
+		LastProbeAt     *time.Time `json:"last_probe_at,omitempty"`
+		LastProbeDetail string     `json:"last_probe_detail"`
+	}
+	out := make([]row, 0, len(services))
+	refresh := r.URL.Query().Get("refresh") == "1"
+	for _, svc := range services {
+		ver := svc.MCPProtocolVersion
+		if ver == "" {
+			ver = mcp.ProtocolVersion
+		}
+		tools := []toolView{}
+		toolsNote := "Ouvrir ou rafraîchir n’exécute aucun outil (tools/call)."
+		if refresh {
+			// tools/list only — never tools/call on refresh.
+			pver, listed, err := mcp.ListTools(r.Context(), client, svc)
+			if err != nil {
+				toolsNote = "Liste des outils indisponible : " + err.Error()
+			} else {
+				if pver != "" {
+					ver = pver
+					_ = a.Store.UpdateMCPProtocolVersion(r.Context(), svc.ID, ver)
+				}
+				for _, t := range listed {
+					name, _ := t["name"].(string)
+					desc, _ := t["description"].(string)
+					ro := false
+					if ann, ok := t["annotations"].(map[string]any); ok {
+						ro, _ = ann["readOnlyHint"].(bool)
+					}
+					tools = append(tools, toolView{Name: name, Description: desc, ReadOnly: ro})
+				}
+			}
+		}
+		out = append(out, row{
+			ServiceID:       svc.ID,
+			Name:            svc.Name,
+			ClientURL:       base + "/mcp/" + svc.Name,
+			ProtocolVersion: ver,
+			Health:          string(svc.Health),
+			HealthLabel:     healthLabel(svc.Health),
+			Reachable:       svc.Health == store.HealthHealthy,
+			CallAuthorized:  true, // admin view: rights are on client keys, not operator session
+			Tools:           tools,
+			ToolsNote:       toolsNote,
+			LastProbeAt:     svc.LastProbeAt,
+			LastProbeDetail: svc.LastProbeDetail,
+		})
+	}
+	writeJSON(w, map[string]any{
+		"environment":      a.EnvLabel,
+		"refreshed_at":     time.Now().UTC(),
+		"protocol_tested":  mcp.ProtocolVersion,
+		"protocol_note":    "Streamable HTTP — révision explicitement testée avec le serveur MCP démo.",
+		"services":         out,
+		"tools_on_refresh": "tools/list uniquement ; aucun tools/call",
+	})
+}
+
+func (a *API) handleMCPDetail(w http.ResponseWriter, r *http.Request) {
+	name := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/mcp/"), "/")
+	if name == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	svc, err := a.Store.GetMCPServiceByName(r.Context(), name)
+	if err != nil {
+		http.Error(w, `{"error":"service MCP introuvable"}`, http.StatusNotFound)
+		return
+	}
+	base := strings.TrimRight(a.PublicBase, "/")
+	if base == "" {
+		base = "http://localhost:8080"
+	}
+	client := &http.Client{Timeout: 8 * time.Second}
+	ver, tools, listErr := mcp.ListTools(r.Context(), client, svc)
+	if ver == "" {
+		ver = svc.MCPProtocolVersion
+	}
+	if ver == "" {
+		ver = mcp.ProtocolVersion
+	}
+	if listErr == nil && ver != "" {
+		_ = a.Store.UpdateMCPProtocolVersion(r.Context(), svc.ID, ver)
+	}
+	note := "Consultation : tools/list uniquement. Aucun tools/call n’est déclenché par cet écran."
+	if listErr != nil {
+		note = "tools/list échoué : " + listErr.Error()
+	}
+	writeJSON(w, map[string]any{
+		"service":           publicService(svc),
+		"client_url":        base + "/mcp/" + svc.Name,
+		"protocol_version":  ver,
+		"protocol_tested":   mcp.ProtocolVersion,
+		"health_label":      healthLabel(svc.Health),
+		"reachable":         svc.Health == store.HealthHealthy,
+		"tools":             tools,
+		"tools_note":        note,
+		"environment":       a.EnvLabel,
+	})
+}
+
+// handleChatModels lists chat-compatible models using the same catalogue/rights as the API (fleet for admin demo).
+func (a *API) handleChatModels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if a.Proxy == nil {
+		http.Error(w, `{"error":"chat indisponible"}`, http.StatusServiceUnavailable)
+		return
+	}
+	rights := router.ClientRights{Scope: store.ScopeFleet}
+	models, err := a.Proxy.Selector.Catalogue(r.Context(), rights)
+	if err != nil {
+		http.Error(w, `{"error":"catalogue indisponible"}`, http.StatusInternalServerError)
+		return
+	}
+	type item struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	out := make([]item, 0, len(models))
+	for _, m := range models {
+		live := false
+		for _, rep := range m.Replicas {
+			if !rep.Stale {
+				live = true
+				break
+			}
+		}
+		if !live && len(m.Replicas) > 0 {
+			continue
+		}
+		// Chat-compatible: exclude embedding-only names by convention.
+		if strings.Contains(strings.ToLower(m.PublicName), "embed") {
+			continue
+		}
+		out = append(out, item{ID: m.PublicName, Name: m.PublicName})
+	}
+	writeJSON(w, map[string]any{
+		"models":       out,
+		"environment":  a.EnvLabel,
+		"persistence":  "aucune — conversations non conservées côté serveur par défaut",
+		"mcp_tools":    false,
+	})
+}
+
+// handleChatCompletions streams chat via the same router as /v1/chat/completions (admin session → droits flotte).
+func (a *API) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if a.Proxy == nil {
+		http.Error(w, `{"error":"chat indisponible"}`, http.StatusServiceUnavailable)
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
+		return
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(body, &meta); err != nil {
+		http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
+		return
+	}
+	if model, _ := meta["model"].(string); model == "" {
+		http.Error(w, `{"error":"modèle requis","kind":"invalid"}`, http.StatusBadRequest)
+		return
+	}
+	if _, ok := meta["stream"]; !ok {
+		meta["stream"] = true
+	}
+	// Never attach MCP tools automatically.
+	delete(meta, "tools")
+	delete(meta, "tool_choice")
+	body, _ = json.Marshal(meta)
+
+	ctx := auth.ContextWithClientKey(r.Context(), &auth.ClientKeyInfo{
+		ID:    "console-chat",
+		Label: r.Header.Get("X-Uniflot-User"),
+		Scope: store.ScopeFleet,
+	})
+	req := r.Clone(ctx)
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	req.ContentLength = int64(len(body))
+	req.Header.Set("Content-Type", "application/json")
+	a.Proxy.HandleOpenAIChatCompletions(&chatErrorWriter{ResponseWriter: w}, req)
+}
+
+// chatErrorWriter rewrites OpenAI-style route errors into French messages for the web chat.
+type chatErrorWriter struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (c *chatErrorWriter) WriteHeader(code int) {
+	if c.wrote {
+		return
+	}
+	c.wrote = true
+	switch code {
+	case http.StatusTooManyRequests:
+		c.ResponseWriter.Header().Set("Content-Type", "application/json")
+		c.ResponseWriter.Header().Set("Retry-After", "2")
+		c.ResponseWriter.WriteHeader(code)
+		_, _ = c.ResponseWriter.Write([]byte(`{"error":"Capacité saturée : aucune place disponible sur la flotte. Réessayez plus tard.","kind":"capacity"}`))
+		return
+	case http.StatusServiceUnavailable:
+		c.ResponseWriter.Header().Set("Content-Type", "application/json")
+		c.ResponseWriter.WriteHeader(code)
+		_, _ = c.ResponseWriter.Write([]byte(`{"error":"Modèle indisponible : aucune réplique saine n’admet le trafic.","kind":"unavailable"}`))
+		return
+	case http.StatusNotFound:
+		c.ResponseWriter.Header().Set("Content-Type", "application/json")
+		c.ResponseWriter.WriteHeader(code)
+		_, _ = c.ResponseWriter.Write([]byte(`{"error":"Modèle inconnu ou non autorisé.","kind":"not_found"}`))
+		return
+	}
+	c.ResponseWriter.WriteHeader(code)
+}
+
+func (c *chatErrorWriter) Write(b []byte) (int, error) {
+	if c.wrote && (bytes.Contains(b, []byte(`"type":"server_error"`)) || bytes.Contains(b, []byte(`"type":"invalid_request_error"`))) {
+		// Body already replaced in WriteHeader for known codes.
+		return len(b), nil
+	}
+	return c.ResponseWriter.Write(b)
+}
+
+func (c *chatErrorWriter) Flush() {
+	if f, ok := c.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
 func publicService(svc store.Service) map[string]any {
 	return map[string]any{
 		"id":                   svc.ID,
@@ -724,6 +1007,7 @@ func publicService(svc store.Service) map[string]any {
 		"last_probe_detail":    svc.LastProbeDetail,
 		"suspended_until":      svc.SuspendedUntil,
 		"consecutive_failures": svc.ConsecutiveFailures,
+		"mcp_protocol_version": svc.MCPProtocolVersion,
 		"created_at":           svc.CreatedAt,
 	}
 }

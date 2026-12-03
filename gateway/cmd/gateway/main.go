@@ -16,6 +16,7 @@ import (
 	"github.com/vincenttisseront/uniflot/gateway/internal/config"
 	"github.com/vincenttisseront/uniflot/gateway/internal/connectors"
 	"github.com/vincenttisseront/uniflot/gateway/internal/demo"
+	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
 	"github.com/vincenttisseront/uniflot/gateway/internal/router"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 )
@@ -80,12 +81,17 @@ func main() {
 		}
 	}()
 
+	publicBase := envOr("PUBLIC_GATEWAY_URL", "http://localhost:8080")
+	mcpProxy := mcp.NewProxy(st, cfg.CORSOrigin)
+
 	api := &admin.API{
 		Store:      st,
 		Fleet:      fleet,
 		Auth:       demoAuth,
 		Controller: connectors.StubController{},
 		EnvLabel:   cfg.EnvironmentLabel,
+		Proxy:      proxy,
+		PublicBase: publicBase,
 		SyncNow: func() error {
 			err := sync.RunOnce(context.Background())
 			if keys, e2 := st.ListClientKeys(context.Background()); e2 == nil {
@@ -115,6 +121,9 @@ func main() {
 	// OpenAI-compatible façade
 	mux.HandleFunc("/v1/models", demoAuth.RequireClientKey(proxy.HandleOpenAIModels))
 	mux.HandleFunc("/v1/chat/completions", demoAuth.RequireClientKey(proxy.HandleOpenAIChatCompletions))
+
+	// MCP Streamable HTTP — one URL per registered service, no catalogue merge
+	mux.HandleFunc("/mcp/", demoAuth.RequireClientKey(mcpProxy.Handle))
 
 	api.Mount(mux)
 
@@ -149,7 +158,7 @@ func withCORS(origin string, next http.Handler) http.Handler {
 		if o != "" {
 			w.Header().Set("Access-Control-Allow-Origin", o)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		}
 		if r.Method == http.MethodOptions {
@@ -164,6 +173,13 @@ func withCORS(origin string, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
 }
 
 func init() {

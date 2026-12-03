@@ -74,6 +74,7 @@ type Service struct {
 	LastProbeDetail      string       `json:"last_probe_detail,omitempty"`
 	SuspendedUntil       *time.Time   `json:"suspended_until,omitempty"`
 	ConsecutiveFailures  int          `json:"consecutive_failures"`
+	MCPProtocolVersion   string       `json:"mcp_protocol_version,omitempty"`
 	CreatedAt            time.Time    `json:"created_at"`
 }
 
@@ -123,12 +124,13 @@ type ModelRoutingOverride struct {
 }
 
 type ClientKey struct {
-	ID            string    `json:"id"`
-	Label         string    `json:"label"`
-	KeyValue      string    `json:"-"`
-	Scope         KeyScope  `json:"scope"`
-	AllowedModels []string  `json:"allowed_models"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID               string    `json:"id"`
+	Label            string    `json:"label"`
+	KeyValue         string    `json:"-"`
+	Scope            KeyScope  `json:"scope"`
+	AllowedModels    []string  `json:"allowed_models"`
+	AllowedServices  []string  `json:"allowed_services"` // MCP services; empty + non-fleet = denied
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // InventoryTTL documents the default retention of a last-known upstream inventory

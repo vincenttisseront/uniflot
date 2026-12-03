@@ -10,13 +10,16 @@ import (
 )
 
 type SeedConfig struct {
-	OllamaAURL      string
-	OllamaAToken    string
-	OllamaBURL      string
-	OllamaBToken    string
-	Capacity        int
-	FleetKey        string
-	RedactionKey    string
+	OllamaAURL   string
+	OllamaAToken string
+	OllamaBURL   string
+	OllamaBToken string
+	MCPURL       string
+	MCPToken     string
+	MCPName      string
+	Capacity     int
+	FleetKey     string
+	RedactionKey string
 }
 
 func DefaultSeedConfig() SeedConfig {
@@ -31,6 +34,9 @@ func DefaultSeedConfig() SeedConfig {
 		OllamaAToken: envOr("DEMO_OLLAMA_A_TOKEN", "fake-token-a"),
 		OllamaBURL:   envOr("DEMO_OLLAMA_B_URL", "http://ollama-fake-b:11434"),
 		OllamaBToken: envOr("DEMO_OLLAMA_B_TOKEN", "fake-token-b"),
+		MCPURL:       envOr("DEMO_MCP_URL", "http://fake-mcp:8090"),
+		MCPToken:     envOr("DEMO_MCP_TOKEN", "fake-mcp-token"),
+		MCPName:      envOr("DEMO_MCP_NAME", "demo-readonly"),
 		Capacity:     cap,
 		FleetKey:     envOr("DEMO_CLIENT_API_KEY", "demo-client-key"),
 		RedactionKey: envOr("DEMO_REDACTION_API_KEY", "demo-redaction-key"),
@@ -100,10 +106,33 @@ func Seed(ctx context.Context, st *store.Store, cfg SeedConfig) error {
 		return err
 	}
 	_, err = st.UpsertClientKey(ctx, store.ClientKey{
-		Label:         "Démo rédaction seule",
-		KeyValue:      cfg.RedactionKey,
-		Scope:         store.ScopeModels,
-		AllowedModels: []string{"redaction:latest"},
+		Label:           "Démo rédaction seule",
+		KeyValue:        cfg.RedactionKey,
+		Scope:           store.ScopeModels,
+		AllowedModels:   []string{"redaction:latest"},
+		AllowedServices: []string{}, // aucun MCP — refus lot 3
+	})
+	if err != nil {
+		return err
+	}
+
+	hostMCP, err := st.UpsertHost(ctx, "mcp-lab")
+	if err != nil {
+		return err
+	}
+	_, err = st.UpsertService(ctx, store.Service{
+		HostID:             &hostMCP.ID,
+		Name:               cfg.MCPName,
+		Kind:               "mcp",
+		BaseURL:            cfg.MCPURL,
+		AuthHeaderName:     "Authorization",
+		AuthHeaderType:     "Bearer",
+		UpstreamToken:      cfg.MCPToken,
+		Capacity:           1,
+		Weight:             1,
+		Priority:           100,
+		DesiredState:       store.DesiredAdmitting,
+		MCPProtocolVersion: "2025-03-26",
 	})
 	if err != nil {
 		return err
@@ -116,7 +145,7 @@ func Seed(ctx context.Context, st *store.Store, cfg SeedConfig) error {
 		QueueMax:            0,
 	})
 
-	log.Printf("demo seed: hosts ubuntu-a / ubuntu-b capacity=%d keys=fleet+redaction", cfg.Capacity)
+	log.Printf("demo seed: hosts ubuntu-a / ubuntu-b / mcp-lab capacity=%d keys=fleet+redaction mcp=%s", cfg.Capacity, cfg.MCPName)
 	return nil
 }
 

@@ -54,6 +54,22 @@ services:
       timeout: 3s
       retries: 10
 
+  fake-mcp:
+    build: ./fake-mcp
+    profiles: ["demo"]
+    environment:
+      FAKE_MCP_NAME: demo-readonly
+      FAKE_MCP_TOKEN: fake-mcp-token
+      FAKE_MCP_STREAM: "true"
+      LISTEN_ADDR: ":8090"
+    ports:
+      - "8090:8090"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8090/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   gateway:
     build: ./gateway
     profiles: ["demo"]
@@ -63,6 +79,8 @@ services:
       ollama-fake-a:
         condition: service_healthy
       ollama-fake-b:
+        condition: service_healthy
+      fake-mcp:
         condition: service_healthy
     environment:
       GATEWAY_LISTEN: ":8080"
@@ -79,6 +97,10 @@ services:
       DEMO_OLLAMA_A_TOKEN: fake-token-a
       DEMO_OLLAMA_B_URL: http://ollama-fake-b:11434
       DEMO_OLLAMA_B_TOKEN: fake-token-b
+      DEMO_MCP_URL: http://fake-mcp:8090
+      DEMO_MCP_TOKEN: fake-mcp-token
+      DEMO_MCP_NAME: demo-readonly
+      PUBLIC_GATEWAY_URL: http://localhost:8080
       CORS_ORIGIN: http://localhost:3000
       HEALTH_INTERVAL: "8"
       MIGRATIONS_PATH: /app/migrations

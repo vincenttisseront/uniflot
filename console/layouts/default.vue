@@ -10,9 +10,9 @@
         <NuxtLink to="/vue-ensemble">Vue d’ensemble</NuxtLink>
         <NuxtLink to="/flotte">Flotte</NuxtLink>
         <NuxtLink to="/modeles">Modèles</NuxtLink>
-        <span class="soon" title="Lot ultérieur">MCP</span>
+        <NuxtLink to="/mcp">Services MCP</NuxtLink>
         <span class="soon" title="Lot ultérieur">Applis</span>
-        <span class="soon" title="Lot ultérieur">Chat</span>
+        <NuxtLink to="/chat">Chat</NuxtLink>
         <button class="linkish" type="button" @click="logout">Déconnexion</button>
       </nav>
       <main class="main">

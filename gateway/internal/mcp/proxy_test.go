@@ -1,0 +1,270 @@
+package mcp_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
+	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
+	"github.com/vincenttisseront/uniflot/gateway/internal/store"
+)
+
+type memMCP struct {
+	services map[string]store.Service
+}
+
+func (m *memMCP) GetMCPServiceByName(_ context.Context, name string) (store.Service, error) {
+	for _, s := range m.services {
+		if s.Name == name && s.Kind == "mcp" {
+			return s, nil
+		}
+	}
+	return store.Service{}, os.ErrNotExist
+}
+
+func (m *memMCP) ListMCPServices(context.Context) ([]store.Service, error) {
+	out := make([]store.Service, 0, len(m.services))
+	for _, s := range m.services {
+		if s.Kind == "mcp" {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+func TestMCPToolsListAndReadonlyCall(t *testing.T) {
+	bin := buildFakeMCP(t)
+	upURL := startFakeMCP(t, bin, "demo-readonly", "mcp-token")
+
+	inv := &memMCP{services: map[string]store.Service{
+		"1": {
+			ID: "mcp-1", Name: "demo-readonly", Kind: "mcp",
+			BaseURL: upURL, AuthHeaderName: "Authorization", AuthHeaderType: "Bearer",
+			UpstreamToken: "mcp-token", Health: store.HealthHealthy,
+			MCPProtocolVersion: mcp.ProtocolVersion,
+		},
+	}}
+	proxy := mcp.NewProxy(inv, "http://localhost:3000")
+	authMw := &auth.DemoAuth{ClientAPIKey: "fleet-key"}
+	authMw.SetKeys([]store.ClientKey{
+		{KeyValue: "fleet-key", Label: "fleet", Scope: store.ScopeFleet},
+		{KeyValue: "no-mcp-key", Label: "redaction", Scope: store.ScopeModels, AllowedModels: []string{"redaction:latest"}},
+	})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp/", authMw.RequireClientKey(proxy.Handle))
+
+	// tools/list
+	listBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/mcp/demo-readonly", bytes.NewReader(listBody))
+	req.Header.Set("Authorization", "Bearer fleet-key")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("tools/list: %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "demo_info") {
+		t.Fatalf("expected demo_info tool: %s", rec.Body.String())
+	}
+	if rec.Header().Get("X-Uniflot-MCP-Protocol") != mcp.ProtocolVersion {
+		t.Fatalf("expected protocol %s, got %s", mcp.ProtocolVersion, rec.Header().Get("X-Uniflot-MCP-Protocol"))
+	}
+
+	// tools/call read-only
+	callBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "demo_info",
+			"arguments": map[string]any{"topic": "recette"},
+		},
+	})
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/mcp/demo-readonly", bytes.NewReader(callBody))
+	req2.Header.Set("Authorization", "Bearer fleet-key")
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("Accept", "application/json")
+	mux.ServeHTTP(rec2, req2)
+	if rec2.Code != 200 {
+		t.Fatalf("tools/call: %d %s", rec2.Code, rec2.Body.String())
+	}
+	if !strings.Contains(rec2.Body.String(), "Aucun effet") && !strings.Contains(rec2.Body.String(), "Aucune modification") {
+		t.Fatalf("expected readonly content: %s", rec2.Body.String())
+	}
+
+	// Streamable HTTP path (SSE)
+	rec3 := httptest.NewRecorder()
+	req3 := httptest.NewRequest(http.MethodPost, "/mcp/demo-readonly", bytes.NewReader(callBody))
+	req3.Header.Set("Authorization", "Bearer fleet-key")
+	req3.Header.Set("Content-Type", "application/json")
+	req3.Header.Set("Accept", "application/json, text/event-stream")
+	mux.ServeHTTP(rec3, req3)
+	if rec3.Code != 200 {
+		t.Fatalf("tools/call stream: %d %s", rec3.Code, rec3.Body.String())
+	}
+	ct := rec3.Header().Get("Content-Type")
+	if !strings.Contains(ct, "text/event-stream") && !strings.Contains(rec3.Body.String(), "demo_info") && !strings.Contains(rec3.Body.String(), "Aucune modification") {
+		// Accept either SSE or JSON depending on upstream; both are valid Streamable HTTP responses.
+		if !strings.Contains(rec3.Body.String(), "Aucune modification") && !strings.Contains(rec3.Body.String(), "event:") {
+			t.Fatalf("unexpected stream body ct=%s body=%s", ct, rec3.Body.String())
+		}
+	}
+}
+
+func TestMCPKeyWithoutRightsRefused(t *testing.T) {
+	bin := buildFakeMCP(t)
+	upURL := startFakeMCP(t, bin, "demo-readonly", "mcp-token")
+
+	inv := &memMCP{services: map[string]store.Service{
+		"1": {
+			ID: "mcp-1", Name: "demo-readonly", Kind: "mcp",
+			BaseURL: upURL, AuthHeaderName: "Authorization", AuthHeaderType: "Bearer",
+			UpstreamToken: "mcp-token", Health: store.HealthHealthy,
+		},
+	}}
+	proxy := mcp.NewProxy(inv, "")
+	authMw := &auth.DemoAuth{}
+	authMw.SetKeys([]store.ClientKey{
+		{KeyValue: "no-mcp-key", Label: "redaction", Scope: store.ScopeModels, AllowedModels: []string{"redaction:latest"}},
+	})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp/", authMw.RequireClientKey(proxy.Handle))
+
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/mcp/demo-readonly", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer no-mcp-key")
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMCPNoAutomaticRetryOnToolCall(t *testing.T) {
+	var hits atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, `{"error":"boom"}`, http.StatusBadGateway)
+	}))
+	t.Cleanup(up.Close)
+
+	inv := &memMCP{services: map[string]store.Service{
+		"1": {
+			ID: "mcp-1", Name: "demo-readonly", Kind: "mcp",
+			BaseURL: up.URL, AuthHeaderName: "Authorization", AuthHeaderType: "Bearer",
+			UpstreamToken: "t", Health: store.HealthHealthy,
+		},
+	}}
+	proxy := mcp.NewProxy(inv, "")
+	authMw := &auth.DemoAuth{ClientAPIKey: "fleet-key"}
+	authMw.SetKeys([]store.ClientKey{{KeyValue: "fleet-key", Scope: store.ScopeFleet}})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp/", authMw.RequireClientKey(proxy.Handle))
+
+	body, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "demo_info", "arguments": map[string]any{}},
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/mcp/demo-readonly", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer fleet-key")
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
+	if hits.Load() != 1 {
+		t.Fatalf("expected exactly 1 upstream call (no auto-retry), got %d", hits.Load())
+	}
+}
+
+func TestServiceAllowed(t *testing.T) {
+	fleet := &auth.ClientKeyInfo{Scope: store.ScopeFleet}
+	if !mcp.ServiceAllowed(fleet, "any") {
+		t.Fatal("fleet should allow")
+	}
+	restricted := &auth.ClientKeyInfo{Scope: store.ScopeModels, AllowedServices: []string{"demo-readonly"}}
+	if !mcp.ServiceAllowed(restricted, "demo-readonly") {
+		t.Fatal("explicit allow")
+	}
+	if mcp.ServiceAllowed(restricted, "other") {
+		t.Fatal("should deny other")
+	}
+	none := &auth.ClientKeyInfo{Scope: store.ScopeModels}
+	if mcp.ServiceAllowed(none, "demo-readonly") {
+		t.Fatal("empty services should deny")
+	}
+}
+
+func buildFakeMCP(t *testing.T) string {
+	t.Helper()
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("caller")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(file), "../../.."))
+	src := filepath.Join(root, "fake-mcp")
+	out := filepath.Join(t.TempDir(), "fake-mcp")
+	cmd := exec.Command("go", "build", "-o", out, ".")
+	cmd.Dir = src
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fake-mcp: %v\n%s", err, b)
+	}
+	return out
+}
+
+func startFakeMCP(t *testing.T, bin, name, token string) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, _ := net.SplitHostPort(l.Addr().String())
+	_ = l.Close()
+	addr := ":" + port
+	cmd := exec.Command(bin)
+	cmd.Env = append(os.Environ(),
+		"LISTEN_ADDR="+addr,
+		"FAKE_MCP_NAME="+name,
+		"FAKE_MCP_TOKEN="+token,
+		"FAKE_MCP_STREAM=true",
+	)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	})
+	base := "http://127.0.0.1" + addr
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := http.Get(base + "/healthz")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				return base
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	t.Fatalf("fake-mcp not healthy")
+	return base
+}
