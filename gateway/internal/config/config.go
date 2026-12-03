@@ -42,18 +42,23 @@ type Config struct {
 	QuotaDemoRPM     int
 
 	// Lot 5 — optional demo wiring to a host agent (independent of Ollama API).
-	DrainTimeout          time.Duration
-	DemoHostAgentURL      string
-	DemoHostAgentToken    string
-	DemoHostAgentTLSSkip  bool
+	DrainTimeout         time.Duration
+	DemoHostAgentURL     string
+	DemoHostAgentToken   string
+	DemoHostAgentTLSSkip bool
+	// HostAgentCAFile is an optional PEM CA for verifying host-agent TLS (preferred over skip-verify).
+	HostAgentCAFile string
+	// AllowInsecureHostAgentTLS gates per-host agent_tls_skip_verify (lab/demo only).
+	AllowInsecureHostAgentTLS bool
 }
 
 func Load() Config {
+	demoMode := envOr("DEMO_MODE", "true") == "true"
 	return Config{
 		ListenAddr:       envOr("GATEWAY_LISTEN", ":8080"),
 		DatabaseURL:      envOr("DATABASE_URL", "postgres://uniflot:uniflot@localhost:5432/uniflot?sslmode=disable"),
 		EnvironmentLabel: envOr("ENVIRONMENT_LABEL", "Démonstration"),
-		DemoMode:         envOr("DEMO_MODE", "true") == "true",
+		DemoMode:         demoMode,
 		AdminUser:        envOr("DEMO_ADMIN_USER", "admin"),
 		AdminPassword:    envOr("DEMO_ADMIN_PASSWORD", "demo-admin-password"),
 		ClientAPIKey:     envOr("DEMO_CLIENT_API_KEY", "demo-client-key"),
@@ -65,8 +70,8 @@ func Load() Config {
 		PublicBase:       envOr("PUBLIC_GATEWAY_URL", "http://localhost:8080"),
 
 		// Default true only when DEMO_MODE — prod must set LOCAL_AUTH_ENABLED explicitly.
-		LocalAuthEnabled: envBoolDefault("LOCAL_AUTH_ENABLED", envOr("DEMO_MODE", "true") == "true"),
-		EmergencyUser:    envOr("EMERGENCY_ADMIN_USER", ""),
+		LocalAuthEnabled:  envBoolDefault("LOCAL_AUTH_ENABLED", demoMode),
+		EmergencyUser:     envOr("EMERGENCY_ADMIN_USER", ""),
 		EmergencyPassword: envOr("EMERGENCY_ADMIN_PASSWORD", ""),
 
 		OIDCEnabled:      envOr("OIDC_ENABLED", "false") == "true",
@@ -88,6 +93,9 @@ func Load() Config {
 		DemoHostAgentURL:     envOr("DEMO_HOST_AGENT_URL", ""),
 		DemoHostAgentToken:   envOr("DEMO_HOST_AGENT_TOKEN", ""),
 		DemoHostAgentTLSSkip: envOr("DEMO_HOST_AGENT_TLS_SKIP", "false") == "true",
+		HostAgentCAFile:      envOr("HOST_AGENT_CA_FILE", envOr("DEMO_HOST_AGENT_CA_FILE", "")),
+		// Skip-verify only when DEMO_MODE or explicit ALLOW_INSECURE_HOST_AGENT_TLS — never silent default.
+		AllowInsecureHostAgentTLS: envOr("ALLOW_INSECURE_HOST_AGENT_TLS", "") == "true" || demoMode,
 	}
 }
 

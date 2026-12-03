@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -15,10 +17,11 @@ import (
 
 // HostAgentEndpoint describes how the gateway reaches one Ubuntu host agent.
 type HostAgentEndpoint struct {
-	BaseURL        string
-	Token          string
-	TLSSkipVerify  bool
-	AgentService   string // name declared in agent allow-list (defaults to gateway service name)
+	BaseURL       string
+	Token         string
+	TLSSkipVerify bool   // lab/demo only; ignored unless AllowInsecureTLS is set on the controller
+	CACertPEM     string // optional PEM CA for this endpoint (appended to system roots)
+	AgentService  string // name declared in agent allow-list (defaults to gateway service name)
 }
 
 // HostAgentResolver maps a gateway service id to its host agent endpoint.
@@ -31,6 +34,12 @@ type HostAgentController struct {
 	Resolver HostAgentResolver
 	Client   *http.Client
 
+	// AllowInsecureTLS enables per-endpoint TLSSkipVerify (demo/lab only).
+	// Without this flag, skip-verify requests are refused so production keeps certificate verification.
+	AllowInsecureTLS bool
+	// CACertPEM is an optional global CA PEM (e.g. from HOST_AGENT_CA_FILE) used when the endpoint has none.
+	CACertPEM string
+
 	mu  sync.Mutex
 	ops map[string]*RemoteOperation
 }
@@ -41,6 +50,20 @@ func NewHostAgentController(r HostAgentResolver) *HostAgentController {
 		Client:   &http.Client{Timeout: 30 * time.Second},
 		ops:      map[string]*RemoteOperation{},
 	}
+}
+
+// LoadCACertFile reads a PEM file into CACertPEM; empty path is a no-op.
+func (h *HostAgentController) LoadCACertFile(path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("host agent CA file: %w", err)
+	}
+	h.CACertPEM = string(b)
+	return nil
 }
 
 func (h *HostAgentController) Capabilities(ctx context.Context, serviceID string) Capabilities {
@@ -172,6 +195,40 @@ func (h *HostAgentController) act(ctx context.Context, serviceID, action string)
 	return op.ID, nil
 }
 
+func (h *HostAgentController) httpClientFor(ep HostAgentEndpoint) (*http.Client, error) {
+	skip := ep.TLSSkipVerify
+	caPEM := strings.TrimSpace(ep.CACertPEM)
+	if caPEM == "" {
+		caPEM = strings.TrimSpace(h.CACertPEM)
+	}
+	if !skip && caPEM == "" {
+		return h.Client, nil
+	}
+
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if caPEM != "" {
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM([]byte(caPEM)) {
+			return nil, fmt.Errorf("host agent: invalid CA PEM")
+		}
+		tlsCfg.RootCAs = pool
+	}
+	if skip {
+		if !h.AllowInsecureTLS {
+			return nil, fmt.Errorf("host agent TLS skip verify refused (set DEMO_MODE or ALLOW_INSECURE_HOST_AGENT_TLS=true for lab only)")
+		}
+		// Explicit demo/lab opt-in only — never the default path.
+		tlsCfg.InsecureSkipVerify = true //nolint:gosec // gated by AllowInsecureTLS
+	}
+
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = tlsCfg
+	return &http.Client{Timeout: h.Client.Timeout, Transport: tr}, nil
+}
+
 func (h *HostAgentController) doJSON(ctx context.Context, ep HostAgentEndpoint, method, path string, in any, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -190,11 +247,9 @@ func (h *HostAgentController) doJSON(ctx context.Context, ep HostAgentEndpoint, 
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	client := h.Client
-	if ep.TLSSkipVerify {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // explicit host opt-in for lab CAs
-		client = &http.Client{Timeout: h.Client.Timeout, Transport: tr}
+	client, err := h.httpClientFor(ep)
+	if err != nil {
+		return err
 	}
 	res, err := client.Do(req)
 	if err != nil {
