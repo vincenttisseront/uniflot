@@ -17,6 +17,7 @@ type PolicySource interface {
 	GetFleetSettings(ctx context.Context) (store.FleetSettings, error)
 	ListModelOverrides(ctx context.Context) ([]store.ModelRoutingOverride, error)
 	ListCapacityGroups(ctx context.Context) ([]store.CapacityGroup, error)
+	GetCapacityGroup(ctx context.Context, id string) (store.CapacityGroup, error)
 }
 
 type Selector struct {
@@ -34,7 +35,8 @@ type storeInventory interface {
 
 type ClientRights struct {
 	Scope   store.KeyScope
-	Allowed []string
+	Allowed []string // models when scope=models
+	Groups  []string // capacity group id or name when scope=group
 }
 
 func (s *Selector) Resolve(ctx context.Context, publicModel string) ([]Candidate, bool, error) {
@@ -76,7 +78,7 @@ func (s *Selector) ResolveFor(ctx context.Context, publicModel string, rights Cl
 			continue
 		}
 		known = true
-		if !ModelAllowed(m.PublicName, rights.Scope, rights.Allowed) {
+		if rights.Scope == store.ScopeModels && !ModelAllowed(m.PublicName, rights.Scope, rights.Allowed) {
 			continue
 		}
 		svc, ok := byID[m.ServiceID]
@@ -85,10 +87,19 @@ func (s *Selector) ResolveFor(ctx context.Context, publicModel string, rights Cl
 		}
 		gc := 0
 		gid := ""
+		gname := ""
 		if svc.CapacityGroupID != nil {
 			gid = *svc.CapacityGroupID
 			gc = groupCap[gid]
 			s.Fleet.BindServiceGroup(svc.ID, gid)
+			if s.Policy != nil {
+				if g, err := s.Policy.GetCapacityGroup(ctx, gid); err == nil {
+					gname = g.Name
+				}
+			}
+		}
+		if rights.Scope == store.ScopeGroup && !GroupAllowed(gid, gname, rights.Groups) {
+			continue
 		}
 		cands = append(cands, Candidate{
 			Service:      svc,
@@ -150,7 +161,7 @@ func (s *Selector) AcquireForModelRights(ctx context.Context, publicModel string
 	}
 	if len(cands) == 0 && known {
 		// Known but no replica after rights filter → treat as forbidden if rights restricted.
-		if rights.Scope == store.ScopeModels {
+		if rights.Scope == store.ScopeModels || rights.Scope == store.ScopeGroup {
 			return nil, Candidate{}, ErrForbidden
 		}
 	}
@@ -173,7 +184,66 @@ func (s *Selector) Catalogue(ctx context.Context, rights ClientRights) ([]Public
 		return nil, err
 	}
 	fed := Federate(models, FederateOptions{Now: time.Now().UTC()})
+	if rights.Scope == store.ScopeGroup {
+		return FilterByGroupRights(ctx, s, fed, rights.Groups)
+	}
 	return FilterByKeyRights(fed, rights.Scope, rights.Allowed), nil
+}
+
+func GroupAllowed(groupID, groupName string, allowed []string) bool {
+	if len(allowed) == 0 {
+		return false
+	}
+	for _, a := range allowed {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		if a == groupID || a == groupName {
+			return true
+		}
+	}
+	return false
+}
+
+func FilterByGroupRights(ctx context.Context, s *Selector, models []PublicModel, groups []string) ([]PublicModel, error) {
+	services, err := s.Store.ListServices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string]store.Service{}
+	for _, svc := range services {
+		byID[svc.ID] = svc
+	}
+	var out []PublicModel
+	for _, m := range models {
+		ok := false
+		var reps []PublicModelReplica
+		for _, r := range m.Replicas {
+			svc, exists := byID[r.ServiceID]
+			if !exists {
+				continue
+			}
+			gid, gname := "", ""
+			if svc.CapacityGroupID != nil {
+				gid = *svc.CapacityGroupID
+				if s.Policy != nil {
+					if g, err := s.Policy.GetCapacityGroup(ctx, gid); err == nil {
+						gname = g.Name
+					}
+				}
+			}
+			if GroupAllowed(gid, gname, groups) {
+				ok = true
+				reps = append(reps, r)
+			}
+		}
+		if ok {
+			m.Replicas = reps
+			out = append(out, m)
+		}
+	}
+	return out, nil
 }
 
 func normalizeModel(name string) string {

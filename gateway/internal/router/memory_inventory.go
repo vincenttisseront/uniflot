@@ -152,6 +152,16 @@ func (m *MemoryInventory) ListCapacityGroups(context.Context) ([]store.CapacityG
 	return out, nil
 }
 
+func (m *MemoryInventory) GetCapacityGroup(_ context.Context, id string) (store.CapacityGroup, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	g, ok := m.groups[id]
+	if !ok {
+		return store.CapacityGroup{}, ErrNotFound
+	}
+	return g, nil
+}
+
 func (m *MemoryInventory) SetCapacityGroup(g store.CapacityGroup) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -17,6 +17,8 @@ import (
 	"github.com/vincenttisseront/uniflot/gateway/internal/connectors"
 	"github.com/vincenttisseront/uniflot/gateway/internal/demo"
 	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
+	"github.com/vincenttisseront/uniflot/gateway/internal/oidc"
+	"github.com/vincenttisseront/uniflot/gateway/internal/quota"
 	"github.com/vincenttisseront/uniflot/gateway/internal/router"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 )
@@ -51,21 +53,29 @@ func main() {
 	})
 	sel := &router.Selector{Store: st, Fleet: fleet, Policy: st}
 	proxy := router.NewProxy(sel)
-	demoAuth := &auth.DemoAuth{
-		AdminUser:     cfg.AdminUser,
-		AdminPassword: cfg.AdminPassword,
-		ClientAPIKey:  cfg.ClientAPIKey,
-		Secret:        []byte(cfg.SessionSecret),
+	gatewayAuth := &auth.Auth{
+		DemoAdminUser:     cfg.AdminUser,
+		DemoAdminPassword: cfg.AdminPassword,
+		ClientAPIKey:      cfg.ClientAPIKey,
+		Secret:            []byte(cfg.SessionSecret),
+		LocalAuthEnabled:  cfg.LocalAuthEnabled,
+		Store:             st,
 	}
 	if keys, err := st.ListClientKeys(ctx); err == nil {
-		demoAuth.SetKeys(keys)
+		gatewayAuth.SetKeys(keys)
+	}
+
+	limiter := quota.New()
+	refreshKeys := func() {
+		if keys, err := st.ListClientKeys(context.Background()); err == nil {
+			gatewayAuth.SetKeys(keys)
+		}
 	}
 
 	sync := &admin.SyncLoop{Store: st, Fleet: fleet, Client: &http.Client{Timeout: 10 * time.Second}}
 	_ = sync.RunOnce(ctx)
 	sync.Start(ctx, cfg.HealthInterval)
 
-	// Refresh key cache periodically after sync (new keys from seed/admin).
 	go func() {
 		t := time.NewTicker(cfg.HealthInterval)
 		defer t.Stop()
@@ -74,31 +84,67 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if keys, err := st.ListClientKeys(ctx); err == nil {
-					demoAuth.SetKeys(keys)
-				}
+				refreshKeys()
 			}
 		}
 	}()
 
-	publicBase := envOr("PUBLIC_GATEWAY_URL", "http://localhost:8080")
+	var oidcClient *oidc.Client
+	var mockOIDC *oidc.MockProvider
+	if cfg.OIDCEnabled {
+		oidcClient = &oidc.Client{
+			Cfg: oidc.Config{
+				Enabled:      true,
+				Mock:         cfg.OIDCMock,
+				Issuer:       cfg.OIDCIssuer,
+				ClientID:     cfg.OIDCClientID,
+				ClientSecret: cfg.OIDCClientSecret,
+				RedirectURI:  cfg.OIDCRedirectURI,
+				Scopes:       cfg.OIDCScopes,
+			},
+			Secret: []byte(cfg.SessionSecret),
+		}
+		if cfg.OIDCMock {
+			mockOIDC = oidc.NewMock(cfg.OIDCIssuer, cfg.OIDCClientID, cfg.OIDCClientSecret, []byte(cfg.SessionSecret))
+			oidcClient.Mock = mockOIDC
+		}
+	}
+
 	mcpProxy := mcp.NewProxy(st, cfg.CORSOrigin)
 
 	api := &admin.API{
 		Store:      st,
 		Fleet:      fleet,
-		Auth:       demoAuth,
+		Auth:       gatewayAuth,
 		Controller: connectors.StubController{},
 		EnvLabel:   cfg.EnvironmentLabel,
 		Proxy:      proxy,
-		PublicBase: publicBase,
+		PublicBase: cfg.PublicBase,
+		OIDC:       oidcClient,
+		Limiter:    limiter,
+		OnKeys:     refreshKeys,
 		SyncNow: func() error {
 			err := sync.RunOnce(context.Background())
-			if keys, e2 := st.ListClientKeys(context.Background()); e2 == nil {
-				demoAuth.SetKeys(keys)
-			}
+			refreshKeys()
 			return err
 		},
+	}
+
+	recordRefusal := func(kind, reason string, info *auth.ClientKeyInfo, status int) {
+		ev := store.RefusalEvent{
+			Kind:       kind,
+			Reason:     reason,
+			HTTPStatus: status,
+		}
+		if info != nil {
+			ev.KeyID = info.ID
+			ev.KeyLabel = info.Label
+		}
+		_, _ = st.AddRefusalEvent(context.Background(), ev)
+	}
+
+	protect := func(h http.HandlerFunc) http.HandlerFunc {
+		return gatewayAuth.RequireClientKeyQuota(limiter, recordRefusal, h)
 	}
 
 	mux := http.NewServeMux()
@@ -107,23 +153,24 @@ func main() {
 		_, _ = w.Write([]byte("ok"))
 	})
 
-	// Native Ollama façade
-	mux.HandleFunc("/api/tags", demoAuth.RequireClientKey(proxy.HandleTags))
-	mux.HandleFunc("/api/show", demoAuth.RequireClientKey(proxy.HandleShow))
-	mux.HandleFunc("/api/generate", demoAuth.RequireClientKey(proxy.HandleGenerate))
-	mux.HandleFunc("/api/chat", demoAuth.RequireClientKey(proxy.HandleChat))
-	mux.HandleFunc("/api/embed", demoAuth.RequireClientKey(proxy.HandleEmbed))
+	if mockOIDC != nil {
+		mockOIDC.Mount(mux)
+	}
+
+	mux.HandleFunc("/api/tags", protect(proxy.HandleTags))
+	mux.HandleFunc("/api/show", protect(proxy.HandleShow))
+	mux.HandleFunc("/api/generate", protect(wrapFleetRefusal(proxy.HandleGenerate, st, fleet)))
+	mux.HandleFunc("/api/chat", protect(wrapFleetRefusal(proxy.HandleChat, st, fleet)))
+	mux.HandleFunc("/api/embed", protect(wrapFleetRefusal(proxy.HandleEmbed, st, fleet)))
 	mux.HandleFunc("/api/pull", methodNotAllowed("pull non exposé par la passerelle"))
 	mux.HandleFunc("/api/delete", methodNotAllowed("delete non exposé par la passerelle"))
 	mux.HandleFunc("/api/create", methodNotAllowed("create non exposé par la passerelle"))
 	mux.HandleFunc("/api/push", methodNotAllowed("push non exposé par la passerelle"))
 
-	// OpenAI-compatible façade
-	mux.HandleFunc("/v1/models", demoAuth.RequireClientKey(proxy.HandleOpenAIModels))
-	mux.HandleFunc("/v1/chat/completions", demoAuth.RequireClientKey(proxy.HandleOpenAIChatCompletions))
+	mux.HandleFunc("/v1/models", protect(proxy.HandleOpenAIModels))
+	mux.HandleFunc("/v1/chat/completions", protect(wrapFleetRefusal(proxy.HandleOpenAIChatCompletions, st, fleet)))
 
-	// MCP Streamable HTTP — one URL per registered service, no catalogue merge
-	mux.HandleFunc("/mcp/", demoAuth.RequireClientKey(mcpProxy.Handle))
+	mux.HandleFunc("/mcp/", protect(mcpProxy.Handle))
 
 	api.Mount(mux)
 
@@ -131,7 +178,8 @@ func main() {
 	srv := &http.Server{Addr: cfg.ListenAddr, Handler: handler}
 
 	go func() {
-		log.Printf("uniflot gateway listening on %s (env=%s demo=%v)", cfg.ListenAddr, cfg.EnvironmentLabel, cfg.DemoMode)
+		log.Printf("uniflot gateway listening on %s (env=%s demo=%v oidc=%v mock=%v local_auth=%v)",
+			cfg.ListenAddr, cfg.EnvironmentLabel, cfg.DemoMode, cfg.OIDCEnabled, cfg.OIDCMock, cfg.LocalAuthEnabled)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("listen: %v", err)
 		}
@@ -141,6 +189,44 @@ func main() {
 	shutdownCtx, c := context.WithTimeout(context.Background(), 10*time.Second)
 	defer c()
 	_ = srv.Shutdown(shutdownCtx)
+}
+
+// refusalWriter records fleet_saturated / queue_full when the router returns 429.
+type refusalWriter struct {
+	http.ResponseWriter
+	st     *store.Store
+	status int
+	info   *auth.ClientKeyInfo
+}
+
+func (w *refusalWriter) WriteHeader(code int) {
+	w.status = code
+	if code == http.StatusTooManyRequests {
+		kind := "fleet_saturated"
+		reason := "flotte saturée"
+		hdr := w.Header().Get("Content-Type")
+		_ = hdr
+		ev := store.RefusalEvent{Kind: kind, Reason: reason, HTTPStatus: code}
+		if w.info != nil {
+			ev.KeyID = w.info.ID
+			ev.KeyLabel = w.info.Label
+		}
+		_, _ = w.st.AddRefusalEvent(context.Background(), ev)
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *refusalWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func wrapFleetRefusal(next http.HandlerFunc, st *store.Store, _ *router.Fleet) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		info := auth.ClientKeyFromContext(r.Context())
+		next(&refusalWriter{ResponseWriter: w, st: st, info: info}, r)
+	}
 }
 
 func methodNotAllowed(msg string) http.HandlerFunc {
@@ -173,13 +259,6 @@ func withCORS(origin string, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-func envOr(k, def string) string {
-	if v := os.Getenv(k); v != "" {
-		return v
-	}
-	return def
 }
 
 func init() {
