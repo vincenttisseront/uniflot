@@ -1,4 +1,4 @@
-FROM node:22-alpine AS build
+FROM node:25-alpine AS build
 WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
 COPY package.json pnpm-lock.yaml ./
@@ -8,7 +8,7 @@ ARG NUXT_PUBLIC_API_BASE=http://localhost:8080
 ENV NUXT_PUBLIC_API_BASE=$NUXT_PUBLIC_API_BASE
 RUN pnpm run build
 
-FROM node:22-alpine
+FROM node:25-alpine
 RUN apk add --no-cache wget \
   && adduser -D -H -u 10001 uniflot
 WORKDIR /app
