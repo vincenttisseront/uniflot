@@ -13,6 +13,29 @@
       <div><span class="k">GPU</span> {{ detail.gpu }}</div>
     </section>
 
+    <section class="panel" v-if="detail?.diagnostic">
+      <h2>Diagnostic amont</h2>
+      <p>
+        <span class="badge" :class="healthClass(detail.service.health)">{{ detail.diagnostic.label }}</span>
+        <span class="hint"> · type {{ detail.diagnostic.kind }}</span>
+      </p>
+      <p class="muted" v-if="detail.diagnostic.detail">Détail sonde : {{ detail.diagnostic.detail }}</p>
+      <p class="muted" v-if="detail.diagnostic.suspended_until">
+        Suspension temporaire jusqu’à {{ formatTime(detail.diagnostic.suspended_until) }}
+      </p>
+      <p class="note">
+        « Authentification amont refusée » (jeton) est distinct de « Hôte ou service injoignable ».
+        Corriger le jeton ne redémarre pas le service et ne lève pas une maintenance manuelle.
+      </p>
+      <div class="token-form">
+        <label>
+          Renouveler le jeton amont
+          <input v-model="newToken" type="password" autocomplete="off" placeholder="nouveau jeton" />
+        </label>
+        <button class="btn" type="button" :disabled="busy || !newToken" @click="renewToken">Enregistrer le jeton</button>
+      </div>
+    </section>
+
     <section class="panel" v-if="detail">
       <h2>Requêtes actives (passerelle)</h2>
       <table class="table" v-if="detail.active_requests?.length">
@@ -37,7 +60,26 @@
     </section>
 
     <section class="panel" v-if="detail">
-      <p><strong>Modèles présents :</strong> {{ (detail.models || []).join(' · ') || '—' }}</p>
+      <h2>Modèles présents</h2>
+      <table class="table" v-if="detail.model_details?.length">
+        <thead>
+          <tr>
+            <th>Public</th>
+            <th>Amont</th>
+            <th>Empreinte</th>
+            <th>État</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="m in detail.model_details" :key="m.public_name + m.digest">
+            <td class="mono">{{ m.public_name }}</td>
+            <td class="mono">{{ m.upstream_name }}</td>
+            <td class="mono">{{ shortDigest(m.digest) }}</td>
+            <td>{{ m.stale ? 'inventaire périmé (TTL)' : 'connu' }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-else><strong>Modèles présents :</strong> {{ (detail.models || []).join(' · ') || '—' }}</p>
       <p><strong>Routable maintenant :</strong> {{ detail.routable_now ? 'oui' : 'non' }}</p>
     </section>
 
@@ -111,6 +153,7 @@ const detail = ref<any>(null)
 const busy = ref(false)
 const actionError = ref('')
 const lastSteps = ref<string[] | null>(null)
+const newToken = ref('')
 const env = useState<string | null>('env', () => null)
 const canAdmit = computed(() => {
   if (!detail.value) return false
@@ -134,6 +177,11 @@ function formatTime(v?: string) {
     minute: '2-digit',
     second: '2-digit',
   }).format(new Date(v)) + ' Europe/Paris'
+}
+function shortDigest(d?: string) {
+  if (!d) return '—'
+  const s = String(d).replace(/^sha256:/, '')
+  return s.length > 12 ? s.slice(0, 12) + '…' : s
 }
 
 async function refresh() {
@@ -173,6 +221,28 @@ async function admit() {
   }
 }
 
+async function renewToken() {
+  const ok = window.confirm(
+    `Enregistrer un nouveau jeton amont pour ${service.value} sur ${host.value} ?\nLe service ne sera pas redémarré ; une maintenance manuelle reste prioritaire.`,
+  )
+  if (!ok) return
+  busy.value = true
+  actionError.value = ''
+  try {
+    const res = await api<any>(`/api/admin/hosts/${host.value}/services/${service.value}/token`, {
+      method: 'POST',
+      body: JSON.stringify({ token: newToken.value }),
+    })
+    newToken.value = ''
+    lastSteps.value = ['Jeton mis à jour', res.note || 'Pas de redémarrage automatique']
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
 onMounted(() => {
   refresh().catch((e) => (actionError.value = e.message))
   const id = setInterval(() => refresh().catch(() => {}), 3000)
@@ -194,4 +264,14 @@ h3 { margin: 16px 0 8px; font-size: 0.95rem; }
 .muted { color: var(--muted); }
 .ops { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .steps ol { margin: 0; padding-left: 20px; }
+.note { color: var(--muted); font-size: 0.9rem; }
+.token-form {
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-top: 12px;
+}
+.token-form label {
+  display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; color: var(--muted);
+}
+.token-form input {
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: #fff; color: var(--text); min-width: 220px;
+}
 </style>

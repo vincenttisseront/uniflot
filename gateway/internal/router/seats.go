@@ -1,7 +1,9 @@
 package router
 
 import (
+	"context"
 	"errors"
+	"math/rand"
 	"sync"
 	"time"
 
@@ -10,10 +12,12 @@ import (
 )
 
 var (
-	ErrNoReplica     = errors.New("no eligible replica")
-	ErrModelUnknown  = errors.New("model unknown")
-	ErrSaturated     = errors.New("fleet saturated")
-	ErrNotAdmitting  = errors.New("service not admitting traffic")
+	ErrNoReplica    = errors.New("no eligible replica")
+	ErrModelUnknown = errors.New("model unknown")
+	ErrSaturated    = errors.New("fleet saturated")
+	ErrNotAdmitting = errors.New("service not admitting traffic")
+	ErrQueueFull    = errors.New("admission queue full")
+	ErrForbidden    = errors.New("model not allowed for this key")
 )
 
 type LiveRequest struct {
@@ -26,31 +30,83 @@ type LiveRequest struct {
 }
 
 type serviceRuntime struct {
-	admission store.AdmissionState
-	active    map[string]*LiveRequest
+	admission       store.AdmissionState
+	active          map[string]*LiveRequest
+	suspendedUntil  time.Time
+	capacityGroupID string
+}
+
+type groupRuntime struct {
+	capacity int
+}
+
+type FleetOptions struct {
+	Policy      store.RoutingPolicy
+	QueueWait   time.Duration
+	QueueMax    int
+	Rand        *rand.Rand
 }
 
 // Fleet holds in-process seats and admission (single gateway instance V1).
 type Fleet struct {
 	mu       sync.Mutex
 	services map[string]*serviceRuntime
+	groups   map[string]*groupRuntime
+	opts     FleetOptions
+	waiters  int
+	cond     *sync.Cond
 }
 
 func NewFleet() *Fleet {
-	return &Fleet{services: map[string]*serviceRuntime{}}
+	return NewFleetWithOptions(FleetOptions{Policy: store.PolicyMinLoad})
+}
+
+func NewFleetWithOptions(opts FleetOptions) *Fleet {
+	if opts.Policy == "" {
+		opts.Policy = store.PolicyMinLoad
+	}
+	if opts.Rand == nil {
+		opts.Rand = rand.New(rand.NewSource(time.Now().UnixNano()))
+	}
+	f := &Fleet{
+		services: map[string]*serviceRuntime{},
+		groups:   map[string]*groupRuntime{},
+		opts:     opts,
+	}
+	f.cond = sync.NewCond(&f.mu)
+	return f
+}
+
+func (f *Fleet) SetOptions(opts FleetOptions) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if opts.Policy == "" {
+		opts.Policy = f.opts.Policy
+	}
+	if opts.Rand == nil {
+		opts.Rand = f.opts.Rand
+	}
+	f.opts = opts
+}
+
+func (f *Fleet) SetGroupCapacity(groupID string, capacity int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if groupID == "" {
+		return
+	}
+	g, ok := f.groups[groupID]
+	if !ok {
+		g = &groupRuntime{}
+		f.groups[groupID] = g
+	}
+	g.capacity = capacity
 }
 
 func (f *Fleet) EnsureService(id string, desired store.DesiredState) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	rt, ok := f.services[id]
-	if !ok {
-		rt = &serviceRuntime{
-			admission: store.AdmissionAdmitting,
-			active:    map[string]*LiveRequest{},
-		}
-		f.services[id] = rt
-	}
+	rt := f.getOrCreateLocked(id)
 	if desired == store.DesiredMaintenance {
 		if len(rt.active) == 0 {
 			rt.admission = store.AdmissionClosed
@@ -62,6 +118,13 @@ func (f *Fleet) EnsureService(id string, desired store.DesiredState) {
 	}
 }
 
+func (f *Fleet) BindServiceGroup(serviceID, groupID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rt := f.getOrCreateLocked(serviceID)
+	rt.capacityGroupID = groupID
+}
+
 func (f *Fleet) Drain(serviceID string) store.AdmissionState {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -71,6 +134,7 @@ func (f *Fleet) Drain(serviceID string) store.AdmissionState {
 	} else {
 		rt.admission = store.AdmissionDraining
 	}
+	f.cond.Broadcast()
 	return rt.admission
 }
 
@@ -79,6 +143,31 @@ func (f *Fleet) Admit(serviceID string) {
 	defer f.mu.Unlock()
 	rt := f.getOrCreateLocked(serviceID)
 	rt.admission = store.AdmissionAdmitting
+	f.cond.Broadcast()
+}
+
+func (f *Fleet) SuspendUntil(serviceID string, until time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rt := f.getOrCreateLocked(serviceID)
+	rt.suspendedUntil = until
+}
+
+func (f *Fleet) ClearSuspension(serviceID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rt := f.getOrCreateLocked(serviceID)
+	rt.suspendedUntil = time.Time{}
+}
+
+func (f *Fleet) IsSuspended(serviceID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	rt, ok := f.services[serviceID]
+	if !ok {
+		return false
+	}
+	return !rt.suspendedUntil.IsZero() && time.Now().Before(rt.suspendedUntil)
 }
 
 func (f *Fleet) Admission(serviceID string) store.AdmissionState {
@@ -99,6 +188,31 @@ func (f *Fleet) ActiveCount(serviceID string) int {
 		return 0
 	}
 	return len(rt.active)
+}
+
+func (f *Fleet) GroupActive(groupID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.groupActiveLocked(groupID)
+}
+
+func (f *Fleet) groupActiveLocked(groupID string) int {
+	if groupID == "" {
+		return 0
+	}
+	n := 0
+	for _, rt := range f.services {
+		if rt.capacityGroupID == groupID {
+			n += len(rt.active)
+		}
+	}
+	return n
+}
+
+func (f *Fleet) QueueDepth() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.waiters
 }
 
 func (f *Fleet) ActiveRequests(serviceID string) []store.ActiveRequest {
@@ -140,55 +254,145 @@ func (f *Fleet) AllActive() []store.ActiveRequest {
 }
 
 type Candidate struct {
-	Service     store.Service
+	Service      store.Service
 	UpstreamName string
-	Active      int
-	Capacity    int
+	Active       int
+	Capacity     int
+	GroupID      string
+	GroupCap     int
+	GroupActive  int
+	Weight       int
+	Priority     int
 }
 
-// Acquire picks the lowest active/capacity among admitting healthy candidates that hold the model.
+type AcquireOpts struct {
+	Policy store.RoutingPolicy
+}
+
+// Acquire picks among eligible candidates according to policy and capacity ceilings.
 func (f *Fleet) Acquire(publicModel string, candidates []Candidate) (*LiveRequest, error) {
+	return f.AcquireWithPolicy(publicModel, candidates, f.opts.Policy)
+}
+
+func (f *Fleet) AcquireWithPolicy(publicModel string, candidates []Candidate, policy store.RoutingPolicy) (*LiveRequest, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if policy == "" {
+		policy = f.opts.Policy
+	}
+	return f.acquireLocked(publicModel, candidates, policy)
+}
 
-	var best *Candidate
-	bestRatio := 2.0
+// AcquireWait tries to acquire a seat, optionally waiting in a bounded queue.
+func (f *Fleet) AcquireWait(ctx context.Context, publicModel string, candidates []Candidate, policy store.RoutingPolicy) (*LiveRequest, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if policy == "" {
+		policy = f.opts.Policy
+	}
+
+	req, err := f.acquireLocked(publicModel, candidates, policy)
+	if err == nil || !errors.Is(err, ErrSaturated) || f.opts.QueueWait <= 0 {
+		return req, err
+	}
+	if f.opts.QueueMax > 0 && f.waiters >= f.opts.QueueMax {
+		return nil, ErrQueueFull
+	}
+
+	f.waiters++
+	defer func() { f.waiters-- }()
+
+	deadline := time.Now().Add(f.opts.QueueWait)
+	for {
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			return nil, ErrSaturated
+		}
+		timer := time.AfterFunc(wait, func() {
+			f.mu.Lock()
+			f.cond.Broadcast()
+			f.mu.Unlock()
+		})
+		f.cond.Wait()
+		timer.Stop()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		req, err := f.acquireLocked(publicModel, candidates, policy)
+		if err == nil {
+			return req, nil
+		}
+		if !errors.Is(err, ErrSaturated) {
+			return nil, err
+		}
+		if time.Now().After(deadline) {
+			return nil, ErrSaturated
+		}
+	}
+}
+
+func (f *Fleet) acquireLocked(publicModel string, candidates []Candidate, policy store.RoutingPolicy) (*LiveRequest, error) {
+	eligible := make([]Candidate, 0, len(candidates))
+	now := time.Now()
+	anyHealthyAdmitting := false
 	for i := range candidates {
-		c := &candidates[i]
+		c := candidates[i]
 		rt := f.getOrCreateLocked(c.Service.ID)
+		if c.Service.CapacityGroupID != nil {
+			rt.capacityGroupID = *c.Service.CapacityGroupID
+		}
 		if rt.admission != store.AdmissionAdmitting {
+			continue
+		}
+		if !rt.suspendedUntil.IsZero() && now.Before(rt.suspendedUntil) {
 			continue
 		}
 		if c.Service.Health != store.HealthHealthy {
 			continue
 		}
+		anyHealthyAdmitting = true
 		active := len(rt.active)
 		if active >= c.Capacity {
 			continue
 		}
-		ratio := float64(active) / float64(c.Capacity)
-		if best == nil || ratio < bestRatio {
-			best = c
-			bestRatio = ratio
-		}
-	}
-	if best == nil {
-		// Distinguish unknown vs known-but-unavailable is caller's job; here no seat.
-		anyAdmittingFull := false
-		for i := range candidates {
-			c := &candidates[i]
-			rt := f.getOrCreateLocked(c.Service.ID)
-			if rt.admission == store.AdmissionAdmitting && c.Service.Health == store.HealthHealthy {
-				anyAdmittingFull = true
-				break
+		groupID := rt.capacityGroupID
+		groupCap := c.GroupCap
+		groupActive := 0
+		if groupID != "" {
+			if g, ok := f.groups[groupID]; ok && g.capacity > 0 {
+				groupCap = g.capacity
+			}
+			groupActive = f.groupActiveLocked(groupID)
+			if groupCap > 0 && groupActive >= groupCap {
+				continue
 			}
 		}
-		if anyAdmittingFull {
+		c.Active = active
+		c.GroupID = groupID
+		c.GroupCap = groupCap
+		c.GroupActive = groupActive
+		if c.Weight <= 0 {
+			c.Weight = c.Service.Weight
+			if c.Weight <= 0 {
+				c.Weight = 1
+			}
+		}
+		if c.Priority == 0 {
+			c.Priority = c.Service.Priority
+			if c.Priority == 0 {
+				c.Priority = 100
+			}
+		}
+		eligible = append(eligible, c)
+	}
+	if len(eligible) == 0 {
+		if anyHealthyAdmitting {
 			return nil, ErrSaturated
 		}
 		return nil, ErrNoReplica
 	}
 
+	best := pickCandidate(eligible, policy, f.opts.Rand)
 	req := &LiveRequest{
 		ID:          "req_" + uuid.NewString(),
 		ServiceID:   best.Service.ID,
@@ -199,6 +403,59 @@ func (f *Fleet) Acquire(publicModel string, candidates []Candidate) (*LiveReques
 	rt := f.getOrCreateLocked(best.Service.ID)
 	rt.active[req.ID] = req
 	return req, nil
+}
+
+func pickCandidate(eligible []Candidate, policy store.RoutingPolicy, rng *rand.Rand) Candidate {
+	switch policy {
+	case store.PolicyPriority:
+		best := eligible[0]
+		for _, c := range eligible[1:] {
+			if c.Priority < best.Priority { // lower number = higher priority
+				best = c
+			} else if c.Priority == best.Priority {
+				br := float64(best.Active) / float64(max(best.Capacity, 1))
+				cr := float64(c.Active) / float64(max(c.Capacity, 1))
+				if cr < br {
+					best = c
+				}
+			}
+		}
+		return best
+	case store.PolicyWeighted:
+		total := 0
+		for _, c := range eligible {
+			total += c.Weight
+		}
+		if total <= 0 {
+			return eligible[0]
+		}
+		n := rng.Intn(total)
+		for _, c := range eligible {
+			n -= c.Weight
+			if n < 0 {
+				return c
+			}
+		}
+		return eligible[len(eligible)-1]
+	default: // min_load
+		best := eligible[0]
+		bestRatio := float64(best.Active) / float64(max(best.Capacity, 1))
+		for _, c := range eligible[1:] {
+			ratio := float64(c.Active) / float64(max(c.Capacity, 1))
+			if ratio < bestRatio {
+				best = c
+				bestRatio = ratio
+			}
+		}
+		return best
+	}
+}
+
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func (f *Fleet) Release(serviceID, requestID string) {
@@ -212,6 +469,7 @@ func (f *Fleet) Release(serviceID, requestID string) {
 	if rt.admission == store.AdmissionDraining && len(rt.active) == 0 {
 		rt.admission = store.AdmissionClosed
 	}
+	f.cond.Broadcast()
 }
 
 func (f *Fleet) SetPhase(serviceID, requestID, phase string) {

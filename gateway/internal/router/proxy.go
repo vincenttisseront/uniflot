@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 )
 
@@ -36,6 +37,10 @@ func (p *Proxy) HandleChat(w http.ResponseWriter, r *http.Request) {
 	p.handleInference(w, r, "/api/chat")
 }
 
+func (p *Proxy) HandleEmbed(w http.ResponseWriter, r *http.Request) {
+	p.handleInference(w, r, "/api/embed")
+}
+
 func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path string) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -50,7 +55,8 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 		return
 	}
 
-	req, cand, err := p.Selector.AcquireForModel(r.Context(), meta.Model)
+	rights := rightsFromRequest(r)
+	req, cand, err := p.Selector.AcquireForModelRights(r.Context(), meta.Model, rights)
 	if err != nil {
 		writeRouteError(w, err)
 		return
@@ -78,6 +84,7 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	}
 	defer resp.Body.Close()
 
+	// No automatic retry after the request reached an upstream. No mid-stream server change.
 	for k, vals := range resp.Header {
 		if strings.EqualFold(k, "Transfer-Encoding") || strings.EqualFold(k, "Content-Length") {
 			continue
@@ -111,18 +118,62 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	}
 }
 
+func (p *Proxy) HandleShow(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
+		return
+	}
+	var meta struct {
+		Name  string `json:"name"`
+		Model string `json:"model"`
+	}
+	_ = json.Unmarshal(body, &meta)
+	name := meta.Name
+	if name == "" {
+		name = meta.Model
+	}
+	if name == "" {
+		http.Error(w, `{"error":"model required"}`, http.StatusBadRequest)
+		return
+	}
+	rights := rightsFromRequest(r)
+	req, cand, err := p.Selector.AcquireForModelRights(r.Context(), name, rights)
+	if err != nil {
+		writeRouteError(w, err)
+		return
+	}
+	defer p.Selector.Fleet.Release(req.ServiceID, req.ID)
+
+	svc := cand.Service
+	payload, _ := json.Marshal(map[string]string{"name": cand.UpstreamName, "model": cand.UpstreamName})
+	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+"/api/show", bytes.NewReader(payload))
+	if err != nil {
+		http.Error(w, `{"error":"upstream request failed"}`, http.StatusBadGateway)
+		return
+	}
+	upReq.Header.Set("Content-Type", "application/json")
+	if svc.UpstreamToken != "" {
+		upReq.Header.Set(svc.AuthHeaderName, authValue(svc))
+	}
+	resp, err := p.HTTP.Do(upReq)
+	if err != nil {
+		http.Error(w, `{"error":"upstream unreachable"}`, http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Uniflot-Service", svc.ID)
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
 func (p *Proxy) HandleTags(w http.ResponseWriter, r *http.Request) {
-	models, err := p.Selector.Store.ListModels(r.Context())
+	rights := rightsFromRequest(r)
+	models, err := p.Selector.Catalogue(r.Context(), rights)
 	if err != nil {
 		http.Error(w, `{"error":"inventory unavailable"}`, http.StatusInternalServerError)
 		return
-	}
-	// Deduplicate by public name for lot 1 minimal federation.
-	seen := map[string]store.ModelReplica{}
-	for _, m := range models {
-		if _, ok := seen[m.PublicName]; !ok {
-			seen[m.PublicName] = m
-		}
 	}
 	type tag struct {
 		Name       string `json:"name"`
@@ -130,9 +181,21 @@ func (p *Proxy) HandleTags(w http.ResponseWriter, r *http.Request) {
 		ModifiedAt string `json:"modified_at"`
 		Size       int64  `json:"size"`
 		Digest     string `json:"digest"`
+		Details    any    `json:"details,omitempty"`
 	}
-	out := make([]tag, 0, len(seen))
-	for _, m := range seen {
+	out := make([]tag, 0, len(models))
+	for _, m := range models {
+		// Skip fully stale entries (all replicas expired).
+		live := false
+		for _, rep := range m.Replicas {
+			if !rep.Stale {
+				live = true
+				break
+			}
+		}
+		if !live && len(m.Replicas) > 0 {
+			continue
+		}
 		out = append(out, tag{
 			Name:       m.PublicName,
 			Model:      m.PublicName,
@@ -144,14 +207,24 @@ func (p *Proxy) HandleTags(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"models": out})
 }
 
+func rightsFromRequest(r *http.Request) ClientRights {
+	info := auth.ClientKeyFromContext(r.Context())
+	if info == nil {
+		return ClientRights{Scope: store.ScopeFleet}
+	}
+	return ClientRights{Scope: info.Scope, Allowed: info.AllowedModels}
+}
+
 func writeRouteError(w http.ResponseWriter, err error) {
 	switch err {
 	case ErrModelUnknown:
 		http.Error(w, `{"error":"model not found"}`, http.StatusNotFound)
+	case ErrForbidden:
+		http.Error(w, `{"error":"model not found"}`, http.StatusNotFound) // do not reveal forbidden models
 	case ErrNoReplica:
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, `{"error":"no healthy replica admitting traffic"}`, http.StatusServiceUnavailable)
-	case ErrSaturated:
+	case ErrSaturated, ErrQueueFull:
 		w.Header().Set("Retry-After", "2")
 		http.Error(w, `{"error":"fleet saturated"}`, http.StatusTooManyRequests)
 	default:
@@ -187,29 +260,51 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// ProbeUpstream checks /api/tags on a service.
+// ProbeResult captures classified upstream diagnostics.
+type ProbeResult struct {
+	Health      store.HealthStatus
+	Detail      string
+	Models      []store.ModelReplica
+	RetryAfter  time.Duration
+	NetworkFail bool
+}
+
+// ProbeUpstream checks /api/tags on a service and classifies failures.
 func ProbeUpstream(ctx context.Context, client *http.Client, svc store.Service) (store.HealthStatus, string, []store.ModelReplica, error) {
+	res := ProbeUpstreamDetailed(ctx, client, svc)
+	var err error
+	if res.NetworkFail {
+		err = fmt.Errorf("%s", res.Detail)
+	}
+	return res.Health, res.Detail, res.Models, err
+}
+
+func ProbeUpstreamDetailed(ctx context.Context, client *http.Client, svc store.Service) ProbeResult {
 	if client == nil {
 		client = http.DefaultClient
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(svc.BaseURL, "/")+"/api/tags", nil)
 	if err != nil {
-		return store.HealthUnhealthy, err.Error(), nil, err
+		return ProbeResult{Health: store.HealthUnhealthy, Detail: err.Error(), NetworkFail: true}
 	}
 	if svc.UpstreamToken != "" {
 		req.Header.Set(svc.AuthHeaderName, authValue(svc))
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return store.HealthUnhealthy, err.Error(), nil, err
+		return ProbeResult{Health: store.HealthUnhealthy, Detail: err.Error(), NetworkFail: true}
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return store.HealthAuthRefused, fmt.Sprintf("HTTP %d", resp.StatusCode), nil, nil
+		return ProbeResult{Health: store.HealthAuthRefused, Detail: fmt.Sprintf("HTTP %d authentification amont refusée", resp.StatusCode)}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		ra := parseRetryAfter(resp.Header.Get("Retry-After"))
+		return ProbeResult{Health: store.HealthRateLimited, Detail: "HTTP 429", RetryAfter: ra}
 	}
 	if resp.StatusCode >= 300 {
-		return store.HealthUnhealthy, fmt.Sprintf("HTTP %d", resp.StatusCode), nil, nil
+		return ProbeResult{Health: store.HealthUnhealthy, Detail: fmt.Sprintf("HTTP %d", resp.StatusCode)}
 	}
 	var parsed struct {
 		Models []struct {
@@ -219,7 +314,7 @@ func ProbeUpstream(ctx context.Context, client *http.Client, svc store.Service) 
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return store.HealthUnhealthy, "invalid tags payload", nil, err
+		return ProbeResult{Health: store.HealthUnhealthy, Detail: "invalid tags payload"}
 	}
 	now := time.Now().UTC()
 	var models []store.ModelReplica
@@ -233,8 +328,25 @@ func ProbeUpstream(ctx context.Context, client *http.Client, svc store.Service) 
 			PublicName:   name,
 			UpstreamName: name,
 			Digest:       m.Digest,
+			Engine:       "ollama",
 			LastSeenAt:   now,
 		})
 	}
-	return store.HealthHealthy, fmt.Sprintf("HTTP %d", resp.StatusCode), models, nil
+	return ProbeResult{Health: store.HealthHealthy, Detail: fmt.Sprintf("HTTP %d", resp.StatusCode), Models: models}
+}
+
+func parseRetryAfter(v string) time.Duration {
+	if v == "" {
+		return 30 * time.Second
+	}
+	if sec, err := time.ParseDuration(v + "s"); err == nil {
+		return sec
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		d := time.Until(t)
+		if d > 0 {
+			return d
+		}
+	}
+	return 30 * time.Second
 }
