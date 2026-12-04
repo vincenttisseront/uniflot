@@ -5,6 +5,14 @@
       Dernière actualisation : {{ formatTime(data?.refreshed_at) }}
       · Protocole testé : <span class="mono">{{ data?.protocol_tested }}</span>
     </p>
+    <div class="panel fleet-box">
+      <strong>URL MCP flotte</strong>
+      <div class="fleet-row">
+        <code class="mono url">{{ data?.fleet_url || '—' }}</code>
+        <button class="btn btn-copy" type="button" :disabled="!data?.fleet_url" @click="copy(data?.fleet_url || '')">Copier</button>
+      </div>
+      <p class="hint">{{ data?.acl_note }}</p>
+    </div>
     <p class="note" v-if="data?.protocol_note">{{ data.protocol_note }}</p>
     <p class="note">{{ data?.tools_on_refresh }}</p>
 
@@ -24,6 +32,7 @@
             <th>Adresse cliente</th>
             <th>Version</th>
             <th>Joignable</th>
+            <th>Breaker</th>
             <th>Outils (selon droits clients)</th>
           </tr>
         </thead>
@@ -44,6 +53,13 @@
               <div class="hint">Distinct de « appel autorisé » (droits de la clé cliente).</div>
             </td>
             <td>
+              <span class="badge" :class="s.breaker_open ? 'badge-err' : 'badge-ok'">
+                {{ s.breaker_open ? 'Ouvert' : 'Fermé' }}
+              </span>
+              <div class="hint">Échecs consécutifs : {{ s.consecutive_failures }}</div>
+              <div class="hint" v-if="s.suspended_until">Jusqu’à {{ formatTime(s.suspended_until) }}</div>
+            </td>
+            <td>
               <ul v-if="s.tools?.length" class="tools">
                 <li v-for="t in s.tools" :key="t.name">
                   <span class="mono">{{ t.name }}</span>
@@ -55,7 +71,7 @@
             </td>
           </tr>
           <tr v-if="!(data?.services?.length)">
-            <td colspan="5">Aucun service MCP enregistré.</td>
+            <td colspan="6">Aucun service MCP enregistré.</td>
           </tr>
         </tbody>
       </table>
@@ -69,15 +85,21 @@ type McpRow = {
   service_id: string
   name: string
   client_url: string
+  fleet_url: string
   protocol_version: string
   health: string
   health_label: string
   reachable: boolean
+  breaker_open: boolean
+  consecutive_failures: number
+  suspended_until?: string
   tools: Tool[]
   tools_note: string
 }
 type McpList = {
   refreshed_at: string
+  fleet_url: string
+  acl_note: string
   protocol_tested: string
   protocol_note: string
   tools_on_refresh: string
@@ -125,6 +147,8 @@ onMounted(() => load(true))
 <style scoped>
 .meta { color: var(--muted); margin-top: -8px; }
 .note { color: var(--muted); font-size: 0.92rem; }
+.fleet-box { margin: var(--space-4) 0; }
+.fleet-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
 .filters { display: flex; gap: var(--space-2); margin: var(--space-4) 0; flex-wrap: wrap; }
 .url { word-break: break-all; }
 .btn-copy { margin-left: 8px; padding: 4px 8px; font-size: 0.85rem; }

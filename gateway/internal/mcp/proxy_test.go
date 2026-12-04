@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +25,8 @@ import (
 
 type memMCP struct {
 	services map[string]store.Service
+	mu       sync.Mutex
+	audit    []store.MCPToolCall
 }
 
 func (m *memMCP) GetMCPServiceByName(_ context.Context, name string) (store.Service, error) {
@@ -43,6 +46,43 @@ func (m *memMCP) ListMCPServices(context.Context) ([]store.Service, error) {
 		}
 	}
 	return out, nil
+}
+
+func (m *memMCP) UpdateServiceSuspension(_ context.Context, id string, until *time.Time, failures int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	svc := m.services[id]
+	svc.SuspendedUntil = until
+	svc.ConsecutiveFailures = failures
+	m.services[id] = svc
+	return nil
+}
+
+func (m *memMCP) UpdateServiceHealth(_ context.Context, id string, health store.HealthStatus, detail string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	svc := m.services[id]
+	svc.Health = health
+	svc.LastProbeDetail = detail
+	svc.LastProbeAt = &at
+	m.services[id] = svc
+	return nil
+}
+
+func (m *memMCP) UpdateMCPProtocolVersion(_ context.Context, id, version string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	svc := m.services[id]
+	svc.MCPProtocolVersion = version
+	m.services[id] = svc
+	return nil
+}
+
+func (m *memMCP) AddMCPToolCall(_ context.Context, call store.MCPToolCall) (store.MCPToolCall, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.audit = append(m.audit, call)
+	return call, nil
 }
 
 func TestMCPToolsListAndReadonlyCall(t *testing.T) {
@@ -207,6 +247,131 @@ func TestServiceAllowed(t *testing.T) {
 	none := &auth.ClientKeyInfo{Scope: store.ScopeModels}
 	if mcp.ServiceAllowed(none, "demo-readonly") {
 		t.Fatal("empty services should deny")
+	}
+}
+
+func TestUnifiedFleetCatalogueNamespacesDuplicateToolsAndAuditsCalls(t *testing.T) {
+	bin := buildFakeMCP(t)
+	alphaURL := startFakeMCP(t, bin, "alpha", "alpha-token")
+	betaURL := startFakeMCP(t, bin, "beta", "beta-token")
+
+	inv := &memMCP{services: map[string]store.Service{
+		"alpha-id": {
+			ID: "alpha-id", Name: "alpha", Kind: "mcp",
+			BaseURL: alphaURL, AuthHeaderName: "Authorization", AuthHeaderType: "Bearer",
+			UpstreamToken: "alpha-token", Health: store.HealthHealthy,
+		},
+		"beta-id": {
+			ID: "beta-id", Name: "beta", Kind: "mcp",
+			BaseURL: betaURL, AuthHeaderName: "Authorization", AuthHeaderType: "Bearer",
+			UpstreamToken: "beta-token", Health: store.HealthHealthy,
+		},
+	}}
+	proxy := mcp.NewProxy(inv, "")
+	authMw := &auth.DemoAuth{}
+	authMw.SetKeys([]store.ClientKey{
+		{KeyValue: "fleet-key", Label: "fleet", Scope: store.ScopeFleet},
+	})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp", authMw.RequireClientKey(proxy.Handle))
+	mux.HandleFunc("/mcp/", authMw.RequireClientKey(proxy.Handle))
+
+	listBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(listBody))
+	req.Header.Set("Authorization", "Bearer fleet-key")
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("fleet tools/list: %d %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"name":"alpha.demo_info"`) || !strings.Contains(body, `"name":"beta.demo_info"`) {
+		t.Fatalf("expected namespaced duplicate tools, got %s", body)
+	}
+
+	callBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{
+			"name": "alpha.demo_info",
+			"arguments": map[string]any{
+				"topic": "diagnostic",
+				"token": "must-hide",
+			},
+		},
+	})
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(callBody))
+	req2.Header.Set("Authorization", "Bearer fleet-key")
+	req2.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec2, req2)
+	if rec2.Code != 200 {
+		t.Fatalf("fleet tools/call: %d %s", rec2.Code, rec2.Body.String())
+	}
+	if !strings.Contains(rec2.Body.String(), "Uniflot MCP démo (alpha)") {
+		t.Fatalf("expected alpha backend response, got %s", rec2.Body.String())
+	}
+	if len(inv.audit) != 1 {
+		t.Fatalf("expected 1 audited tool call, got %d", len(inv.audit))
+	}
+	if inv.audit[0].ToolName != "alpha.demo_info" || inv.audit[0].BackendService != "alpha" {
+		t.Fatalf("unexpected audit row: %+v", inv.audit[0])
+	}
+	if !strings.Contains(inv.audit[0].ArgsRedacted, "[REDACTED]") {
+		t.Fatalf("expected redacted args, got %s", inv.audit[0].ArgsRedacted)
+	}
+}
+
+func TestCircuitBreakerOpensAfterRepeatedBackendFailures(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"boom"}`, http.StatusBadGateway)
+	}))
+	t.Cleanup(up.Close)
+
+	inv := &memMCP{services: map[string]store.Service{
+		"bad-id": {
+			ID: "bad-id", Name: "bad", Kind: "mcp",
+			BaseURL: up.URL, AuthHeaderName: "Authorization", AuthHeaderType: "Bearer",
+			UpstreamToken: "t", Health: store.HealthHealthy,
+		},
+	}}
+	proxy := mcp.NewProxy(inv, "")
+	authMw := &auth.DemoAuth{}
+	authMw.SetKeys([]store.ClientKey{{KeyValue: "fleet-key", Label: "fleet", Scope: store.ScopeFleet}})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp/", authMw.RequireClientKey(proxy.Handle))
+
+	callBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "demo_info", "arguments": map[string]any{}},
+	})
+	for i := 0; i < 3; i++ {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/mcp/bad", bytes.NewReader(callBody))
+		req.Header.Set("Authorization", "Bearer fleet-key")
+		req.Header.Set("Content-Type", "application/json")
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("attempt %d expected 502, got %d %s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/mcp/bad", bytes.NewReader(callBody))
+	req.Header.Set("Authorization", "Bearer fleet-key")
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected breaker-open 503, got %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "circuit breaker MCP ouvert") {
+		t.Fatalf("expected breaker message, got %s", rec.Body.String())
+	}
+	svc := inv.services["bad-id"]
+	if svc.SuspendedUntil == nil || !time.Now().Before(*svc.SuspendedUntil) {
+		t.Fatalf("expected suspended service, got %+v", svc)
 	}
 }
 

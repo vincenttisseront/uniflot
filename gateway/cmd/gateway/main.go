@@ -218,6 +218,7 @@ func main() {
 	mux.HandleFunc("/v1/models", protect(proxy.HandleOpenAIModels))
 	mux.HandleFunc("/v1/chat/completions", protect(wrapFleetRefusal(proxy.HandleOpenAIChatCompletions, st, fleet)))
 
+	mux.HandleFunc("/mcp", protect(mcpProxy.Handle))
 	mux.HandleFunc("/mcp/", protect(mcpProxy.Handle))
 
 	api.Mount(mux)

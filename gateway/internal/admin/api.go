@@ -1288,10 +1288,14 @@ func (a *API) handleMCPList(w http.ResponseWriter, r *http.Request) {
 		ServiceID       string     `json:"service_id"`
 		Name            string     `json:"name"`
 		ClientURL       string     `json:"client_url"`
+		FleetURL        string     `json:"fleet_url"`
 		ProtocolVersion string     `json:"protocol_version"`
 		Health          string     `json:"health"`
 		HealthLabel     string     `json:"health_label"`
 		Reachable       bool       `json:"reachable"`
+		BreakerOpen     bool       `json:"breaker_open"`
+		ConsecutiveFail int        `json:"consecutive_failures"`
+		SuspendedUntil  *time.Time `json:"suspended_until,omitempty"`
 		CallAuthorized  bool       `json:"call_authorized_note"`
 		Tools           []toolView `json:"tools"`
 		ToolsNote       string     `json:"tools_note"`
@@ -1332,10 +1336,14 @@ func (a *API) handleMCPList(w http.ResponseWriter, r *http.Request) {
 			ServiceID:       svc.ID,
 			Name:            svc.Name,
 			ClientURL:       base + "/mcp/" + svc.Name,
+			FleetURL:        base + "/mcp",
 			ProtocolVersion: ver,
 			Health:          string(svc.Health),
 			HealthLabel:     healthLabel(svc.Health),
 			Reachable:       svc.Health == store.HealthHealthy,
+			BreakerOpen:     svc.SuspendedUntil != nil && time.Now().Before(*svc.SuspendedUntil),
+			ConsecutiveFail: svc.ConsecutiveFailures,
+			SuspendedUntil:  svc.SuspendedUntil,
 			CallAuthorized:  true, // admin view: rights are on client keys, not operator session
 			Tools:           tools,
 			ToolsNote:       toolsNote,
@@ -1346,8 +1354,10 @@ func (a *API) handleMCPList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{
 		"environment":      a.EnvLabel,
 		"refreshed_at":     time.Now().UTC(),
+		"fleet_url":        base + "/mcp",
 		"protocol_tested":  mcp.ProtocolVersion,
 		"protocol_note":    "Streamable HTTP — révision explicitement testée avec le serveur MCP démo.",
+		"acl_note":         "Une même URL flotte agrège les tools autorisés pour la clé cliente appelante ; les URLs par service restent disponibles pour le diagnostic.",
 		"services":         out,
 		"tools_on_refresh": "tools/list uniquement ; aucun tools/call",
 	})
@@ -1389,11 +1399,15 @@ func (a *API) handleMCPDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, map[string]any{
 		"service":          publicService(svc),
+		"fleet_url":        base + "/mcp",
 		"client_url":       base + "/mcp/" + svc.Name,
 		"protocol_version": ver,
 		"protocol_tested":  mcp.ProtocolVersion,
 		"health_label":     healthLabel(svc.Health),
 		"reachable":        svc.Health == store.HealthHealthy,
+		"breaker_open":     svc.SuspendedUntil != nil && time.Now().Before(*svc.SuspendedUntil),
+		"consecutive_fail": svc.ConsecutiveFailures,
+		"suspended_until":  svc.SuspendedUntil,
 		"tools":            tools,
 		"tools_note":       note,
 		"environment":      a.EnvLabel,

@@ -1,5 +1,6 @@
 // Package mcp implements the Uniflot HTTP proxy for MCP Streamable HTTP.
-// Tested protocol revision: 2025-03-26. One URL per registered service; no catalogue merge.
+// Tested protocol revision: 2025-03-26. Legacy per-service URLs stay available,
+// while /mcp and /mcp/fleet expose the unified fleet catalogue.
 // Tool calls are never automatically retried.
 package mcp
 
@@ -11,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,10 +28,39 @@ type Inventory interface {
 	ListMCPServices(ctx context.Context) ([]store.Service, error)
 }
 
+type serviceStateStore interface {
+	UpdateServiceSuspension(ctx context.Context, id string, until *time.Time, failures int) error
+	UpdateServiceHealth(ctx context.Context, id string, health store.HealthStatus, detail string, at time.Time) error
+	UpdateMCPProtocolVersion(ctx context.Context, id, version string) error
+}
+
+type auditStore interface {
+	AddMCPToolCall(ctx context.Context, call store.MCPToolCall) (store.MCPToolCall, error)
+}
+
 type Proxy struct {
 	Store  Inventory
 	HTTP   *http.Client
 	Origin string // allowed Origin (empty = echo request Origin when present)
+}
+
+type rpcEnvelope struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      any             `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type toolCallParams struct {
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments"`
+}
+
+type catalogTool struct {
+	DisplayName    string
+	BackendService string
+	BackendTool    string
+	Raw            map[string]any
 }
 
 func NewProxy(inv Inventory, corsOrigin string) *Proxy {
@@ -40,80 +71,259 @@ func NewProxy(inv Inventory, corsOrigin string) *Proxy {
 	}
 }
 
-// Handle routes /mcp/{service}… Streamable HTTP passthrough with rights check.
+// Handle routes /mcp (fleet catalogue), /mcp/fleet, and /mcp/{service}.
 func (p *Proxy) Handle(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, "/mcp/")
-	path = strings.Trim(path, "/")
-	if path == "" {
-		http.Error(w, `{"error":"service MCP requis"}`, http.StatusBadRequest)
+	if !p.applyCORS(w, r) {
 		return
 	}
-	parts := strings.SplitN(path, "/", 2)
-	svcName := parts[0]
 
 	info := auth.ClientKeyFromContext(r.Context())
 	if info == nil {
 		http.Error(w, `{"error":"clé cliente invalide"}`, http.StatusUnauthorized)
 		return
 	}
+
+	path := strings.TrimPrefix(r.URL.Path, "/mcp")
+	path = strings.Trim(path, "/")
+	if path == "" || path == "fleet" {
+		p.handleFleet(w, r, info)
+		return
+	}
+
+	parts := strings.SplitN(path, "/", 2)
+	svcName := parts[0]
 	if !ServiceAllowed(info, svcName) {
 		http.Error(w, `{"error":"accès MCP refusé pour ce service"}`, http.StatusForbidden)
 		return
 	}
-
 	svc, err := p.Store.GetMCPServiceByName(r.Context(), svcName)
-	if err != nil {
+	if err != nil || svc.Kind != "mcp" {
 		http.Error(w, `{"error":"service MCP introuvable"}`, http.StatusNotFound)
 		return
 	}
-	if svc.Kind != "mcp" {
-		http.Error(w, `{"error":"service MCP introuvable"}`, http.StatusNotFound)
-		return
-	}
-
-	// Origin check for browser MCP clients.
-	if origin := r.Header.Get("Origin"); origin != "" {
-		if p.Origin != "" && p.Origin != "*" && origin != p.Origin {
-			http.Error(w, `{"error":"origine non autorisée"}`, http.StatusForbidden)
-			return
-		}
-		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Allow-Credentials", "true")
-		w.Header().Set("Vary", "Origin")
-	}
-
-	if r.Method == http.MethodOptions {
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-
-	body, err := io.ReadAll(r.Body)
+	body, env, err := readRPCBody(r)
 	if err != nil {
 		http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
 		return
 	}
-
-	// Detect tools/call for logging (never retry).
-	method := rpcMethod(body)
-	caller := info.Label
-	if caller == "" {
-		caller = info.ID
+	if until, open := breakerOpen(svc); open {
+		p.writeBreakerOpen(w, svc, until)
+		if env.Method == "tools/call" {
+			p.recordToolCall(r.Context(), info, store.MCPToolCall{
+				ToolName:       toolNameFromParams(env.Params),
+				BackendService: svc.Name,
+				BackendTool:    toolNameFromParams(env.Params),
+				Result:         "breaker_open",
+				DurationMs:     0,
+				ArgsRedacted:   redactArgsString(toolArgsFromParams(env.Params)),
+			})
+		}
+		return
 	}
-
-	upURL := strings.TrimRight(svc.BaseURL, "/")
-	if !strings.HasSuffix(upURL, "/mcp") && !strings.Contains(strings.TrimPrefix(svc.BaseURL, "http://"), "/") {
-		// base URL is host root — demo fake-mcp serves at /
-		upURL = strings.TrimRight(svc.BaseURL, "/")
+	toolName := toolNameFromParams(env.Params)
+	args := toolArgsFromParams(env.Params)
+	call := store.MCPToolCall{
+		KeyID:          info.ID,
+		KeyLabel:       info.Label,
+		ToolName:       toolName,
+		BackendService: svc.Name,
+		BackendTool:    toolName,
+		ArgsRedacted:   redactArgsString(args),
 	}
+	p.proxyToService(w, r, svc, body, env.Method, &call)
+}
 
-	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, upURL, bytes.NewReader(body))
+func (p *Proxy) handleFleet(w http.ResponseWriter, r *http.Request, info *auth.ClientKeyInfo) {
+	if r.Method == http.MethodGet {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Uniflot-MCP-Service", "fleet")
+		w.Header().Set("X-Uniflot-MCP-Protocol", ProtocolVersion)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, ": connected unified-fleet\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		return
+	}
+	if r.Method == http.MethodDelete {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	body, env, err := readRPCBody(r)
+	if err != nil {
+		http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
+		return
+	}
+	switch env.Method {
+	case "initialize":
+		p.writeRPC(w, env.ID, map[string]any{
+			"protocolVersion": ProtocolVersion,
+			"capabilities": map[string]any{
+				"tools": map[string]any{},
+			},
+			"serverInfo": map[string]any{
+				"name":    "uniflot-fleet",
+				"version": "0.9.0",
+			},
+			"instructions": "Catalogue MCP flotte Uniflot. Les outils exposés dépendent des ACL de la clé cliente et des backends actuellement sains.",
+		})
+	case "notifications/initialized", "ping":
+		if env.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		p.writeRPC(w, env.ID, map[string]any{})
+	case "tools/list":
+		p.handleFleetToolsList(w, r, env.ID, info)
+	case "tools/call":
+		p.handleFleetToolCall(w, r, body, env, info)
+	default:
+		p.writeRPCError(w, env.ID, -32601, "method not found: "+env.Method)
+	}
+}
+
+func (p *Proxy) handleFleetToolsList(w http.ResponseWriter, r *http.Request, id any, info *auth.ClientKeyInfo) {
+	tools, degraded, err := p.buildCatalogue(r.Context(), info)
+	if err != nil {
+		http.Error(w, `{"error":"catalogue MCP indisponible"}`, http.StatusBadGateway)
+		return
+	}
+	out := make([]map[string]any, 0, len(tools))
+	for _, t := range tools {
+		row := cloneMap(t.Raw)
+		row["name"] = t.DisplayName
+		if desc, _ := row["description"].(string); desc != "" {
+			row["description"] = fmt.Sprintf("[%s] %s", t.BackendService, desc)
+		}
+		ann, _ := row["annotations"].(map[string]any)
+		if ann == nil {
+			ann = map[string]any{}
+		}
+		ann["x-uniflot-backend_service"] = t.BackendService
+		ann["x-uniflot-backend_tool"] = t.BackendTool
+		row["annotations"] = ann
+		out = append(out, row)
+	}
+	w.Header().Set("X-Uniflot-MCP-Service", "fleet")
+	w.Header().Set("X-Uniflot-MCP-Protocol", ProtocolVersion)
+	w.Header().Set("X-Uniflot-MCP-Degraded", strconv.Itoa(degraded))
+	p.writeRPC(w, id, map[string]any{"tools": out})
+}
+
+func (p *Proxy) handleFleetToolCall(w http.ResponseWriter, r *http.Request, _ []byte, env rpcEnvelope, info *auth.ClientKeyInfo) {
+	var params toolCallParams
+	_ = json.Unmarshal(env.Params, &params)
+	if params.Name == "" {
+		p.writeRPCError(w, env.ID, -32602, "nom d’outil requis")
+		return
+	}
+	tools, _, err := p.buildCatalogue(r.Context(), info)
+	if err != nil {
+		http.Error(w, `{"error":"catalogue MCP indisponible"}`, http.StatusBadGateway)
+		return
+	}
+	catalogue := map[string]catalogTool{}
+	for _, t := range tools {
+		catalogue[t.DisplayName] = t
+		catalogue[t.BackendService+"."+t.BackendTool] = t
+	}
+	selected, ok := catalogue[params.Name]
+	if !ok {
+		p.writeRPCError(w, env.ID, -32602, "outil inconnu ou non autorisé: "+params.Name)
+		return
+	}
+	svc, err := p.Store.GetMCPServiceByName(r.Context(), selected.BackendService)
+	if err != nil {
+		http.Error(w, `{"error":"service MCP introuvable"}`, http.StatusNotFound)
+		return
+	}
+	if until, open := breakerOpen(svc); open {
+		p.writeBreakerOpen(w, svc, until)
+		p.recordToolCall(r.Context(), info, store.MCPToolCall{
+			ToolName:       params.Name,
+			BackendService: svc.Name,
+			BackendTool:    selected.BackendTool,
+			Result:         "breaker_open",
+			DurationMs:     0,
+			ArgsRedacted:   redactArgsString(params.Arguments),
+		})
+		return
+	}
+	params.Name = selected.BackendTool
+	env.Params, _ = json.Marshal(params)
+	body, _ := json.Marshal(env)
+	call := store.MCPToolCall{
+		KeyID:          info.ID,
+		KeyLabel:       info.Label,
+		ToolName:       selected.DisplayName,
+		BackendService: selected.BackendService,
+		BackendTool:    selected.BackendTool,
+		ArgsRedacted:   redactArgsString(params.Arguments),
+	}
+	p.proxyToService(w, r, svc, body, env.Method, &call)
+}
+
+func (p *Proxy) buildCatalogue(ctx context.Context, info *auth.ClientKeyInfo) ([]catalogTool, int, error) {
+	services, err := p.Store.ListMCPServices(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	client := p.HTTP
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	var raw []catalogTool
+	seen := map[string]int{}
+	degraded := 0
+	for _, svc := range services {
+		if !ServiceAllowed(info, svc.Name) {
+			continue
+		}
+		if _, open := breakerOpen(svc); open {
+			degraded++
+			continue
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		ver, listed, err := ListTools(probeCtx, client, svc)
+		cancel()
+		if err != nil {
+			degraded++
+			p.markServiceResult(ctx, svc, 0, err)
+			continue
+		}
+		p.markServiceResult(ctx, svc, http.StatusOK, nil)
+		if ver != "" {
+			p.setProtocolVersion(ctx, svc, ver)
+		}
+		for _, tool := range listed {
+			name, _ := tool["name"].(string)
+			if name == "" {
+				continue
+			}
+			seen[name]++
+			raw = append(raw, catalogTool{
+				DisplayName:    name,
+				BackendService: svc.Name,
+				BackendTool:    name,
+				Raw:            cloneMap(tool),
+			})
+		}
+	}
+	for i := range raw {
+		if seen[raw[i].BackendTool] > 1 {
+			raw[i].DisplayName = raw[i].BackendService + "." + raw[i].BackendTool
+		}
+	}
+	return raw, degraded, nil
+}
+
+func (p *Proxy) proxyToService(w http.ResponseWriter, r *http.Request, svc store.Service, body []byte, rpcMethod string, call *store.MCPToolCall) {
+	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, upstreamURL(svc), bytes.NewReader(body))
 	if err != nil {
 		http.Error(w, `{"error":"échec requête amont"}`, http.StatusBadGateway)
 		return
 	}
-	// Forward relevant headers; never the inbound client key as upstream token.
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		upReq.Header.Set("Content-Type", ct)
 	} else if r.Method == http.MethodPost {
@@ -137,15 +347,24 @@ func (p *Proxy) Handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	started := time.Now()
-	resp, err := p.HTTP.Do(upReq)
+	resp, err := p.httpClient().Do(upReq)
 	if err != nil {
-		log.Printf("mcp upstream unreachable service=%s method=%s caller=%s: %v", svc.Name, method, caller, err)
+		p.markServiceResult(r.Context(), svc, 0, err)
+		if call != nil {
+			call.Result = "upstream_error"
+			call.DurationMs = int(time.Since(started).Milliseconds())
+			p.recordToolCall(r.Context(), auth.ClientKeyFromContext(r.Context()), *call)
+		}
+		log.Printf("mcp upstream unreachable service=%s method=%s: %v", svc.Name, rpcMethod, err)
 		http.Error(w, `{"error":"service MCP injoignable"}`, http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
+	p.markServiceResult(r.Context(), svc, resp.StatusCode, nil)
+	if ver := resp.Header.Get("MCP-Protocol-Version"); ver != "" {
+		p.setProtocolVersion(r.Context(), svc, ver)
+	}
 
-	// No automatic retry — including for tools/call — once the upstream was reached.
 	for k, vals := range resp.Header {
 		if strings.EqualFold(k, "Transfer-Encoding") || strings.EqualFold(k, "Content-Length") {
 			continue
@@ -160,11 +379,17 @@ func (p *Proxy) Handle(w http.ResponseWriter, r *http.Request) {
 
 	flusher, _ := w.(http.Flusher)
 	buf := make([]byte, 4096)
+	result := fmt.Sprintf("http_%d", resp.StatusCode)
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
-				log.Printf("mcp client disconnect service=%s method=%s after=%s", svc.Name, method, time.Since(started))
+				if call != nil {
+					call.Result = "client_disconnect"
+					call.DurationMs = int(time.Since(started).Milliseconds())
+					p.recordToolCall(r.Context(), auth.ClientKeyFromContext(r.Context()), *call)
+				}
+				log.Printf("mcp client disconnect service=%s method=%s after=%s", svc.Name, rpcMethod, time.Since(started))
 				return
 			}
 			if flusher != nil {
@@ -173,7 +398,13 @@ func (p *Proxy) Handle(w http.ResponseWriter, r *http.Request) {
 		}
 		if readErr != nil {
 			if readErr != io.EOF {
-				log.Printf("mcp stream err service=%s method=%s: %v", svc.Name, method, readErr)
+				result = "stream_error"
+				log.Printf("mcp stream err service=%s method=%s: %v", svc.Name, rpcMethod, readErr)
+			}
+			if call != nil {
+				call.Result = result
+				call.DurationMs = int(time.Since(started).Milliseconds())
+				p.recordToolCall(r.Context(), auth.ClientKeyFromContext(r.Context()), *call)
 			}
 			return
 		}
@@ -226,7 +457,7 @@ func ListTools(ctx context.Context, client *http.Client, svc store.Service) (pro
 		"id":      1,
 		"method":  "tools/list",
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(svc.BaseURL, "/"), bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL(svc), bytes.NewReader(payload))
 	if err != nil {
 		return "", nil, err
 	}
@@ -284,7 +515,7 @@ func ProbeMCP(ctx context.Context, client *http.Client, svc store.Service) (stor
 			"clientInfo":      map[string]any{"name": "uniflot-gateway", "version": "0.3.0"},
 		},
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(svc.BaseURL, "/"), bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL(svc), bytes.NewReader(payload))
 	if err != nil {
 		return store.HealthUnhealthy, err.Error(), ""
 	}
@@ -303,6 +534,9 @@ func ProbeMCP(ctx context.Context, client *http.Client, svc store.Service) (stor
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return store.HealthAuthRefused, fmt.Sprintf("HTTP %d authentification amont refusée", resp.StatusCode), ""
 	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return store.HealthRateLimited, fmt.Sprintf("HTTP %d", resp.StatusCode), ""
+	}
 	if resp.StatusCode >= 300 {
 		return store.HealthUnhealthy, fmt.Sprintf("HTTP %d", resp.StatusCode), ""
 	}
@@ -320,4 +554,242 @@ func ProbeMCP(ctx context.Context, client *http.Client, svc store.Service) (stor
 		ver = ProtocolVersion
 	}
 	return store.HealthHealthy, fmt.Sprintf("HTTP %d initialize ok", resp.StatusCode), ver
+}
+
+func (p *Proxy) applyCORS(w http.ResponseWriter, r *http.Request) bool {
+	if origin := r.Header.Get("Origin"); origin != "" {
+		if p.Origin != "" && p.Origin != "*" && origin != p.Origin {
+			http.Error(w, `{"error":"origine non autorisée"}`, http.StatusForbidden)
+			return false
+		}
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		w.Header().Set("Vary", "Origin")
+	}
+	if r.Method == http.MethodOptions {
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		w.WriteHeader(http.StatusNoContent)
+		return false
+	}
+	return true
+}
+
+func readRPCBody(r *http.Request) ([]byte, rpcEnvelope, error) {
+	var env rpcEnvelope
+	if r.Method != http.MethodPost {
+		return nil, env, nil
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, env, err
+	}
+	if len(body) == 0 {
+		return body, env, nil
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		return nil, env, err
+	}
+	return body, env, nil
+}
+
+func (p *Proxy) httpClient() *http.Client {
+	if p.HTTP != nil {
+		return p.HTTP
+	}
+	return &http.Client{Timeout: 0}
+}
+
+func upstreamURL(svc store.Service) string {
+	return strings.TrimRight(svc.BaseURL, "/")
+}
+
+func breakerOpen(svc store.Service) (*time.Time, bool) {
+	if svc.SuspendedUntil == nil {
+		return nil, false
+	}
+	if time.Now().Before(*svc.SuspendedUntil) {
+		return svc.SuspendedUntil, true
+	}
+	return nil, false
+}
+
+func (p *Proxy) writeBreakerOpen(w http.ResponseWriter, svc store.Service, until *time.Time) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Uniflot-MCP-Service", svc.Name)
+	if until != nil {
+		w.Header().Set("Retry-After", strconv.Itoa(maxInt(int(time.Until(*until).Seconds()), 1)))
+	}
+	w.WriteHeader(http.StatusServiceUnavailable)
+	msg := "circuit breaker MCP ouvert"
+	if until != nil {
+		msg += " jusqu’à " + until.UTC().Format(time.RFC3339)
+	}
+	_, _ = w.Write([]byte(`{"error":"` + msg + `"}`))
+}
+
+func (p *Proxy) writeRPC(w http.ResponseWriter, id any, result any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Uniflot-MCP-Protocol", ProtocolVersion)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"result":  result,
+	})
+}
+
+func (p *Proxy) writeRPCError(w http.ResponseWriter, id any, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Uniflot-MCP-Protocol", ProtocolVersion)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"error": map[string]any{
+			"code":    code,
+			"message": msg,
+		},
+	})
+}
+
+func (p *Proxy) markServiceResult(ctx context.Context, svc store.Service, status int, err error) {
+	state, ok := p.Store.(serviceStateStore)
+	if !ok {
+		return
+	}
+	now := time.Now().UTC()
+	switch {
+	case err != nil:
+		failures := svc.ConsecutiveFailures + 1
+		var until *time.Time
+		detail := err.Error()
+		if failures >= 3 {
+			u := now.Add(backoffDuration(failures))
+			until = &u
+			detail += "; circuit breaker ouvert jusqu’à " + u.Format(time.RFC3339)
+		}
+		_ = state.UpdateServiceSuspension(ctx, svc.ID, until, failures)
+		_ = state.UpdateServiceHealth(ctx, svc.ID, store.HealthUnhealthy, detail, now)
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		_ = state.UpdateServiceSuspension(ctx, svc.ID, nil, 0)
+		_ = state.UpdateServiceHealth(ctx, svc.ID, store.HealthAuthRefused, fmt.Sprintf("HTTP %d authentification amont refusée", status), now)
+	case status == http.StatusTooManyRequests:
+		u := now.Add(30 * time.Second)
+		_ = state.UpdateServiceSuspension(ctx, svc.ID, &u, svc.ConsecutiveFailures)
+		_ = state.UpdateServiceHealth(ctx, svc.ID, store.HealthRateLimited, "HTTP 429; Retry-After respecté côté breaker MCP", now)
+	case status >= 500:
+		failures := svc.ConsecutiveFailures + 1
+		var until *time.Time
+		detail := fmt.Sprintf("HTTP %d", status)
+		if failures >= 3 {
+			u := now.Add(backoffDuration(failures))
+			until = &u
+			detail += "; circuit breaker ouvert jusqu’à " + u.Format(time.RFC3339)
+		}
+		_ = state.UpdateServiceSuspension(ctx, svc.ID, until, failures)
+		_ = state.UpdateServiceHealth(ctx, svc.ID, store.HealthUnhealthy, detail, now)
+	default:
+		_ = state.UpdateServiceSuspension(ctx, svc.ID, nil, 0)
+		_ = state.UpdateServiceHealth(ctx, svc.ID, store.HealthHealthy, fmt.Sprintf("HTTP %d ok", maxInt(status, 200)), now)
+	}
+}
+
+func (p *Proxy) setProtocolVersion(ctx context.Context, svc store.Service, version string) {
+	state, ok := p.Store.(serviceStateStore)
+	if !ok || version == "" {
+		return
+	}
+	_ = state.UpdateMCPProtocolVersion(ctx, svc.ID, version)
+}
+
+func (p *Proxy) recordToolCall(ctx context.Context, info *auth.ClientKeyInfo, call store.MCPToolCall) {
+	sink, ok := p.Store.(auditStore)
+	if !ok {
+		return
+	}
+	if call.KeyID == "" && info != nil {
+		call.KeyID = info.ID
+		call.KeyLabel = info.Label
+	}
+	if call.ArgsRedacted == "" {
+		call.ArgsRedacted = "{}"
+	}
+	_, _ = sink.AddMCPToolCall(ctx, call)
+}
+
+func redactArgsString(args map[string]any) string {
+	if len(args) == 0 {
+		return "{}"
+	}
+	b, err := json.Marshal(redactAny(args))
+	if err != nil {
+		return `{"_error":"redaction_failed"}`
+	}
+	return string(b)
+}
+
+func redactAny(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := map[string]any{}
+		for k, child := range x {
+			lk := strings.ToLower(k)
+			if strings.Contains(lk, "token") || strings.Contains(lk, "secret") || strings.Contains(lk, "password") || strings.Contains(lk, "apikey") || strings.Contains(lk, "api_key") || lk == "key" {
+				out[k] = "[REDACTED]"
+				continue
+			}
+			out[k] = redactAny(child)
+		}
+		return out
+	case []any:
+		out := make([]any, 0, len(x))
+		for _, child := range x {
+			out = append(out, redactAny(child))
+		}
+		return out
+	case string:
+		if len(x) > 256 {
+			return x[:256] + "…"
+		}
+		return x
+	default:
+		return x
+	}
+}
+
+func toolNameFromParams(raw json.RawMessage) string {
+	var params toolCallParams
+	_ = json.Unmarshal(raw, &params)
+	return params.Name
+}
+
+func toolArgsFromParams(raw json.RawMessage) map[string]any {
+	var params toolCallParams
+	_ = json.Unmarshal(raw, &params)
+	return params.Arguments
+}
+
+func cloneMap(in map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func backoffDuration(failures int) time.Duration {
+	d := time.Duration(15*(1<<(failures-3))) * time.Second
+	if d > 2*time.Minute {
+		d = 2 * time.Minute
+	}
+	if d < 15*time.Second {
+		d = 15 * time.Second
+	}
+	return d
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }

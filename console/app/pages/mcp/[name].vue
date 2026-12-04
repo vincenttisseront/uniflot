@@ -10,6 +10,11 @@
           <code class="mono">{{ detail.client_url }}</code>
           <button class="btn" type="button" @click="copy(detail.client_url)">Copier</button>
         </dd>
+        <dt>URL flotte</dt>
+        <dd>
+          <code class="mono">{{ detail.fleet_url }}</code>
+          <button class="btn" type="button" @click="copy(detail.fleet_url)">Copier</button>
+        </dd>
         <dt>Version testée</dt>
         <dd class="mono">{{ detail.protocol_version }} (révision validée : {{ detail.protocol_tested }})</dd>
         <dt>État</dt>
@@ -17,6 +22,14 @@
           <span class="badge" :class="detail.reachable ? 'badge-ok' : 'badge-err'">
             {{ detail.reachable ? 'Service joignable' : detail.health_label }}
           </span>
+        </dd>
+        <dt>Circuit breaker</dt>
+        <dd>
+          <span class="badge" :class="detail.breaker_open ? 'badge-err' : 'badge-ok'">
+            {{ detail.breaker_open ? 'Ouvert' : 'Fermé' }}
+          </span>
+          <span class="note"> · Échecs consécutifs : {{ detail.consecutive_fail || 0 }}</span>
+          <span v-if="detail.suspended_until" class="note"> · jusqu’à {{ detail.suspended_until }}</span>
         </dd>
       </dl>
       <p class="note">{{ detail.tools_note }}</p>

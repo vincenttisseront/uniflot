@@ -207,6 +207,20 @@ type AuditEvent struct {
 	CorrelationID string    `json:"correlation_id,omitempty"`
 }
 
+type MCPToolCall struct {
+	ID             string    `json:"id"`
+	CreatedAt      time.Time `json:"created_at"`
+	KeyID          string    `json:"key_id"`
+	KeyLabel       string    `json:"key_label"`
+	ToolName       string    `json:"tool_name"`
+	BackendService string    `json:"backend_service"`
+	BackendTool    string    `json:"backend_tool"`
+	Result         string    `json:"result"`
+	DurationMs     int       `json:"duration_ms"`
+	ArgsRedacted   string    `json:"args_redacted"`
+	CorrelationID  string    `json:"correlation_id,omitempty"`
+}
+
 type RefusalEvent struct {
 	ID            string    `json:"id"`
 	CreatedAt     time.Time `json:"created_at"`

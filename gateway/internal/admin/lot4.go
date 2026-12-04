@@ -518,10 +518,16 @@ func (a *API) handleAudit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"audit indisponible"}`, http.StatusInternalServerError)
 		return
 	}
+	mcpCalls, err := a.Store.ListMCPToolCalls(r.Context(), limit)
+	if err != nil {
+		http.Error(w, `{"error":"audit MCP indisponible"}`, http.StatusInternalServerError)
+		return
+	}
 	writeJSON(w, map[string]any{
-		"events":      events,
-		"environment": a.EnvLabel,
-		"privacy":     "Pas de jetons amont, pas de prompts, pas de réponses, pas de valeurs de clés.",
+		"events":         events,
+		"mcp_tool_calls": mcpCalls,
+		"environment":    a.EnvLabel,
+		"privacy":        "Pas de jetons amont, pas de prompts, pas de réponses, pas de valeurs de clés. Les arguments des tool calls sont redactés.",
 	})
 }
 
