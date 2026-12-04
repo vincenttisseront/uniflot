@@ -18,7 +18,43 @@
         </select>
       </label>
       <button class="btn" type="button" @click="resetFilters">Réinitialiser filtres</button>
+      <NuxtLink class="btn btn-primary" to="/flotte/onboarding">Onboarder un hôte</NuxtLink>
     </div>
+
+    <section class="panel">
+      <h2>Agents hôte</h2>
+      <div class="table-wrap">
+        <table class="table" v-if="data?.hosts?.length">
+          <thead>
+            <tr>
+              <th>Hôte</th>
+              <th>Agent</th>
+              <th>Version</th>
+              <th>Capacité déclarée</th>
+              <th>CPU</th>
+              <th>GPU / driver</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="h in data.hosts" :key="h.id">
+              <td>{{ h.name }}</td>
+              <td>
+                <span class="badge" :class="h.agent_reachable ? 'badge-ok' : h.agent_configured ? 'badge-warn' : ''">
+                  {{ h.agent_status_label }}
+                </span>
+                <div class="svc" v-if="h.heartbeat_at">heartbeat {{ formatTime(h.heartbeat_at) }}</div>
+                <div class="svc" v-if="h.last_error">{{ h.last_error }}</div>
+              </td>
+              <td>{{ h.agent_version || '—' }}</td>
+              <td class="num">{{ h.declared_capacity || '—' }}</td>
+              <td>{{ h.cpu || '—' }}</td>
+              <td>{{ h.gpu || '—' }}<span v-if="h.driver"> · {{ h.driver }}</span></td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-else class="note">Aucun agent hôte inventorié.</p>
+      </div>
+    </section>
 
     <div class="panel table-wrap">
       <table class="table">
@@ -65,7 +101,7 @@
       </table>
     </div>
 
-    <p class="note">Colonne « Places » = actives vues passerelle / capacité. GPU : non disponible.</p>
+    <p class="note">Colonne « Places » = actives vues passerelle / capacité service. L’agent remonte CPU, GPU, VRAM et version séparément.</p>
     <div v-if="actionError" class="error-box" role="alert">{{ actionError }}</div>
   </div>
 </template>
@@ -148,6 +184,7 @@ onMounted(() => {
 
 <style scoped>
 h1 { margin: 0 0 4px; font-size: 1.4rem; }
+h2 { margin: 0 0 12px; font-size: 1.05rem; }
 .meta { color: var(--muted); margin-bottom: var(--space-4); }
 .filters {
   display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-bottom: var(--space-4);

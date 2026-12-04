@@ -44,6 +44,29 @@ type HostAgentController struct {
 	ops map[string]*RemoteOperation
 }
 
+type AgentGPU struct {
+	Name   string `json:"name"`
+	Driver string `json:"driver"`
+	VRAMMB int    `json:"vram_mb"`
+}
+
+type AgentHardware struct {
+	CPUModel       string     `json:"cpu_model"`
+	CPUCores       int        `json:"cpu_cores"`
+	GPUSummary     string     `json:"gpu_summary"`
+	GPUDriver      string     `json:"gpu_driver"`
+	GPUVRAMMBTotal int        `json:"gpu_vram_mb_total"`
+	GPUs           []AgentGPU `json:"gpus"`
+}
+
+type AgentInfo struct {
+	Name             string        `json:"name"`
+	Version          string        `json:"version"`
+	HeartbeatAt      time.Time     `json:"heartbeat_at"`
+	DeclaredCapacity int           `json:"declared_capacity"`
+	Hardware         AgentHardware `json:"hardware"`
+}
+
 func NewHostAgentController(r HostAgentResolver) *HostAgentController {
 	return &HostAgentController{
 		Resolver: r,
@@ -113,6 +136,17 @@ func (h *HostAgentController) GetOperation(_ context.Context, opID string) (Remo
 	}
 	cp := *op
 	return cp, nil
+}
+
+func (h *HostAgentController) ReadAgentInfo(ctx context.Context, ep HostAgentEndpoint) (AgentInfo, error) {
+	if strings.TrimSpace(ep.BaseURL) == "" || strings.TrimSpace(ep.Token) == "" {
+		return AgentInfo{}, ErrNotConfigured
+	}
+	var body AgentInfo
+	if err := h.doJSON(ctx, ep, http.MethodGet, "/v1/agent", nil, &body); err != nil {
+		return AgentInfo{}, err
+	}
+	return body, nil
 }
 
 // RefreshAgentOperation polls the host agent and updates the gateway operation phase.

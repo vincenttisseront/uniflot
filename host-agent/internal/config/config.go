@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -11,16 +12,17 @@ import (
 // Config describes the host agent: listen address, auth, TLS, and an allow-list
 // of controllable services. Free-form remote commands are not supported.
 type Config struct {
-	Listen   string         `yaml:"listen"`
-	Token    string         `yaml:"token"`
-	TLS      TLSConfig      `yaml:"tls"`
-	Services []ServiceSpec  `yaml:"services"`
+	Listen           string        `yaml:"listen"`
+	Token            string        `yaml:"token"`
+	DeclaredCapacity int           `yaml:"declared_capacity"`
+	TLS              TLSConfig     `yaml:"tls"`
+	Services         []ServiceSpec `yaml:"services"`
 }
 
 type TLSConfig struct {
-	CertFile   string `yaml:"cert_file"`
-	KeyFile    string `yaml:"key_file"`
-	ClientCA   string `yaml:"client_ca"` // if set, require client cert (mTLS)
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+	ClientCA string `yaml:"client_ca"` // if set, require client cert (mTLS)
 }
 
 type ServiceSpec struct {
@@ -57,6 +59,11 @@ func LoadFile(path string) (Config, error) {
 	if v := os.Getenv("UNIFLOT_AGENT_LISTEN"); v != "" {
 		cfg.Listen = v
 	}
+	if v := os.Getenv("UNIFLOT_AGENT_DECLARED_CAPACITY"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.DeclaredCapacity = n
+		}
+	}
 	if err := (&cfg).Validate(); err != nil {
 		return Config{}, err
 	}
@@ -69,6 +76,12 @@ func (c *Config) Validate() error {
 	}
 	if strings.TrimSpace(c.Token) == "" {
 		return fmt.Errorf("token requis (config ou UNIFLOT_AGENT_TOKEN)")
+	}
+	if c.DeclaredCapacity <= 0 {
+		c.DeclaredCapacity = len(c.Services)
+		if c.DeclaredCapacity <= 0 {
+			c.DeclaredCapacity = 1
+		}
 	}
 	if len(c.Token) < 16 {
 		return fmt.Errorf("token trop court (min 16 caractères)")

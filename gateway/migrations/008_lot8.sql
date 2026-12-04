@@ -1,0 +1,14 @@
+-- Lot 8: host-agent inventory, heartbeat, and onboarding metadata (innovations 13, 16, 46).
+
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS agent_version TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS agent_declared_capacity INT NOT NULL DEFAULT 0;
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS agent_heartbeat_at TIMESTAMPTZ;
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS agent_last_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS cpu_model TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS cpu_cores INT NOT NULL DEFAULT 0;
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS gpu_summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS gpu_driver TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS gpu_vram_mb INT NOT NULL DEFAULT 0;
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS inventory_updated_at TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_hosts_agent_heartbeat ON hosts (agent_heartbeat_at DESC);

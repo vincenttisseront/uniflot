@@ -3,8 +3,11 @@ package admin
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -20,20 +23,20 @@ import (
 )
 
 type API struct {
-	Store         *store.Store
-	Fleet         *router.Fleet
-	Auth          *auth.Auth
-	Controller    connectors.Controller
-	Ops           *connectors.OpTracker
-	DrainTimeout  time.Duration
-	EnvLabel      string
-	SyncNow       func() error
-	Proxy         *router.Proxy
-	PublicBase    string // public gateway base URL for MCP client addresses
-	OIDC          *oidc.Client
-	Limiter       *quota.Limiter
-	OnKeys        func()
-	OnFleetEvent  func(store.AuditEvent) // optional hook (tests / dual sinks)
+	Store        *store.Store
+	Fleet        *router.Fleet
+	Auth         *auth.Auth
+	Controller   connectors.Controller
+	Ops          *connectors.OpTracker
+	DrainTimeout time.Duration
+	EnvLabel     string
+	SyncNow      func() error
+	Proxy        *router.Proxy
+	PublicBase   string // public gateway base URL for MCP client addresses
+	OIDC         *oidc.Client
+	Limiter      *quota.Limiter
+	OnKeys       func()
+	OnFleetEvent func(store.AuditEvent) // optional hook (tests / dual sinks)
 }
 
 func (a *API) Mount(mux *http.ServeMux) {
@@ -44,6 +47,7 @@ func (a *API) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/me", a.Auth.RequireSession(a.handleMe))
 	mux.HandleFunc("/api/admin/overview", a.Auth.RequireRoles(a.handleOverview, ops...))
 	mux.HandleFunc("/api/admin/fleet", a.Auth.RequireRoles(a.handleFleet, ops...))
+	mux.HandleFunc("/api/admin/host-onboarding", a.Auth.RequireRoles(a.handleHostOnboarding, ops...))
 	mux.HandleFunc("/api/admin/hosts/", a.Auth.RequireRoles(a.handleHostRoutes, ops...))
 	mux.HandleFunc("/api/admin/sync", a.Auth.RequireRoles(a.handleSync, ops...))
 	mux.HandleFunc("/api/admin/models", a.Auth.RequireRoles(a.handleModels, ops...))
@@ -134,6 +138,7 @@ func navForRole(role store.Role) []string {
 }
 
 func (a *API) handleOverview(w http.ResponseWriter, r *http.Request) {
+	hosts, _ := a.Store.ListHosts(r.Context())
 	services, err := a.Store.ListServices(r.Context())
 	if err != nil {
 		http.Error(w, `{"error":"inventaire indisponible"}`, http.StatusInternalServerError)
@@ -220,15 +225,15 @@ func (a *API) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	settings, _ := a.Store.GetFleetSettings(r.Context())
 	writeJSON(w, map[string]any{
-		"environment":     a.EnvLabel,
-		"refreshed_at":    time.Now().UTC(),
-		"incidents":       incidents,
-		"capacity_used":   occupied,
-		"capacity_total":  capacity,
-		"active_requests": len(active),
-		"queue_depth":     a.Fleet.QueueDepth(),
-		"gpu":             "non disponible",
-		"routing_policy":  settings.RoutingPolicy,
+		"environment":           a.EnvLabel,
+		"refreshed_at":          time.Now().UTC(),
+		"incidents":             incidents,
+		"capacity_used":         occupied,
+		"capacity_total":        capacity,
+		"active_requests":       len(active),
+		"queue_depth":           a.Fleet.QueueDepth(),
+		"gpu":                   fleetGPUSummary(hosts),
+		"routing_policy":        settings.RoutingPolicy,
 		"inventory_ttl_seconds": settings.InventoryTTLSeconds,
 	})
 }
@@ -275,8 +280,46 @@ func (a *API) handleFleet(w http.ResponseWriter, r *http.Request) {
 		LastProbeAt    *time.Time           `json:"last_probe_at,omitempty"`
 		SuspendedUntil *time.Time           `json:"suspended_until,omitempty"`
 		GPU            string               `json:"gpu"`
+		HostAgent      map[string]any       `json:"host_agent"`
+	}
+	type hostRow struct {
+		ID                 string     `json:"id"`
+		Name               string     `json:"name"`
+		AgentConfigured    bool       `json:"agent_configured"`
+		AgentReachable     bool       `json:"agent_reachable"`
+		AgentStatusLabel   string     `json:"agent_status_label"`
+		AgentBaseURL       string     `json:"agent_base_url,omitempty"`
+		AgentVersion       string     `json:"agent_version,omitempty"`
+		DeclaredCapacity   int        `json:"declared_capacity"`
+		HeartbeatAt        *time.Time `json:"heartbeat_at,omitempty"`
+		InventoryUpdatedAt *time.Time `json:"inventory_updated_at,omitempty"`
+		CPU                string     `json:"cpu"`
+		GPU                string     `json:"gpu"`
+		Driver             string     `json:"driver"`
+		VRAMMB             int        `json:"vram_mb"`
+		LastError          string     `json:"last_error,omitempty"`
 	}
 	rows := make([]row, 0, len(services))
+	hostRows := make([]hostRow, 0, len(hosts))
+	for _, host := range hosts {
+		hostRows = append(hostRows, hostRow{
+			ID:                 host.ID,
+			Name:               host.Name,
+			AgentConfigured:    host.AgentBaseURL != "" && host.AgentToken != "",
+			AgentReachable:     hostAgentReachable(host),
+			AgentStatusLabel:   hostAgentStatusLabel(host),
+			AgentBaseURL:       host.AgentBaseURL,
+			AgentVersion:       host.AgentVersion,
+			DeclaredCapacity:   host.AgentDeclaredCapacity,
+			HeartbeatAt:        host.AgentHeartbeatAt,
+			InventoryUpdatedAt: host.InventoryUpdatedAt,
+			CPU:                hostCPU(host),
+			GPU:                hostGPU(host),
+			Driver:             host.GPUDriver,
+			VRAMMB:             host.GPUVRAMMB,
+			LastError:          host.AgentLastError,
+		})
+	}
 	for _, svc := range services {
 		hostName := ""
 		hostID := ""
@@ -303,13 +346,16 @@ func (a *API) handleFleet(w http.ResponseWriter, r *http.Request) {
 			Models:         modelsBySvc[svc.ID],
 			LastProbeAt:    svc.LastProbeAt,
 			SuspendedUntil: svc.SuspendedUntil,
-			GPU:            "non disponible",
+			GPU:            hostGPU(hostByID[hostID]),
+			HostAgent:      hostAgentView(hostByID[hostID]),
 		})
 	}
 	writeJSON(w, map[string]any{
-		"environment":  a.EnvLabel,
-		"refreshed_at": time.Now().UTC(),
-		"services":     rows,
+		"environment":   a.EnvLabel,
+		"refreshed_at":  time.Now().UTC(),
+		"services":      rows,
+		"hosts":         hostRows,
+		"onboarding_ui": "/flotte/onboarding",
 	})
 }
 
@@ -318,6 +364,10 @@ func (a *API) handleHostRoutes(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if len(parts) == 2 && parts[1] == "agent" {
 		a.handleHostAgentConfig(w, r, parts[0])
+		return
+	}
+	if len(parts) == 3 && parts[1] == "agent" && parts[2] == "test" {
+		a.handleHostAgentTest(w, r, parts[0])
 		return
 	}
 	if len(parts) < 3 || parts[1] != "services" {
@@ -396,7 +446,9 @@ func (a *API) writeServiceDetail(w http.ResponseWriter, r *http.Request, host st
 		"remote_control_msg": remoteControlMsg(caps, host),
 		"remote_configured":  caps.Start || caps.Stop || caps.Restart || caps.Status,
 		"agent_base_url":     host.AgentBaseURL,
-		"gpu":                "non disponible",
+		"host_agent":         hostAgentView(host),
+		"cpu":                hostCPU(host),
+		"gpu":                hostGPU(host),
 		"environment":        a.EnvLabel,
 		"diagnostic":         diagnosticView(svc),
 	})
@@ -476,10 +528,10 @@ func (a *API) handleDrain(w http.ResponseWriter, r *http.Request, svc store.Serv
 		Detail:     "host=" + hostName + " service=" + svc.Name + " · " + admissionLabel(adm),
 	})
 	writeJSON(w, map[string]any{
-		"ok":             true,
-		"admission":      adm,
+		"ok":              true,
+		"admission":       adm,
 		"admission_label": admissionLabel(adm),
-		"operation":      op,
+		"operation":       op,
 		"steps": []string{
 			"Commande acceptée",
 			"Plus d’admission de nouvelles requêtes",
@@ -757,11 +809,12 @@ func (a *API) handleHostAgentConfig(w http.ResponseWriter, r *http.Request, host
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(w, map[string]any{
-			"host":                 host.Name,
-			"agent_base_url":       host.AgentBaseURL,
-			"agent_configured":     host.AgentBaseURL != "" && host.AgentToken != "",
+			"host":                  host.Name,
+			"agent_base_url":        host.AgentBaseURL,
+			"agent_configured":      host.AgentBaseURL != "" && host.AgentToken != "",
 			"agent_tls_skip_verify": host.AgentTLSSkipVerify,
-			"token_set":            host.AgentToken != "",
+			"token_set":             host.AgentToken != "",
+			"agent":                 hostAgentView(host),
 		})
 	case http.MethodPut, http.MethodPost:
 		if role != store.RoleAdmin {
@@ -796,6 +849,135 @@ func (a *API) handleHostAgentConfig(w http.ResponseWriter, r *http.Request, host
 	}
 }
 
+func (a *API) handleHostAgentTest(w http.ResponseWriter, r *http.Request, hostName string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	host, err := a.Store.GetHostByName(r.Context(), hostName)
+	if err != nil {
+		http.Error(w, `{"error":"hôte introuvable"}`, http.StatusNotFound)
+		return
+	}
+	ha, ok := a.Controller.(*connectors.HostAgentController)
+	if !ok {
+		http.Error(w, `{"error":"connecteur host-agent indisponible"}`, http.StatusServiceUnavailable)
+		return
+	}
+	info, err := ha.ReadAgentInfo(r.Context(), connectors.HostAgentEndpoint{
+		BaseURL:       host.AgentBaseURL,
+		Token:         host.AgentToken,
+		TLSSkipVerify: host.AgentTLSSkipVerify,
+	})
+	if err != nil {
+		http.Error(w, `{"error":"test de connectivité échoué"}`, http.StatusBadGateway)
+		return
+	}
+	hb := info.HeartbeatAt
+	now := time.Now().UTC()
+	_ = a.Store.UpdateHostAgentSnapshot(r.Context(), host.ID, store.HostAgentSnapshot{
+		Version:            info.Version,
+		DeclaredCapacity:   info.DeclaredCapacity,
+		HeartbeatAt:        &hb,
+		CPUModel:           info.Hardware.CPUModel,
+		CPUCores:           info.Hardware.CPUCores,
+		GPUSummary:         info.Hardware.GPUSummary,
+		GPUDriver:          info.Hardware.GPUDriver,
+		GPUVRAMMB:          info.Hardware.GPUVRAMMBTotal,
+		InventoryUpdatedAt: &now,
+	})
+	a.recordAudit(r.Context(), store.AuditEvent{
+		Actor:      r.Header.Get("X-Uniflot-User"),
+		Role:       r.Header.Get("X-Uniflot-Role"),
+		Action:     FleetActionEnroll,
+		TargetType: "host",
+		TargetID:   host.ID,
+		Result:     "connectivity_ok",
+		Detail:     "host=" + host.Name + " version=" + info.Version,
+	})
+	writeJSON(w, map[string]any{
+		"ok":                true,
+		"host":              host.Name,
+		"agent_version":     info.Version,
+		"declared_capacity": info.DeclaredCapacity,
+		"heartbeat_at":      info.HeartbeatAt,
+		"hardware":          info.Hardware,
+		"note":              "Connectivité validée sans recette Ubuntu réelle — service local encore à vérifier sur un hôte autorisé.",
+	})
+}
+
+func (a *API) handleHostOnboarding(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if store.Role(r.Header.Get("X-Uniflot-Role")) != store.RoleAdmin {
+		http.Error(w, `{"error":"administrateur requis"}`, http.StatusForbidden)
+		return
+	}
+	var body struct {
+		HostName         string `json:"host_name"`
+		AgentBaseURL     string `json:"agent_base_url"`
+		AgentToken       string `json:"agent_token"`
+		AgentTLSSkip     bool   `json:"agent_tls_skip_verify"`
+		ServiceName      string `json:"service_name"`
+		SystemdUnit      string `json:"systemd_unit"`
+		DeclaredCapacity int    `json:"declared_capacity"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
+		return
+	}
+	body.HostName = strings.TrimSpace(body.HostName)
+	if body.HostName == "" {
+		http.Error(w, `{"error":"nom d’hôte requis"}`, http.StatusBadRequest)
+		return
+	}
+	if body.ServiceName == "" {
+		body.ServiceName = "ollama"
+	}
+	if body.SystemdUnit == "" {
+		body.SystemdUnit = "ollama.service"
+	}
+	if body.DeclaredCapacity <= 0 {
+		body.DeclaredCapacity = 1
+	}
+	host, _, err := a.Store.EnsureHost(r.Context(), body.HostName)
+	if err != nil {
+		http.Error(w, `{"error":"création hôte impossible"}`, http.StatusInternalServerError)
+		return
+	}
+	token := strings.TrimSpace(body.AgentToken)
+	if token == "" {
+		token = randomToken()
+	}
+	if body.AgentBaseURL != "" {
+		if err := a.Store.UpdateHostAgent(r.Context(), host.ID, body.AgentBaseURL, token, body.AgentTLSSkip); err != nil {
+			http.Error(w, `{"error":"échec enregistrement"}`, http.StatusInternalServerError)
+			return
+		}
+	}
+	configPath := "/etc/uniflot/host-agent.yaml"
+	oneLiner := hostInstallOneLiner(body.HostName, token, body.ServiceName, body.SystemdUnit, body.DeclaredCapacity)
+	writeJSON(w, map[string]any{
+		"host":                   body.HostName,
+		"agent_base_url":         body.AgentBaseURL,
+		"agent_token":            token,
+		"config_path":            configPath,
+		"systemd_unit_path":      "/etc/systemd/system/uniflot-host-agent.service",
+		"install_one_liner":      oneLiner,
+		"connectivity_test_curl": connectivityCurl(body.AgentBaseURL, token, body.AgentTLSSkip),
+		"save_note":              "La configuration agent est enregistrée côté console ; le test de connectivité reste à lancer après installation.",
+		"real_host_gap":          "La recette UNI-8 sur un vrai hôte Ubuntu reste bloquée séparément : ce wizard couvre le bootstrap, l’inventaire et la validation de connectivité.",
+		"next_steps": []string{
+			"Installer le binaire uniflot-host-agent sur l’hôte Ubuntu ciblé",
+			"Créer " + configPath + " avec le service " + body.ServiceName,
+			"Démarrer le service systemd uniflot-host-agent",
+			"Revenir dans la console puis lancer “Tester la connectivité”",
+		},
+	})
+}
+
 func (a *API) handleRemoteStatus(w http.ResponseWriter, r *http.Request, svc store.Service) {
 	st, err := a.Controller.Status(r.Context(), svc.ID)
 	if errors.Is(err, connectors.ErrNotConfigured) {
@@ -807,11 +989,11 @@ func (a *API) handleRemoteStatus(w http.ResponseWriter, r *http.Request, svc sto
 		return
 	}
 	writeJSON(w, map[string]any{
-		"service_id":   svc.ID,
-		"agent_state":  st,
+		"service_id":     svc.ID,
+		"agent_state":    st,
 		"gateway_health": svc.Health,
-		"admission":    a.Fleet.Admission(svc.ID),
-		"note":         "État agent ≠ santé passerelle ≠ admission trafic",
+		"admission":      a.Fleet.Admission(svc.ID),
+		"note":           "État agent ≠ santé passerelle ≠ admission trafic",
 	})
 }
 
@@ -1206,15 +1388,15 @@ func (a *API) handleMCPDetail(w http.ResponseWriter, r *http.Request) {
 		note = "tools/list échoué : " + listErr.Error()
 	}
 	writeJSON(w, map[string]any{
-		"service":           publicService(svc),
-		"client_url":        base + "/mcp/" + svc.Name,
-		"protocol_version":  ver,
-		"protocol_tested":   mcp.ProtocolVersion,
-		"health_label":      healthLabel(svc.Health),
-		"reachable":         svc.Health == store.HealthHealthy,
-		"tools":             tools,
-		"tools_note":        note,
-		"environment":       a.EnvLabel,
+		"service":          publicService(svc),
+		"client_url":       base + "/mcp/" + svc.Name,
+		"protocol_version": ver,
+		"protocol_tested":  mcp.ProtocolVersion,
+		"health_label":     healthLabel(svc.Health),
+		"reachable":        svc.Health == store.HealthHealthy,
+		"tools":            tools,
+		"tools_note":       note,
+		"environment":      a.EnvLabel,
 	})
 }
 
@@ -1257,10 +1439,10 @@ func (a *API) handleChatModels(w http.ResponseWriter, r *http.Request) {
 		out = append(out, item{ID: m.PublicName, Name: m.PublicName})
 	}
 	writeJSON(w, map[string]any{
-		"models":       out,
-		"environment":  a.EnvLabel,
-		"persistence":  "aucune — conversations non conservées côté serveur par défaut",
-		"mcp_tools":    false,
+		"models":      out,
+		"environment": a.EnvLabel,
+		"persistence": "aucune — conversations non conservées côté serveur par défaut",
+		"mcp_tools":   false,
 	})
 }
 
@@ -1413,6 +1595,119 @@ func desiredLabel(d store.DesiredState) string {
 	default:
 		return string(d)
 	}
+}
+
+func hostAgentReachable(host store.Host) bool {
+	if host.AgentBaseURL == "" || host.AgentToken == "" || host.AgentHeartbeatAt == nil {
+		return false
+	}
+	return time.Since(*host.AgentHeartbeatAt) <= 45*time.Second && host.AgentLastError == ""
+}
+
+func hostAgentStatusLabel(host store.Host) string {
+	switch {
+	case host.AgentBaseURL == "" || host.AgentToken == "":
+		return "Non configuré"
+	case host.AgentLastError != "":
+		return "Injoignable"
+	case host.AgentHeartbeatAt == nil:
+		return "En attente"
+	case time.Since(*host.AgentHeartbeatAt) > 45*time.Second:
+		return "Heartbeat périmé"
+	default:
+		return "Joignable"
+	}
+}
+
+func hostCPU(host store.Host) string {
+	if host.CPUModel == "" {
+		return "CPU non remonté"
+	}
+	if host.CPUCores > 0 {
+		return fmt.Sprintf("%s (%d cœurs)", host.CPUModel, host.CPUCores)
+	}
+	return host.CPUModel
+}
+
+func hostGPU(host store.Host) string {
+	if host.GPUSummary != "" {
+		if host.GPUVRAMMB > 0 {
+			return fmt.Sprintf("%s · %d Go VRAM", host.GPUSummary, host.GPUVRAMMB/1024)
+		}
+		return host.GPUSummary
+	}
+	return "Aucun GPU détecté"
+}
+
+func hostAgentView(host store.Host) map[string]any {
+	return map[string]any{
+		"configured":           host.AgentBaseURL != "" && host.AgentToken != "",
+		"reachable":            hostAgentReachable(host),
+		"status_label":         hostAgentStatusLabel(host),
+		"base_url":             host.AgentBaseURL,
+		"version":              host.AgentVersion,
+		"declared_capacity":    host.AgentDeclaredCapacity,
+		"heartbeat_at":         host.AgentHeartbeatAt,
+		"inventory_updated_at": host.InventoryUpdatedAt,
+		"cpu":                  hostCPU(host),
+		"gpu":                  hostGPU(host),
+		"gpu_driver":           host.GPUDriver,
+		"gpu_vram_mb":          host.GPUVRAMMB,
+		"last_error":           host.AgentLastError,
+	}
+}
+
+func fleetGPUSummary(hosts []store.Host) string {
+	parts := make([]string, 0, len(hosts))
+	for _, host := range hosts {
+		if host.GPUSummary == "" {
+			continue
+		}
+		parts = append(parts, host.Name+": "+hostGPU(host))
+	}
+	if len(parts) == 0 {
+		return "Aucun GPU détecté"
+	}
+	return strings.Join(parts, " · ")
+}
+
+func connectivityCurl(baseURL, token string, tlsSkip bool) string {
+	if strings.TrimSpace(baseURL) == "" {
+		return "Renseigner l’URL agent avant le test de connectivité."
+	}
+	skip := ""
+	if tlsSkip {
+		skip = " -k"
+	}
+	return fmt.Sprintf("curl%s -H 'Authorization: Bearer %s' %s/v1/agent", skip, token, strings.TrimRight(baseURL, "/"))
+}
+
+func hostInstallOneLiner(hostName, token, serviceName, systemdUnit string, declaredCapacity int) string {
+	return fmt.Sprintf(`UNIFLOT_AGENT_TOKEN='%s' UNIFLOT_AGENT_DECLARED_CAPACITY='%d' bash -lc 'sudo install -d -m 0755 /etc/uniflot && cat <<EOF | sudo tee /etc/uniflot/host-agent.yaml >/dev/null
+listen: "0.0.0.0:9100"
+token: "%s"
+declared_capacity: %d
+tls:
+  cert_file: ""
+  key_file: ""
+  client_ca: ""
+services:
+  - name: %s
+    backend: systemd
+    unit: %s
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now uniflot-host-agent
+sudo systemctl status --no-pager uniflot-host-agent
+' # hôte %s`, token, declaredCapacity, token, declaredCapacity, serviceName, systemdUnit, hostName)
+}
+
+func randomToken() string {
+	var b [24]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "change-me-to-a-long-random-token"
+	}
+	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

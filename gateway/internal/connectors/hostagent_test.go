@@ -73,6 +73,30 @@ func minimalFakeAgent() *httptest.Server {
 			http.NotFound(w, r)
 		}
 	})
+	mux.HandleFunc("/v1/agent", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer lab-token-16chars" {
+			http.Error(w, `{"error":"non autorisé"}`, http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"name":              "ubuntu-a",
+			"version":           "1.2.3-test",
+			"heartbeat_at":      time.Now().UTC(),
+			"declared_capacity": 2,
+			"hardware": map[string]any{
+				"cpu_model":         "AMD EPYC",
+				"cpu_cores":         8,
+				"gpu_summary":       "RTX 4090",
+				"gpu_driver":        "555.42",
+				"gpu_vram_mb_total": 24576,
+				"gpus": []map[string]any{{
+					"name":    "RTX 4090",
+					"driver":  "555.42",
+					"vram_mb": 24576,
+				}},
+			},
+		})
+	})
 	mux.HandleFunc("/v1/operations/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer lab-token-16chars" {
 			http.Error(w, `{"error":"non autorisé"}`, http.StatusUnauthorized)
@@ -103,6 +127,13 @@ func TestHostAgentControllerIntegration(t *testing.T) {
 
 	if !ctrl.Capabilities(context.Background(), "svc-1").Restart {
 		t.Fatal("expected caps")
+	}
+	info, err := ctrl.ReadAgentInfo(context.Background(), HostAgentEndpoint{BaseURL: ts.URL, Token: "lab-token-16chars"})
+	if err != nil {
+		t.Fatalf("agent info: %v", err)
+	}
+	if info.Version != "1.2.3-test" || info.DeclaredCapacity != 2 {
+		t.Fatalf("unexpected agent info: %#v", info)
 	}
 
 	opID, err := ctrl.Start(context.Background(), "svc-1")

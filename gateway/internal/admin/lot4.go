@@ -51,12 +51,12 @@ func (a *API) mountLot4(mux *http.ServeMux) {
 func (a *API) handleAuthOptions(w http.ResponseWriter, r *http.Request) {
 	oidcEnabled := a.OIDC != nil && a.OIDC.Cfg.Enabled
 	writeJSON(w, map[string]any{
-		"local_enabled":      a.Auth.LocalAuthEnabled,
-		"oidc_enabled":       oidcEnabled,
-		"oidc_mock":          oidcEnabled && a.OIDC.Cfg.Mock,
-		"emergency_hint":     "Si la connexion locale est désactivée, utilisez le SSO ou le compte de secours EMERGENCY_ADMIN_* configuré hors Git.",
-		"environment":        a.EnvLabel,
-		"no_default_prod":    true,
+		"local_enabled":   a.Auth.LocalAuthEnabled,
+		"oidc_enabled":    oidcEnabled,
+		"oidc_mock":       oidcEnabled && a.OIDC.Cfg.Mock,
+		"emergency_hint":  "Si la connexion locale est désactivée, utilisez le SSO ou le compte de secours EMERGENCY_ADMIN_* configuré hors Git.",
+		"environment":     a.EnvLabel,
+		"no_default_prod": true,
 	})
 }
 
@@ -203,9 +203,9 @@ func publicKey(k store.ClientKey, includeActions bool) map[string]any {
 	}
 	if includeActions {
 		m["actions"] = map[string]bool{
-			"suspend":  k.Status == store.KeyActive,
-			"resume":   k.Status == store.KeySuspended,
-			"revoke":   k.Status != store.KeyRevoked,
+			"suspend":   k.Status == store.KeyActive,
+			"resume":    k.Status == store.KeySuspended,
+			"revoke":    k.Status != store.KeyRevoked,
 			"edit_meta": k.Status != store.KeyRevoked,
 		}
 	}
@@ -366,9 +366,9 @@ func (a *API) handleActivity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hosts, _ := a.Store.ListHosts(r.Context())
-	hostByID := map[string]string{}
+	hostByID := map[string]store.Host{}
 	for _, h := range hosts {
-		hostByID[h.ID] = h.Name
+		hostByID[h.ID] = h
 	}
 	type serverRow struct {
 		ServiceID      string `json:"service_id"`
@@ -387,8 +387,10 @@ func (a *API) handleActivity(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		hostName := ""
+		host := store.Host{}
 		if svc.HostID != nil {
-			hostName = hostByID[*svc.HostID]
+			host = hostByID[*svc.HostID]
+			hostName = host.Name
 		}
 		servers = append(servers, serverRow{
 			ServiceID:      svc.ID,
@@ -399,7 +401,7 @@ func (a *API) handleActivity(w http.ResponseWriter, r *http.Request) {
 			AdmissionLabel: admissionLabel(a.Fleet.Admission(svc.ID)),
 			Active:         a.Fleet.ActiveCount(svc.ID),
 			Capacity:       svc.Capacity,
-			GPU:            "non disponible",
+			GPU:            hostGPU(host),
 		})
 	}
 	active := a.Fleet.AllActive()

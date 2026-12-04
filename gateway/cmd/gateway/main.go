@@ -96,7 +96,29 @@ func main() {
 		}
 	}
 
-	sync := &admin.SyncLoop{Store: st, Fleet: fleet, Client: &http.Client{Timeout: 10 * time.Second}, OnFleetEvent: recordFleet}
+	// Lot 5: host-agent controller (falls back to « Pilotage distant non configuré » per host).
+	hostCtrl := connectors.NewHostAgentController(connectors.StoreResolver{Store: st})
+	hostCtrl.AllowInsecureTLS = cfg.AllowInsecureHostAgentTLS
+	if err := hostCtrl.LoadCACertFile(cfg.HostAgentCAFile); err != nil {
+		log.Fatalf("host agent CA: %v", err)
+	}
+	if cfg.DemoHostAgentURL != "" && cfg.DemoHostAgentToken != "" {
+		if hosts, err := st.ListHosts(ctx); err == nil {
+			for _, h := range hosts {
+				if h.Name == "ubuntu-a" {
+					_ = st.UpdateHostAgent(ctx, h.ID, cfg.DemoHostAgentURL, cfg.DemoHostAgentToken, cfg.DemoHostAgentTLSSkip)
+				}
+			}
+		}
+	}
+
+	sync := &admin.SyncLoop{
+		Store:        st,
+		Fleet:        fleet,
+		Client:       &http.Client{Timeout: 10 * time.Second},
+		HostAgent:    hostCtrl,
+		OnFleetEvent: recordFleet,
+	}
 	_ = sync.RunOnce(ctx)
 	sync.Start(ctx, cfg.HealthInterval)
 
@@ -135,22 +157,6 @@ func main() {
 	}
 
 	mcpProxy := mcp.NewProxy(st, cfg.CORSOrigin)
-
-	// Lot 5: host-agent controller (falls back to « Pilotage distant non configuré » per host).
-	hostCtrl := connectors.NewHostAgentController(connectors.StoreResolver{Store: st})
-	hostCtrl.AllowInsecureTLS = cfg.AllowInsecureHostAgentTLS
-	if err := hostCtrl.LoadCACertFile(cfg.HostAgentCAFile); err != nil {
-		log.Fatalf("host agent CA: %v", err)
-	}
-	if cfg.DemoHostAgentURL != "" && cfg.DemoHostAgentToken != "" {
-		if hosts, err := st.ListHosts(ctx); err == nil {
-			for _, h := range hosts {
-				if h.Name == "ubuntu-a" {
-					_ = st.UpdateHostAgent(ctx, h.ID, cfg.DemoHostAgentURL, cfg.DemoHostAgentToken, cfg.DemoHostAgentTLSSkip)
-				}
-			}
-		}
-	}
 
 	api := &admin.API{
 		Store:        st,

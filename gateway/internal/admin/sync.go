@@ -4,9 +4,11 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/vincenttisseront/uniflot/gateway/internal/connectors"
 	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
 	"github.com/vincenttisseront/uniflot/gateway/internal/router"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
@@ -16,6 +18,7 @@ type SyncLoop struct {
 	Store        *store.Store
 	Fleet        *router.Fleet
 	Client       *http.Client
+	HostAgent    *connectors.HostAgentController
 	OnFleetEvent func(store.AuditEvent)
 }
 
@@ -33,6 +36,9 @@ func (s *SyncLoop) RunOnce(ctx context.Context) error {
 		for _, g := range groups {
 			s.Fleet.SetGroupCapacity(g.ID, g.Capacity)
 		}
+	}
+	if hosts, err := s.Store.ListHosts(ctx); err == nil {
+		s.syncHosts(ctx, hosts)
 	}
 
 	client := s.Client
@@ -194,6 +200,80 @@ func (s *SyncLoop) RunOnce(ctx context.Context) error {
 	_ = settings
 	_ = rawBySvc
 	return nil
+}
+
+func (s *SyncLoop) syncHosts(ctx context.Context, hosts []store.Host) {
+	if s.HostAgent == nil {
+		return
+	}
+	for _, host := range hosts {
+		if strings.TrimSpace(host.AgentBaseURL) == "" || strings.TrimSpace(host.AgentToken) == "" {
+			continue
+		}
+		ep := connectors.HostAgentEndpoint{
+			BaseURL:       host.AgentBaseURL,
+			Token:         host.AgentToken,
+			TLSSkipVerify: host.AgentTLSSkipVerify,
+		}
+		info, err := s.HostAgent.ReadAgentInfo(ctx, ep)
+		if err != nil {
+			syncErr := s.Store.UpdateHostAgentSnapshot(ctx, host.ID, store.HostAgentSnapshot{
+				Version:            host.AgentVersion,
+				DeclaredCapacity:   host.AgentDeclaredCapacity,
+				HeartbeatAt:        host.AgentHeartbeatAt,
+				LastError:          err.Error(),
+				CPUModel:           host.CPUModel,
+				CPUCores:           host.CPUCores,
+				GPUSummary:         host.GPUSummary,
+				GPUDriver:          host.GPUDriver,
+				GPUVRAMMB:          host.GPUVRAMMB,
+				InventoryUpdatedAt: host.InventoryUpdatedAt,
+			})
+			if syncErr != nil {
+				log.Printf("host agent snapshot %s: %v", host.Name, syncErr)
+			}
+			if host.AgentLastError == "" && s.OnFleetEvent != nil {
+				s.OnFleetEvent(store.AuditEvent{
+					Actor:      "sync",
+					Role:       "system",
+					Action:     FleetActionAgentOffline,
+					TargetType: "host",
+					TargetID:   host.ID,
+					Result:     "error",
+					Detail:     "host=" + host.Name + " · " + err.Error(),
+				})
+			}
+			continue
+		}
+		hb := info.HeartbeatAt
+		invAt := time.Now().UTC()
+		if err := s.Store.UpdateHostAgentSnapshot(ctx, host.ID, store.HostAgentSnapshot{
+			Version:            info.Version,
+			DeclaredCapacity:   info.DeclaredCapacity,
+			HeartbeatAt:        &hb,
+			LastError:          "",
+			CPUModel:           info.Hardware.CPUModel,
+			CPUCores:           info.Hardware.CPUCores,
+			GPUSummary:         info.Hardware.GPUSummary,
+			GPUDriver:          info.Hardware.GPUDriver,
+			GPUVRAMMB:          info.Hardware.GPUVRAMMBTotal,
+			InventoryUpdatedAt: &invAt,
+		}); err != nil {
+			log.Printf("host agent snapshot %s: %v", host.Name, err)
+			continue
+		}
+		if s.OnFleetEvent != nil && (host.AgentHeartbeatAt == nil || host.AgentLastError != "") {
+			s.OnFleetEvent(store.AuditEvent{
+				Actor:      "sync",
+				Role:       "system",
+				Action:     FleetActionAgentOnline,
+				TargetType: "host",
+				TargetID:   host.ID,
+				Result:     "ok",
+				Detail:     "host=" + host.Name + " version=" + info.Version + " capacity=" + strconv.Itoa(info.DeclaredCapacity),
+			})
+		}
+	}
 }
 
 func backoffDuration(failures int) time.Duration {

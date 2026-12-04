@@ -9,6 +9,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 5** : agent local `uniflot-host-agent` + adaptateur `ServiceController` (drain → stop/restart → santé → rotation).
 - **Lot 6** : timeline événements flotte (drain / bascule / enroll / erreurs) + bandeau chat ops (nœud, drain, maintenance).
 - **Lot 7** : shadow traffic (% vers nœud candidat) + canary de modèle (% vers nouvelle révision), config console et métriques.
+- **Lot 8** : inventaire matériel via host-agent, heartbeat/version/capacité par hôte, wizard onboarding + test de connectivité.
 
 ## Démarrage démo (sans GPU)
 
@@ -77,6 +78,14 @@ bash scripts/demo-lot7.sh
 
 Configure shadow/canary via `PUT /api/admin/shadow` et `PUT /api/admin/canary` (aussi page Modèles), envoie des complétions, vérifie métriques + événements `fleet_shadow` / `fleet_canary`.
 
+Lot 8 (host-agent ops) :
+
+```bash
+bash scripts/demo-lot8.sh
+```
+
+Vérifie `/api/admin/host-onboarding`, `/api/admin/hosts/{host}/agent/test`, la remontée heartbeat/version/inventaire CPU/GPU et la timeline `fleet_enroll`/état agent — sans considérer la recette Ubuntu réelle comme validée.
+
 ## Tests automatisés
 
 ```bash
@@ -93,6 +102,6 @@ Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/host-agent.md`, `docs/lot
 - `host-agent/` — binaire `uniflot-host-agent` (API restreinte sur l’hôte)
 - `console/` — Nuxt 4.6.4
 - `fake-ollama/`, `fake-mcp/`
-- Migrations `001`…`007_lot7`
+- Migrations `001`…`008_lot8`
 
 Limite V1 : une instance gateway ; compteurs / quotas / drainage en mémoire processus.

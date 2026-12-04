@@ -4,6 +4,7 @@
 
 listen: "127.0.0.1:9100"
 token: "change-me-to-a-long-random-token"
+declared_capacity: 1
 
 # TLS optionnel (recommandé hors loopback). client_ca active le mTLS.
 tls:

@@ -28,7 +28,7 @@ func TestAgentRestrictsUndeclaredAndLifecycle(t *testing.T) {
 	if err := (&cfg).Validate(); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := api.New(cfg)
+	srv, err := api.New(cfg, "test-version")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,5 +127,30 @@ func TestAgentRestrictsUndeclaredAndLifecycle(t *testing.T) {
 	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rr.Code != 200 {
 		t.Fatalf("healthz %d", rr.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/v1/agent", nil)
+	req.Header.Set("Authorization", "Bearer test-token-16chars")
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != 200 {
+		t.Fatalf("agent %d %s", rr.Code, rr.Body.String())
+	}
+	var agent struct {
+		Version          string `json:"version"`
+		DeclaredCapacity int    `json:"declared_capacity"`
+		Hardware         struct {
+			CPUCores int `json:"cpu_cores"`
+		} `json:"hardware"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &agent)
+	if agent.Version != "test-version" {
+		t.Fatalf("version=%q", agent.Version)
+	}
+	if agent.DeclaredCapacity != 1 {
+		t.Fatalf("declared_capacity=%d", agent.DeclaredCapacity)
+	}
+	if agent.Hardware.CPUCores <= 0 {
+		t.Fatalf("cpu_cores=%d", agent.Hardware.CPUCores)
 	}
 }

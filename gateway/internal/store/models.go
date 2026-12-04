@@ -60,43 +60,66 @@ const (
 )
 
 type Host struct {
-	ID                 string    `json:"id"`
-	Name               string    `json:"name"`
-	AgentBaseURL       string    `json:"agent_base_url,omitempty"`
-	AgentToken         string    `json:"-"`
-	AgentTLSSkipVerify bool      `json:"agent_tls_skip_verify,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
+	ID                    string     `json:"id"`
+	Name                  string     `json:"name"`
+	AgentBaseURL          string     `json:"agent_base_url,omitempty"`
+	AgentToken            string     `json:"-"`
+	AgentTLSSkipVerify    bool       `json:"agent_tls_skip_verify,omitempty"`
+	AgentVersion          string     `json:"agent_version,omitempty"`
+	AgentDeclaredCapacity int        `json:"agent_declared_capacity,omitempty"`
+	AgentHeartbeatAt      *time.Time `json:"agent_heartbeat_at,omitempty"`
+	AgentLastError        string     `json:"agent_last_error,omitempty"`
+	CPUModel              string     `json:"cpu_model,omitempty"`
+	CPUCores              int        `json:"cpu_cores,omitempty"`
+	GPUSummary            string     `json:"gpu_summary,omitempty"`
+	GPUDriver             string     `json:"gpu_driver,omitempty"`
+	GPUVRAMMB             int        `json:"gpu_vram_mb,omitempty"`
+	InventoryUpdatedAt    *time.Time `json:"inventory_updated_at,omitempty"`
+	CreatedAt             time.Time  `json:"created_at"`
+}
+
+type HostAgentSnapshot struct {
+	Version            string
+	DeclaredCapacity   int
+	HeartbeatAt        *time.Time
+	LastError          string
+	CPUModel           string
+	CPUCores           int
+	GPUSummary         string
+	GPUDriver          string
+	GPUVRAMMB          int
+	InventoryUpdatedAt *time.Time
 }
 
 type CapacityGroup struct {
-	ID       string    `json:"id"`
-	Name     string    `json:"name"`
-	Capacity int       `json:"capacity"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Capacity  int       `json:"capacity"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
 type Service struct {
-	ID                   string       `json:"id"`
-	HostID               *string      `json:"host_id,omitempty"`
-	Name                 string       `json:"name"`
-	Kind                 string       `json:"kind"`
-	BaseURL              string       `json:"base_url"`
-	AuthHeaderName       string       `json:"auth_header_name"`
-	AuthHeaderType       string       `json:"auth_header_type"`
-	UpstreamToken        string       `json:"-"`
-	Capacity             int          `json:"capacity"`
-	CapacityGroupID      *string      `json:"capacity_group_id,omitempty"`
-	Weight               int          `json:"weight"`
-	Priority             int          `json:"priority"`
-	DesiredState         DesiredState `json:"desired_state"`
-	Health               HealthStatus `json:"health"`
-	LastProbeAt          *time.Time   `json:"last_probe_at,omitempty"`
-	LastProbeDetail      string       `json:"last_probe_detail,omitempty"`
-	SuspendedUntil       *time.Time   `json:"suspended_until,omitempty"`
-	ConsecutiveFailures  int          `json:"consecutive_failures"`
-	MCPProtocolVersion   string       `json:"mcp_protocol_version,omitempty"`
-	AgentServiceName     string       `json:"agent_service_name,omitempty"` // empty → service.Name
-	CreatedAt            time.Time    `json:"created_at"`
+	ID                  string       `json:"id"`
+	HostID              *string      `json:"host_id,omitempty"`
+	Name                string       `json:"name"`
+	Kind                string       `json:"kind"`
+	BaseURL             string       `json:"base_url"`
+	AuthHeaderName      string       `json:"auth_header_name"`
+	AuthHeaderType      string       `json:"auth_header_type"`
+	UpstreamToken       string       `json:"-"`
+	Capacity            int          `json:"capacity"`
+	CapacityGroupID     *string      `json:"capacity_group_id,omitempty"`
+	Weight              int          `json:"weight"`
+	Priority            int          `json:"priority"`
+	DesiredState        DesiredState `json:"desired_state"`
+	Health              HealthStatus `json:"health"`
+	LastProbeAt         *time.Time   `json:"last_probe_at,omitempty"`
+	LastProbeDetail     string       `json:"last_probe_detail,omitempty"`
+	SuspendedUntil      *time.Time   `json:"suspended_until,omitempty"`
+	ConsecutiveFailures int          `json:"consecutive_failures"`
+	MCPProtocolVersion  string       `json:"mcp_protocol_version,omitempty"`
+	AgentServiceName    string       `json:"agent_service_name,omitempty"` // empty → service.Name
+	CreatedAt           time.Time    `json:"created_at"`
 }
 
 type ModelReplica struct {
@@ -204,40 +227,40 @@ const DefaultInventoryTTLSeconds = 300
 
 // ShadowRoute duplicates a % of traffic to a candidate node without exposing its response.
 type ShadowRoute struct {
-	ID                  string    `json:"id"`
-	PublicModel         string    `json:"public_model"`
-	Enabled             bool      `json:"enabled"`
-	Percent             int       `json:"percent"` // 0–100
-	CandidateServiceID  string    `json:"candidate_service_id"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	ID                 string    `json:"id"`
+	PublicModel        string    `json:"public_model"`
+	Enabled            bool      `json:"enabled"`
+	Percent            int       `json:"percent"` // 0–100
+	CandidateServiceID string    `json:"candidate_service_id"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 // CanaryRoute sends a % of requests for a public model to a new upstream revision.
 type CanaryRoute struct {
-	ID                  string    `json:"id"`
-	PublicModel         string    `json:"public_model"`
-	Enabled             bool      `json:"enabled"`
-	Percent             int       `json:"percent"` // typically 5–10
-	CanaryServiceID     string    `json:"canary_service_id"`
-	CanaryUpstreamName  string    `json:"canary_upstream_name"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	ID                 string    `json:"id"`
+	PublicModel        string    `json:"public_model"`
+	Enabled            bool      `json:"enabled"`
+	Percent            int       `json:"percent"` // typically 5–10
+	CanaryServiceID    string    `json:"canary_service_id"`
+	CanaryUpstreamName string    `json:"canary_upstream_name"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 // ShadowOutcome records primary vs shadow status/latency for ops.
 type ShadowOutcome struct {
-	ID                string    `json:"id"`
-	CreatedAt         time.Time `json:"created_at"`
-	PublicModel       string    `json:"public_model"`
-	PrimaryServiceID  string    `json:"primary_service_id"`
-	ShadowServiceID   string    `json:"shadow_service_id"`
-	CorrelationID     string    `json:"correlation_id"`
-	PrimaryStatus     int       `json:"primary_status"`
-	ShadowStatus      int       `json:"shadow_status"`
-	PrimaryLatencyMs  int       `json:"primary_latency_ms"`
-	ShadowLatencyMs   int       `json:"shadow_latency_ms"`
-	Divergent         bool      `json:"divergent"`
-	ShadowError       string    `json:"shadow_error,omitempty"`
-	Detail            string    `json:"detail,omitempty"`
+	ID               string    `json:"id"`
+	CreatedAt        time.Time `json:"created_at"`
+	PublicModel      string    `json:"public_model"`
+	PrimaryServiceID string    `json:"primary_service_id"`
+	ShadowServiceID  string    `json:"shadow_service_id"`
+	CorrelationID    string    `json:"correlation_id"`
+	PrimaryStatus    int       `json:"primary_status"`
+	ShadowStatus     int       `json:"shadow_status"`
+	PrimaryLatencyMs int       `json:"primary_latency_ms"`
+	ShadowLatencyMs  int       `json:"shadow_latency_ms"`
+	Divergent        bool      `json:"divergent"`
+	ShadowError      string    `json:"shadow_error,omitempty"`
+	Detail           string    `json:"detail,omitempty"`
 }
 
 // CanaryOutcome records whether a request hit the canary revision and its result.

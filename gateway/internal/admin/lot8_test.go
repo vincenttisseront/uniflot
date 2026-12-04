@@ -1,0 +1,43 @@
+package admin
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vincenttisseront/uniflot/gateway/internal/store"
+)
+
+func TestHostAgentStatusHelpers(t *testing.T) {
+	now := time.Now().UTC()
+	host := store.Host{
+		Name:                  "ubuntu-a",
+		AgentBaseURL:          "http://ubuntu-a:9100",
+		AgentToken:            "token-123456789012",
+		AgentHeartbeatAt:      &now,
+		AgentDeclaredCapacity: 2,
+		CPUModel:              "AMD EPYC",
+		CPUCores:              8,
+		GPUSummary:            "RTX 4090",
+		GPUVRAMMB:             24576,
+	}
+	if !hostAgentReachable(host) {
+		t.Fatal("expected reachable host agent")
+	}
+	if got := hostAgentStatusLabel(host); got != "Joignable" {
+		t.Fatalf("status=%q", got)
+	}
+	if !strings.Contains(hostGPU(host), "VRAM") {
+		t.Fatalf("gpu summary=%q", hostGPU(host))
+	}
+	if !strings.Contains(hostCPU(host), "cœurs") {
+		t.Fatalf("cpu summary=%q", hostCPU(host))
+	}
+}
+
+func TestHostInstallOneLinerContainsService(t *testing.T) {
+	cmd := hostInstallOneLiner("ubuntu-c", "token-123456789012", "ollama", "ollama.service", 3)
+	if !strings.Contains(cmd, "ollama.service") || !strings.Contains(cmd, "declared_capacity: 3") {
+		t.Fatalf("unexpected command: %s", cmd)
+	}
+}

@@ -19,13 +19,14 @@ import (
 
 type Server struct {
 	cfg     config.Config
+	version string
 	ops     *ops.Registry
 	ctrls   map[string]backend.Controller
 	mux     http.Handler
 	httpSrv *http.Server
 }
 
-func New(cfg config.Config) (*Server, error) {
+func New(cfg config.Config, version string) (*Server, error) {
 	ctrls := make(map[string]backend.Controller, len(cfg.Services))
 	for _, spec := range cfg.Services {
 		c, err := backend.New(spec)
@@ -34,7 +35,10 @@ func New(cfg config.Config) (*Server, error) {
 		}
 		ctrls[spec.Name] = c
 	}
-	s := &Server{cfg: cfg, ops: ops.NewRegistry(), ctrls: ctrls}
+	if strings.TrimSpace(version) == "" {
+		version = "dev"
+	}
+	s := &Server{cfg: cfg, version: version, ops: ops.NewRegistry(), ctrls: ctrls}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -96,6 +100,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case parts[0] == "agent" && len(parts) == 1 && r.Method == http.MethodGet:
+		s.getAgent(w, r)
 	case parts[0] == "services" && len(parts) == 1 && r.Method == http.MethodGet:
 		s.listServices(w, r)
 	case parts[0] == "services" && len(parts) == 2 && r.Method == http.MethodGet:
@@ -111,6 +117,42 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (s *Server) getAgent(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().UTC()
+	inv := detectInventory(r.Context())
+	writeJSON(w, map[string]any{
+		"name":              hostName(),
+		"version":           s.version,
+		"heartbeat_at":      now,
+		"declared_capacity": s.cfg.DeclaredCapacity,
+		"hardware":          inv,
+		"services":          s.serviceRows(r.Context()),
+	})
+}
+
+func (s *Server) serviceRows(ctx context.Context) []map[string]any {
+	out := make([]map[string]any, 0, len(s.cfg.Services))
+	for _, spec := range s.cfg.Services {
+		c := s.ctrls[spec.Name]
+		st, detail, _ := c.Status(ctx)
+		out = append(out, map[string]any{
+			"name":    spec.Name,
+			"backend": spec.Backend,
+			"state":   st,
+			"detail":  detail,
+		})
+	}
+	return out
+}
+
+func hostName() string {
+	name, err := os.Hostname()
+	if err != nil || strings.TrimSpace(name) == "" {
+		return "unknown-host"
+	}
+	return name
 }
 
 func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {

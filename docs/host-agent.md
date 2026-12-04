@@ -26,7 +26,8 @@ sudo chmod 0640 /etc/uniflot/host-agent.yaml
 # Éditer token + services (ex. unit systemd ollama.service)
 ```
 
-Jeton via fichier ou `UNIFLOT_AGENT_TOKEN` (recommandé, ≥ 16 caractères).
+Jeton via fichier ou `UNIFLOT_AGENT_TOKEN` (recommandé, ≥ 16 caractères).  
+Capacité déclarée via `declared_capacity` ou `UNIFLOT_AGENT_DECLARED_CAPACITY` (sert à exposer la capacité hôte dans la console ; ne remplace pas la capacité service).
 
 Écoute par défaut : `127.0.0.1:9100` (exposer seulement le réseau de confiance / reverse proxy mTLS).
 
@@ -61,6 +62,7 @@ curl -s http://127.0.0.1:9100/healthz
 | Méthode | Chemin | Rôle |
 |---|---|---|
 | GET | `/healthz` | santé agent (sans auth) |
+| GET | `/v1/agent` | heartbeat, version, capacité déclarée, CPU/GPU/VRAM/drivers |
 | GET | `/v1/services` | liste allow-list + états |
 | GET | `/v1/services/{name}` | statut |
 | POST | `/v1/services/{name}/start\|stop\|restart` | action → `operation_id` |
@@ -81,6 +83,18 @@ TLS : vérification des certificats **par défaut**. Fournir une CA via `HOST_AG
 `agent_tls_skip_verify` / `DEMO_HOST_AGENT_TLS_SKIP` ne s’appliquent que si `DEMO_MODE=true` **ou** `ALLOW_INSECURE_HOST_AGENT_TLS=true` (lab explicite) — sinon l’appel est refusé.
 
 Ou variables démo : `DEMO_HOST_AGENT_URL`, `DEMO_HOST_AGENT_TOKEN` (applique à `ubuntu-a` au démarrage).
+
+Lot 8 ajoute un wizard console (`/flotte/onboarding`) qui :
+
+- génère un one-liner d’installation / configuration ;
+- enregistre l’URL + le jeton côté console ;
+- déclenche un test de connectivité via `/v1/agent` ;
+- remonte heartbeat, version, CPU, GPU, VRAM et driver dans la vue Flotte.
+
+## Limite connue
+
+Le wizard et les tests CI couvrent le **chemin simulé / démo**.  
+La **recette Ubuntu réelle UNI-8** reste séparément bloquée tant qu’un hôte autorisé n’est pas disponible ; ne pas considérer cette recette comme validée par ce document seul.
 
 Migration `005_lot5` : colonnes `hosts.agent_*`, `services.agent_service_name`.
 

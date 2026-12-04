@@ -13,6 +13,8 @@ import (
 	"github.com/vincenttisseront/uniflot/host-agent/internal/config"
 )
 
+var version = "dev"
+
 func main() {
 	cfgPath := flag.String("config", envOr("UNIFLOT_AGENT_CONFIG", "/etc/uniflot/host-agent.yaml"), "chemin config YAML")
 	flag.Parse()
@@ -21,7 +23,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
-	srv, err := api.New(cfg)
+	srv, err := api.New(cfg, version)
 	if err != nil {
 		log.Fatalf("init: %v", err)
 	}

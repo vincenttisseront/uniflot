@@ -10,7 +10,22 @@
       <div><span class="k">Admission</span> <span class="badge" :class="admClass(detail.admission)">{{ detail.admission_label }}</span></div>
       <div><span class="k">Places</span> <span class="tabular">{{ detail.active }} / {{ detail.capacity }}</span></div>
       <div><span class="k">Dernière sonde</span> {{ formatTime(detail.service.last_probe_at) }}</div>
+      <div><span class="k">CPU</span> {{ detail.cpu }}</div>
       <div><span class="k">GPU</span> {{ detail.gpu }}</div>
+    </section>
+
+    <section class="panel" v-if="detail?.host_agent">
+      <h2>Agent hôte</h2>
+      <p>
+        <span class="badge" :class="detail.host_agent.reachable ? 'badge-ok' : detail.host_agent.configured ? 'badge-warn' : ''">
+          {{ detail.host_agent.status_label }}
+        </span>
+        <span class="hint"> · version {{ detail.host_agent.version || '—' }}</span>
+      </p>
+      <p class="muted">URL agent : {{ detail.host_agent.base_url || 'non configurée' }}</p>
+      <p class="muted">Heartbeat : {{ formatTime(detail.host_agent.heartbeat_at) }} · capacité déclarée {{ detail.host_agent.declared_capacity || '—' }}</p>
+      <p class="muted">Driver GPU : {{ detail.host_agent.gpu_driver || '—' }} · VRAM {{ detail.host_agent.gpu_vram_mb ? `${Math.round(detail.host_agent.gpu_vram_mb / 1024)} Go` : '—' }}</p>
+      <p class="muted" v-if="detail.host_agent.last_error">Dernière erreur : {{ detail.host_agent.last_error }}</p>
     </section>
 
     <section class="panel" v-if="detail?.diagnostic">

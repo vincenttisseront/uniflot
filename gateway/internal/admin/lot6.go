@@ -11,11 +11,13 @@ import (
 )
 
 const (
-	FleetActionDrain    = "fleet_drain"
-	FleetActionAdmit    = "fleet_admit"
-	FleetActionFailover = "fleet_failover"
-	FleetActionEnroll   = "fleet_enroll"
-	FleetActionError    = "fleet_error"
+	FleetActionDrain        = "fleet_drain"
+	FleetActionAdmit        = "fleet_admit"
+	FleetActionFailover     = "fleet_failover"
+	FleetActionEnroll       = "fleet_enroll"
+	FleetActionError        = "fleet_error"
+	FleetActionAgentOnline  = "fleet_agent_online"
+	FleetActionAgentOffline = "fleet_agent_offline"
 )
 
 func fleetActionLabel(action string) string {
@@ -33,6 +35,10 @@ func fleetActionLabel(action string) string {
 		return "Enrôlement"
 	case FleetActionError:
 		return "Erreur flotte"
+	case FleetActionAgentOnline:
+		return "Agent hôte joignable"
+	case FleetActionAgentOffline:
+		return "Agent hôte indisponible"
 	default:
 		return action
 	}

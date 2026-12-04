@@ -79,8 +79,15 @@ func (s *Store) EnsureHost(ctx context.Context, name string) (Host, bool, error)
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO hosts (id, name) VALUES ($1, $2)
 		ON CONFLICT (name) DO NOTHING
-		RETURNING id, name, COALESCE(agent_base_url, ''), COALESCE(agent_token, ''), COALESCE(agent_tls_skip_verify, false), created_at
-	`, id, name).Scan(&h.ID, &h.Name, &h.AgentBaseURL, &h.AgentToken, &h.AgentTLSSkipVerify, &h.CreatedAt)
+		RETURNING id, name, COALESCE(agent_base_url, ''), COALESCE(agent_token, ''), COALESCE(agent_tls_skip_verify, false),
+			COALESCE(agent_version, ''), COALESCE(agent_declared_capacity, 0), agent_heartbeat_at,
+			COALESCE(agent_last_error, ''), COALESCE(cpu_model, ''), COALESCE(cpu_cores, 0),
+			COALESCE(gpu_summary, ''), COALESCE(gpu_driver, ''), COALESCE(gpu_vram_mb, 0), inventory_updated_at, created_at
+	`, id, name).Scan(
+		&h.ID, &h.Name, &h.AgentBaseURL, &h.AgentToken, &h.AgentTLSSkipVerify,
+		&h.AgentVersion, &h.AgentDeclaredCapacity, &h.AgentHeartbeatAt, &h.AgentLastError,
+		&h.CPUModel, &h.CPUCores, &h.GPUSummary, &h.GPUDriver, &h.GPUVRAMMB, &h.InventoryUpdatedAt, &h.CreatedAt,
+	)
 	if err == nil {
 		return h, true, nil
 	}
@@ -99,12 +106,38 @@ func (s *Store) UpdateHostAgent(ctx context.Context, hostID, baseURL, token stri
 	return err
 }
 
+func (s *Store) UpdateHostAgentSnapshot(ctx context.Context, hostID string, snap HostAgentSnapshot) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE hosts SET
+			agent_version = $2,
+			agent_declared_capacity = $3,
+			agent_heartbeat_at = $4,
+			agent_last_error = $5,
+			cpu_model = $6,
+			cpu_cores = $7,
+			gpu_summary = $8,
+			gpu_driver = $9,
+			gpu_vram_mb = $10,
+			inventory_updated_at = $11
+		WHERE id = $1
+	`, hostID, snap.Version, snap.DeclaredCapacity, snap.HeartbeatAt, snap.LastError,
+		snap.CPUModel, snap.CPUCores, snap.GPUSummary, snap.GPUDriver, snap.GPUVRAMMB, snap.InventoryUpdatedAt)
+	return err
+}
+
 func (s *Store) GetHostByName(ctx context.Context, name string) (Host, error) {
 	var h Host
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, name, COALESCE(agent_base_url, ''), COALESCE(agent_token, ''), COALESCE(agent_tls_skip_verify, false), created_at
+		SELECT id, name, COALESCE(agent_base_url, ''), COALESCE(agent_token, ''), COALESCE(agent_tls_skip_verify, false),
+			COALESCE(agent_version, ''), COALESCE(agent_declared_capacity, 0), agent_heartbeat_at,
+			COALESCE(agent_last_error, ''), COALESCE(cpu_model, ''), COALESCE(cpu_cores, 0),
+			COALESCE(gpu_summary, ''), COALESCE(gpu_driver, ''), COALESCE(gpu_vram_mb, 0), inventory_updated_at, created_at
 		FROM hosts WHERE name = $1
-	`, name).Scan(&h.ID, &h.Name, &h.AgentBaseURL, &h.AgentToken, &h.AgentTLSSkipVerify, &h.CreatedAt)
+	`, name).Scan(
+		&h.ID, &h.Name, &h.AgentBaseURL, &h.AgentToken, &h.AgentTLSSkipVerify,
+		&h.AgentVersion, &h.AgentDeclaredCapacity, &h.AgentHeartbeatAt, &h.AgentLastError,
+		&h.CPUModel, &h.CPUCores, &h.GPUSummary, &h.GPUDriver, &h.GPUVRAMMB, &h.InventoryUpdatedAt, &h.CreatedAt,
+	)
 	return h, err
 }
 
@@ -224,7 +257,10 @@ func (s *Store) UpsertService(ctx context.Context, svc Service) (Service, error)
 
 func (s *Store) ListHosts(ctx context.Context) ([]Host, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, COALESCE(agent_base_url, ''), COALESCE(agent_token, ''), COALESCE(agent_tls_skip_verify, false), created_at
+		SELECT id, name, COALESCE(agent_base_url, ''), COALESCE(agent_token, ''), COALESCE(agent_tls_skip_verify, false),
+			COALESCE(agent_version, ''), COALESCE(agent_declared_capacity, 0), agent_heartbeat_at,
+			COALESCE(agent_last_error, ''), COALESCE(cpu_model, ''), COALESCE(cpu_cores, 0),
+			COALESCE(gpu_summary, ''), COALESCE(gpu_driver, ''), COALESCE(gpu_vram_mb, 0), inventory_updated_at, created_at
 		FROM hosts ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -233,7 +269,11 @@ func (s *Store) ListHosts(ctx context.Context) ([]Host, error) {
 	var out []Host
 	for rows.Next() {
 		var h Host
-		if err := rows.Scan(&h.ID, &h.Name, &h.AgentBaseURL, &h.AgentToken, &h.AgentTLSSkipVerify, &h.CreatedAt); err != nil {
+		if err := rows.Scan(
+			&h.ID, &h.Name, &h.AgentBaseURL, &h.AgentToken, &h.AgentTLSSkipVerify,
+			&h.AgentVersion, &h.AgentDeclaredCapacity, &h.AgentHeartbeatAt, &h.AgentLastError,
+			&h.CPUModel, &h.CPUCores, &h.GPUSummary, &h.GPUDriver, &h.GPUVRAMMB, &h.InventoryUpdatedAt, &h.CreatedAt,
+		); err != nil {
 			return nil, err
 		}
 		out = append(out, h)
@@ -302,7 +342,10 @@ func (s *Store) GetServiceByHostAndName(ctx context.Context, hostName, serviceNa
 			s.upstream_token, s.capacity, s.capacity_group_id, s.weight, s.priority,
 			s.desired_state, s.health, s.last_probe_at, s.last_probe_detail,
 			s.suspended_until, s.consecutive_failures, s.mcp_protocol_version, s.created_at,
-			h.id, h.name, COALESCE(h.agent_base_url, ''), COALESCE(h.agent_token, ''), COALESCE(h.agent_tls_skip_verify, false), h.created_at
+			h.id, h.name, COALESCE(h.agent_base_url, ''), COALESCE(h.agent_token, ''), COALESCE(h.agent_tls_skip_verify, false),
+			COALESCE(h.agent_version, ''), COALESCE(h.agent_declared_capacity, 0), h.agent_heartbeat_at,
+			COALESCE(h.agent_last_error, ''), COALESCE(h.cpu_model, ''), COALESCE(h.cpu_cores, 0),
+			COALESCE(h.gpu_summary, ''), COALESCE(h.gpu_driver, ''), COALESCE(h.gpu_vram_mb, 0), h.inventory_updated_at, h.created_at
 		FROM services s
 		JOIN hosts h ON h.id = s.host_id
 		WHERE h.name = $1 AND s.name = $2
@@ -311,7 +354,9 @@ func (s *Store) GetServiceByHostAndName(ctx context.Context, hostName, serviceNa
 		&svc.UpstreamToken, &svc.Capacity, &svc.CapacityGroupID, &svc.Weight, &svc.Priority,
 		&svc.DesiredState, &svc.Health, &svc.LastProbeAt, &svc.LastProbeDetail,
 		&svc.SuspendedUntil, &svc.ConsecutiveFailures, &svc.MCPProtocolVersion, &svc.CreatedAt,
-		&host.ID, &host.Name, &host.AgentBaseURL, &host.AgentToken, &host.AgentTLSSkipVerify, &host.CreatedAt,
+		&host.ID, &host.Name, &host.AgentBaseURL, &host.AgentToken, &host.AgentTLSSkipVerify,
+		&host.AgentVersion, &host.AgentDeclaredCapacity, &host.AgentHeartbeatAt, &host.AgentLastError,
+		&host.CPUModel, &host.CPUCores, &host.GPUSummary, &host.GPUDriver, &host.GPUVRAMMB, &host.InventoryUpdatedAt, &host.CreatedAt,
 	)
 	return svc, host, err
 }
