@@ -8,6 +8,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 4** : SSO OIDC + locaux, rôles, clés/quotas, audit, activité, backup, a11y.
 - **Lot 5** : agent local `uniflot-host-agent` + adaptateur `ServiceController` (drain → stop/restart → santé → rotation).
 - **Lot 6** : timeline événements flotte (drain / bascule / enroll / erreurs) + bandeau chat ops (nœud, drain, maintenance).
+- **Lot 7** : shadow traffic (% vers nœud candidat) + canary de modèle (% vers nouvelle révision), config console et métriques.
 
 ## Démarrage démo (sans GPU)
 
@@ -68,6 +69,14 @@ bash scripts/demo-lot6.sh
 
 Vérifie `GET /api/admin/fleet/events` (drain/enroll), `GET /api/admin/chat/ops`, en-têtes `X-Uniflot-*` sur le chat, et incidents drain sur la vue d’ensemble.
 
+Lot 7 (shadow + canary) :
+
+```bash
+bash scripts/demo-lot7.sh
+```
+
+Configure shadow/canary via `PUT /api/admin/shadow` et `PUT /api/admin/canary` (aussi page Modèles), envoie des complétions, vérifie métriques + événements `fleet_shadow` / `fleet_canary`.
+
 ## Tests automatisés
 
 ```bash
@@ -84,6 +93,6 @@ Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/host-agent.md`, `docs/lot
 - `host-agent/` — binaire `uniflot-host-agent` (API restreinte sur l’hôte)
 - `console/` — Nuxt 4.6.4
 - `fake-ollama/`, `fake-mcp/`
-- Migrations `001`…`006_lot6`
+- Migrations `001`…`007_lot7`
 
 Limite V1 : une instance gateway ; compteurs / quotas / drainage en mémoire processus.

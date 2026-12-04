@@ -142,6 +142,34 @@ func (s *Selector) AcquireForModel(ctx context.Context, publicModel string) (*Li
 	return s.AcquireForModelRights(ctx, publicModel, ClientRights{Scope: store.ScopeFleet})
 }
 
+// AcquireCandidate takes a seat on a specific candidate (canary revision path).
+func (s *Selector) AcquireCandidate(ctx context.Context, publicModel string, cand Candidate) (*LiveRequest, error) {
+	if s == nil || s.Fleet == nil {
+		return nil, ErrNoReplica
+	}
+	s.Fleet.EnsureService(cand.Service.ID, cand.Service.DesiredState)
+	gid := ""
+	if cand.Service.CapacityGroupID != nil {
+		gid = *cand.Service.CapacityGroupID
+		s.Fleet.BindServiceGroup(cand.Service.ID, gid)
+	}
+	cand.Active = s.Fleet.ActiveCount(cand.Service.ID)
+	cand.Capacity = cand.Service.Capacity
+	cand.GroupID = gid
+	if s.Policy != nil && gid != "" {
+		if groups, err := s.Policy.ListCapacityGroups(ctx); err == nil {
+			for _, g := range groups {
+				if g.ID == gid {
+					cand.GroupCap = g.Capacity
+					s.Fleet.SetGroupCapacity(gid, g.Capacity)
+					break
+				}
+			}
+		}
+	}
+	return s.Fleet.AcquireWait(ctx, publicModel, []Candidate{cand}, store.PolicyMinLoad)
+}
+
 func (s *Selector) AcquireForModelRights(ctx context.Context, publicModel string, rights ClientRights) (*LiveRequest, Candidate, error) {
 	cands, known, err := s.ResolveFor(ctx, publicModel, rights)
 	if err != nil {
