@@ -33,6 +33,7 @@ type API struct {
 	OIDC          *oidc.Client
 	Limiter       *quota.Limiter
 	OnKeys        func()
+	OnFleetEvent  func(store.AuditEvent) // optional hook (tests / dual sinks)
 }
 
 func (a *API) Mount(mux *http.ServeMux) {
@@ -53,6 +54,7 @@ func (a *API) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/chat/models", a.Auth.RequireRoles(a.handleChatModels, anyUser...))
 	mux.HandleFunc("/api/admin/chat/completions", a.Auth.RequireRoles(a.handleChatCompletions, anyUser...))
 	a.mountLot4(mux)
+	a.mountLot6(mux, ops, anyUser)
 }
 
 func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -192,6 +194,26 @@ func (a *API) handleOverview(w http.ResponseWriter, r *http.Request) {
 				"service_id": svc.ID,
 				"detail":     "jusqu’à " + svc.SuspendedUntil.Format(time.RFC3339),
 				"kind":       "suspended",
+			})
+		}
+		adm := a.Fleet.Admission(svc.ID)
+		if svc.DesiredState == store.DesiredMaintenance || adm == store.AdmissionDraining || adm == store.AdmissionClosed {
+			title := "Maintenance / hors trafic"
+			kind := "maintenance"
+			detail := desiredLabel(svc.DesiredState) + " · " + admissionLabel(adm)
+			if adm == store.AdmissionDraining {
+				title = "Drainage en cours"
+				kind = "draining"
+			} else if adm == store.AdmissionClosed && svc.DesiredState == store.DesiredMaintenance {
+				title = "Nœud retiré du trafic (maintenance)"
+			}
+			incidents = append(incidents, map[string]any{
+				"title":      title,
+				"service":    svc.Name,
+				"host_id":    svc.HostID,
+				"service_id": svc.ID,
+				"detail":     detail,
+				"kind":       kind,
 			})
 		}
 	}
@@ -442,11 +464,21 @@ func (a *API) handleDrain(w http.ResponseWriter, r *http.Request, svc store.Serv
 		Result:    "accepté → " + string(adm),
 		Detail:    admissionLabel(adm),
 	})
+	hostName := a.resolveHostName(r.Context(), svc)
+	a.recordFleetEvent(r.Context(), store.AuditEvent{
+		Actor:      operator,
+		Role:       r.Header.Get("X-Uniflot-Role"),
+		Action:     FleetActionDrain,
+		TargetType: "service",
+		TargetID:   svc.ID,
+		Result:     string(adm),
+		Detail:     "host=" + hostName + " service=" + svc.Name + " · " + admissionLabel(adm),
+	})
 	writeJSON(w, map[string]any{
-		"ok":              true,
-		"admission":        adm,
-		"admission_label":  admissionLabel(adm),
-		"operation":       op,
+		"ok":             true,
+		"admission":      adm,
+		"admission_label": admissionLabel(adm),
+		"operation":      op,
 		"steps": []string{
 			"Commande acceptée",
 			"Plus d’admission de nouvelles requêtes",
@@ -478,6 +510,16 @@ func (a *API) handleAdmit(w http.ResponseWriter, r *http.Request, svc store.Serv
 		Action:    "Remettre en rotation",
 		Operator:  operator,
 		Result:    "accepté → admitting",
+	})
+	hostName := a.resolveHostName(r.Context(), svc)
+	a.recordFleetEvent(r.Context(), store.AuditEvent{
+		Actor:      operator,
+		Role:       r.Header.Get("X-Uniflot-Role"),
+		Action:     FleetActionAdmit,
+		TargetType: "service",
+		TargetID:   svc.ID,
+		Result:     "admitting",
+		Detail:     "host=" + hostName + " service=" + svc.Name,
 	})
 	writeJSON(w, map[string]any{"ok": true, "operation": op})
 }

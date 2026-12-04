@@ -65,6 +65,38 @@
       </div>
     </section>
 
+    <section class="panel" aria-labelledby="tl-title">
+      <h2 id="tl-title">Timeline flotte</h2>
+      <p class="muted">Drain, bascule, enrôlement et erreurs — fil unique (Europe/Paris).</p>
+      <div class="table-wrap">
+        <table class="table" v-if="timeline?.events?.length">
+          <thead>
+            <tr>
+              <th>Quand</th>
+              <th>Événement</th>
+              <th>Cible</th>
+              <th>Résultat</th>
+              <th>Détail</th>
+              <th>Acteur</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="e in timeline.events" :key="e.id" :class="eventRowClass(e.action)">
+              <td>{{ formatDateTime(e.created_at) }}</td>
+              <td>
+                <span class="badge" :class="eventBadgeClass(e.action)">{{ e.action_label || e.action }}</span>
+              </td>
+              <td class="mono">{{ e.target_type }} {{ e.target_id }}</td>
+              <td>{{ e.result }}</td>
+              <td>{{ e.detail || '—' }}</td>
+              <td>{{ e.actor }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-else class="muted">Aucun événement flotte pour l’instant (drain / bascule / enroll / erreur).</p>
+      </div>
+    </section>
+
     <section class="panel" aria-labelledby="ref-title">
       <h2 id="ref-title">Diagnostic des refus</h2>
       <p class="muted">Distinguez « quota client » et « flotte saturée ». Aucun contenu de conversation.</p>
@@ -121,6 +153,7 @@
 const { api, apiBase, token } = useApi()
 const env = useState<string | null>('env', () => null)
 const activity = ref<any>(null)
+const timeline = ref<any>(null)
 const refusals = ref<any>(null)
 const error = ref('')
 const kind = ref('')
@@ -134,6 +167,27 @@ function formatTime(v?: string) {
     minute: '2-digit',
     second: '2-digit',
   }).format(new Date(v)) + ' Europe/Paris'
+}
+
+function formatDateTime(v?: string) {
+  if (!v) return '—'
+  return new Intl.DateTimeFormat('fr-FR', {
+    timeZone: 'Europe/Paris',
+    dateStyle: 'short',
+    timeStyle: 'medium',
+  }).format(new Date(v))
+}
+
+function eventBadgeClass(action: string) {
+  if (action === 'fleet_drain' || action === 'fleet_error') return 'badge-warn'
+  if (action === 'fleet_failover') return 'badge-warn'
+  if (action === 'fleet_admit' || action === 'fleet_enroll') return 'badge-ok'
+  return ''
+}
+
+function eventRowClass(action: string) {
+  if (action === 'fleet_drain' || action === 'fleet_error') return 'row-warn'
+  return ''
 }
 
 function kindLabel(k: string) {
@@ -150,6 +204,10 @@ function kindLabel(k: string) {
 async function refreshActivity() {
   activity.value = await api('/api/admin/activity')
   env.value = activity.value.environment
+}
+
+async function refreshTimeline() {
+  timeline.value = await api('/api/admin/fleet/events?limit=80')
 }
 
 async function loadRefusals() {
@@ -180,6 +238,7 @@ async function exportAgg() {
 async function refresh() {
   try {
     await refreshActivity()
+    await refreshTimeline()
     await loadRefusals()
     error.value = ''
   } catch (e: any) {
@@ -189,7 +248,10 @@ async function refresh() {
 
 onMounted(() => {
   refresh()
-  const id = setInterval(refreshActivity, 5000)
+  const id = setInterval(() => {
+    refreshActivity().catch(() => {})
+    refreshTimeline().catch(() => {})
+  }, 5000)
   onBeforeUnmount(() => clearInterval(id))
 })
 </script>
@@ -206,4 +268,5 @@ h3 { margin: 16px 0 8px; font-size: 0.95rem; }
 .field.inline { margin: 0; min-width: 160px; }
 .muted { color: var(--muted); }
 select { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); }
+.row-warn td { background: #fff8e8; }
 </style>

@@ -72,13 +72,27 @@ func DefaultSeedConfig() SeedConfig {
 }
 
 func Seed(ctx context.Context, st *store.Store, cfg SeedConfig) error {
-	hostA, err := st.UpsertHost(ctx, "ubuntu-a")
+	hostA, createdA, err := st.EnsureHost(ctx, "ubuntu-a")
 	if err != nil {
 		return err
 	}
-	hostB, err := st.UpsertHost(ctx, "ubuntu-b")
+	if createdA {
+		_, _ = st.AddAuditEvent(ctx, store.AuditEvent{
+			Actor: "demo-seed", Role: "system", Action: "fleet_enroll",
+			TargetType: "host", TargetID: hostA.ID, Result: "created",
+			Detail: "host=ubuntu-a",
+		})
+	}
+	hostB, createdB, err := st.EnsureHost(ctx, "ubuntu-b")
 	if err != nil {
 		return err
+	}
+	if createdB {
+		_, _ = st.AddAuditEvent(ctx, store.AuditEvent{
+			Actor: "demo-seed", Role: "system", Action: "fleet_enroll",
+			TargetType: "host", TargetID: hostB.ID, Result: "created",
+			Detail: "host=ubuntu-b",
+		})
 	}
 
 	groupA, err := st.UpsertCapacityGroup(ctx, "host-ubuntu-a", cfg.Capacity)
@@ -156,9 +170,16 @@ func Seed(ctx context.Context, st *store.Store, cfg SeedConfig) error {
 		return err
 	}
 
-	hostMCP, err := st.UpsertHost(ctx, "mcp-lab")
+	hostMCP, createdMCP, err := st.EnsureHost(ctx, "mcp-lab")
 	if err != nil {
 		return err
+	}
+	if createdMCP {
+		_, _ = st.AddAuditEvent(ctx, store.AuditEvent{
+			Actor: "demo-seed", Role: "system", Action: "fleet_enroll",
+			TargetType: "host", TargetID: hostMCP.ID, Result: "created",
+			Detail: "host=mcp-lab",
+		})
 	}
 	_, err = st.UpsertService(ctx, store.Service{
 		HostID:             &hostMCP.ID,
