@@ -201,3 +201,56 @@ type RefusalEvent struct {
 // InventoryTTL documents the default retention of a last-known upstream inventory
 // when a sync fails partially. Overridable via fleet_settings.inventory_ttl_seconds.
 const DefaultInventoryTTLSeconds = 300
+
+// ShadowRoute duplicates a % of traffic to a candidate node without exposing its response.
+type ShadowRoute struct {
+	ID                  string    `json:"id"`
+	PublicModel         string    `json:"public_model"`
+	Enabled             bool      `json:"enabled"`
+	Percent             int       `json:"percent"` // 0–100
+	CandidateServiceID  string    `json:"candidate_service_id"`
+	UpdatedAt           time.Time `json:"updated_at"`
+}
+
+// CanaryRoute sends a % of requests for a public model to a new upstream revision.
+type CanaryRoute struct {
+	ID                  string    `json:"id"`
+	PublicModel         string    `json:"public_model"`
+	Enabled             bool      `json:"enabled"`
+	Percent             int       `json:"percent"` // typically 5–10
+	CanaryServiceID     string    `json:"canary_service_id"`
+	CanaryUpstreamName  string    `json:"canary_upstream_name"`
+	UpdatedAt           time.Time `json:"updated_at"`
+}
+
+// ShadowOutcome records primary vs shadow status/latency for ops.
+type ShadowOutcome struct {
+	ID                string    `json:"id"`
+	CreatedAt         time.Time `json:"created_at"`
+	PublicModel       string    `json:"public_model"`
+	PrimaryServiceID  string    `json:"primary_service_id"`
+	ShadowServiceID   string    `json:"shadow_service_id"`
+	CorrelationID     string    `json:"correlation_id"`
+	PrimaryStatus     int       `json:"primary_status"`
+	ShadowStatus      int       `json:"shadow_status"`
+	PrimaryLatencyMs  int       `json:"primary_latency_ms"`
+	ShadowLatencyMs   int       `json:"shadow_latency_ms"`
+	Divergent         bool      `json:"divergent"`
+	ShadowError       string    `json:"shadow_error,omitempty"`
+	Detail            string    `json:"detail,omitempty"`
+}
+
+// CanaryOutcome records whether a request hit the canary revision and its result.
+type CanaryOutcome struct {
+	ID            string    `json:"id"`
+	CreatedAt     time.Time `json:"created_at"`
+	PublicModel   string    `json:"public_model"`
+	Canary        bool      `json:"canary"`
+	ServiceID     string    `json:"service_id"`
+	UpstreamName  string    `json:"upstream_name"`
+	CorrelationID string    `json:"correlation_id"`
+	HTTPStatus    int       `json:"http_status"`
+	LatencyMs     int       `json:"latency_ms"`
+	Error         string    `json:"error,omitempty"`
+	Detail        string    `json:"detail,omitempty"`
+}

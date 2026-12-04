@@ -3,6 +3,8 @@ package router
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,12 +15,16 @@ var ErrNotFound = errors.New("not found")
 
 // MemoryInventory is an in-process inventory for unit/integration tests without PostgreSQL.
 type MemoryInventory struct {
-	mu        sync.RWMutex
-	services  map[string]store.Service
-	models    []store.ModelReplica
-	settings  store.FleetSettings
-	overrides []store.ModelRoutingOverride
-	groups    map[string]store.CapacityGroup
+	mu             sync.RWMutex
+	services       map[string]store.Service
+	models         []store.ModelReplica
+	settings       store.FleetSettings
+	overrides      []store.ModelRoutingOverride
+	groups         map[string]store.CapacityGroup
+	shadow         map[string]*memoryShadow
+	canary         map[string]*memoryCanary
+	shadowOutcomes []store.ShadowOutcome
+	canaryOutcomes []store.CanaryOutcome
 }
 
 func NewMemoryInventory(services []store.Service, models []store.ModelReplica) *MemoryInventory {
@@ -166,4 +172,112 @@ func (m *MemoryInventory) SetCapacityGroup(g store.CapacityGroup) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.groups[g.ID] = g
+}
+
+// --- Lot 7: in-memory shadow / canary for unit tests ---
+
+type memoryShadow struct {
+	route    store.ShadowRoute
+	outcomes []store.ShadowOutcome
+}
+
+type memoryCanary struct {
+	route    store.CanaryRoute
+	outcomes []store.CanaryOutcome
+}
+
+func (m *MemoryInventory) SetShadowRoute(r store.ShadowRoute) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.shadow == nil {
+		m.shadow = map[string]*memoryShadow{}
+	}
+	cp := r
+	m.shadow[strings.ToLower(r.PublicModel)] = &memoryShadow{route: cp}
+}
+
+func (m *MemoryInventory) SetCanaryRoute(r store.CanaryRoute) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.canary == nil {
+		m.canary = map[string]*memoryCanary{}
+	}
+	cp := r
+	m.canary[strings.ToLower(r.PublicModel)] = &memoryCanary{route: cp}
+}
+
+func (m *MemoryInventory) GetShadowRoute(_ context.Context, publicModel string) (store.ShadowRoute, bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.shadow == nil {
+		return store.ShadowRoute{}, false, nil
+	}
+	key := strings.ToLower(strings.TrimSpace(publicModel))
+	if s, ok := m.shadow[key]; ok {
+		return s.route, true, nil
+	}
+	if i := strings.IndexByte(key, ':'); i >= 0 {
+		if s, ok := m.shadow[key[:i]]; ok {
+			return s.route, true, nil
+		}
+	}
+	return store.ShadowRoute{}, false, nil
+}
+
+func (m *MemoryInventory) GetCanaryRoute(_ context.Context, publicModel string) (store.CanaryRoute, bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.canary == nil {
+		return store.CanaryRoute{}, false, nil
+	}
+	key := strings.ToLower(strings.TrimSpace(publicModel))
+	if c, ok := m.canary[key]; ok {
+		return c.route, true, nil
+	}
+	if i := strings.IndexByte(key, ':'); i >= 0 {
+		if c, ok := m.canary[key[:i]]; ok {
+			return c.route, true, nil
+		}
+	}
+	return store.CanaryRoute{}, false, nil
+}
+
+func (m *MemoryInventory) AddShadowOutcome(_ context.Context, o store.ShadowOutcome) (store.ShadowOutcome, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if o.ID == "" {
+		o.ID = fmt.Sprintf("sh-%d", len(m.shadowOutcomes)+1)
+	}
+	o.CreatedAt = time.Now().UTC()
+	m.shadowOutcomes = append(m.shadowOutcomes, o)
+	key := strings.ToLower(o.PublicModel)
+	if m.shadow != nil {
+		if s, ok := m.shadow[key]; ok {
+			s.outcomes = append(s.outcomes, o)
+		}
+	}
+	return o, nil
+}
+
+func (m *MemoryInventory) AddCanaryOutcome(_ context.Context, o store.CanaryOutcome) (store.CanaryOutcome, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if o.ID == "" {
+		o.ID = fmt.Sprintf("cy-%d", len(m.canaryOutcomes)+1)
+	}
+	o.CreatedAt = time.Now().UTC()
+	m.canaryOutcomes = append(m.canaryOutcomes, o)
+	return o, nil
+}
+
+func (m *MemoryInventory) ShadowOutcomes() []store.ShadowOutcome {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return append([]store.ShadowOutcome{}, m.shadowOutcomes...)
+}
+
+func (m *MemoryInventory) CanaryOutcomes() []store.CanaryOutcome {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return append([]store.CanaryOutcome{}, m.canaryOutcomes...)
 }

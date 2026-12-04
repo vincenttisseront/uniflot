@@ -19,6 +19,9 @@ const (
 )
 
 func fleetActionLabel(action string) string {
+	if label := fleetActionLabelLot7(action); label != "" {
+		return label
+	}
 	switch action {
 	case FleetActionDrain:
 		return "Drainage"

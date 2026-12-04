@@ -67,7 +67,7 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	}
 
 	rights := rightsFromRequest(r)
-	live, cand, err := p.Selector.AcquireForModelRights(r.Context(), req.Model, rights)
+	live, cand, canaryHit, err := p.acquirePrimary(r.Context(), req.Model, rights)
 	if err != nil {
 		writeOpenAIRouteError(w, err)
 		return
@@ -84,6 +84,8 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		"messages": ollamaMsgs,
 		"stream":   stream,
 	})
+	// Original client body for shadow (public model name preserved).
+	shadowBody := body
 
 	svc := cand.Service
 	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+"/api/chat", bytes.NewReader(upstreamPayload))
@@ -95,20 +97,35 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	if svc.UpstreamToken != "" {
 		upReq.Header.Set(svc.AuthHeaderName, authValue(svc))
 	}
+	started := time.Now()
 	resp, err := p.HTTP.Do(upReq)
 	if err != nil {
+		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, live.ID, 0, int(time.Since(started).Milliseconds()), err.Error())
 		http.Error(w, `{"error":{"message":"upstream unreachable","type":"server_error"}}`, http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
+	latencyMs := int(time.Since(started).Milliseconds())
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(resp.Body)
+		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, live.ID, resp.StatusCode, latencyMs, strings.TrimSpace(string(b)))
+		if p.Traffic != nil {
+			p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowBody, svc, resp.StatusCode, latencyMs, live.ID)
+		}
 		http.Error(w, fmt.Sprintf(`{"error":{"message":%q,"type":"upstream_error"}}`, strings.TrimSpace(string(b))), resp.StatusCode)
 		return
 	}
 
+	p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, live.ID, resp.StatusCode, latencyMs, "")
+	if p.Traffic != nil {
+		p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowBody, svc, resp.StatusCode, latencyMs, live.ID)
+	}
+
 	p.RecordFailoverIfNeeded(r.Context(), req.Model, svc.ID, live.ID)
 	p.WriteOpsHeaders(w, r.Context(), svc, live.ID)
+	if canaryHit {
+		w.Header().Set("X-Uniflot-Canary", "1")
+	}
 	id := "chatcmpl-" + live.ID
 	created := time.Now().Unix()
 

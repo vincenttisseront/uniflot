@@ -37,6 +37,95 @@
       </p>
     </section>
 
+    <section class="panel traffic" aria-labelledby="shadow-title">
+      <h2 id="shadow-title">Shadow traffic</h2>
+      <p class="note">Duplique un % de requêtes vers un nœud candidat ; le client ne voit que la réponse primaire.</p>
+      <div class="policy-form">
+        <label>
+          Modèle public
+          <input v-model="shadowDraft.public_model" placeholder="code" />
+        </label>
+        <label>
+          % shadow
+          <input v-model.number="shadowDraft.percent" type="number" min="0" max="100" />
+        </label>
+        <label>
+          Service candidat
+          <select v-model="shadowDraft.candidate_service_id">
+            <option value="">— choisir —</option>
+            <option v-for="s in serviceOptions" :key="s.id" :value="s.id">{{ s.label }}</option>
+          </select>
+        </label>
+        <label class="check">
+          <input v-model="shadowDraft.enabled" type="checkbox" />
+          Activé
+        </label>
+        <button class="btn btn-primary" type="button" :disabled="busy" @click="saveShadow">Enregistrer</button>
+      </div>
+      <p class="note" v-if="shadow?.metrics">
+        Outcomes : <span class="tabular">{{ shadow.metrics.total ?? 0 }}</span>
+        · divergences <span class="tabular">{{ shadow.metrics.divergent ?? 0 }}</span>
+        · erreurs <span class="tabular">{{ shadow.metrics.errors ?? 0 }}</span>
+        · lat. shadow moy. <span class="tabular">{{ Math.round(shadow.metrics.avg_shadow_ms || 0) }}</span> ms
+      </p>
+      <ul class="reps" v-if="shadow?.routes?.length">
+        <li v-for="r in shadow.routes" :key="r.id">
+          <span class="mono">{{ r.public_model }}</span>
+          · {{ r.percent }} %
+          · candidat <span class="mono">{{ shortID(r.candidate_service_id) }}</span>
+          · {{ r.enabled ? 'actif' : 'off' }}
+          <button class="btn tiny-btn" type="button" :disabled="busy" @click="deleteShadow(r.public_model)">Supprimer</button>
+        </li>
+      </ul>
+    </section>
+
+    <section class="panel traffic" aria-labelledby="canary-title">
+      <h2 id="canary-title">Canary de modèle</h2>
+      <p class="note">Route 5–10 % (configurable) vers une nouvelle révision amont avant promotion.</p>
+      <div class="policy-form">
+        <label>
+          Modèle public
+          <input v-model="canaryDraft.public_model" placeholder="code" />
+        </label>
+        <label>
+          % canary
+          <input v-model.number="canaryDraft.percent" type="number" min="0" max="100" />
+        </label>
+        <label>
+          Service canary
+          <select v-model="canaryDraft.canary_service_id">
+            <option value="">— choisir —</option>
+            <option v-for="s in serviceOptions" :key="'c-' + s.id" :value="s.id">{{ s.label }}</option>
+          </select>
+        </label>
+        <label>
+          Upstream canary
+          <input v-model="canaryDraft.canary_upstream_name" placeholder="code:canary" class="mono" />
+        </label>
+        <label class="check">
+          <input v-model="canaryDraft.enabled" type="checkbox" />
+          Activé
+        </label>
+        <button class="btn btn-primary" type="button" :disabled="busy" @click="saveCanary">Enregistrer</button>
+      </div>
+      <p class="note" v-if="canary?.metrics">
+        Total <span class="tabular">{{ canary.metrics.total ?? 0 }}</span>
+        · canary <span class="tabular">{{ canary.metrics.canary ?? 0 }}</span>
+        · baseline <span class="tabular">{{ canary.metrics.baseline ?? 0 }}</span>
+        · err. canary <span class="tabular">{{ canary.metrics.canary_errors ?? 0 }}</span>
+        · err. baseline <span class="tabular">{{ canary.metrics.baseline_errors ?? 0 }}</span>
+      </p>
+      <ul class="reps" v-if="canary?.routes?.length">
+        <li v-for="r in canary.routes" :key="r.id">
+          <span class="mono">{{ r.public_model }}</span>
+          → <span class="mono">{{ r.canary_upstream_name }}</span>
+          · {{ r.percent }} %
+          · {{ r.enabled ? 'actif' : 'off' }}
+          <button class="btn tiny-btn" type="button" :disabled="busy" @click="deleteCanary(r.public_model)">Supprimer</button>
+        </li>
+      </ul>
+    </section>
+
     <div class="filters">
       <label>
         Recherche modèle
@@ -110,10 +199,26 @@
 const { api } = useApi()
 const env = useState<string | null>('env', () => null)
 const data = ref<any>(null)
+const shadow = ref<any>(null)
+const canary = ref<any>(null)
+const fleet = ref<any>(null)
 const q = ref('')
 const draftPolicy = ref('min_load')
 const busy = ref(false)
 const actionError = ref('')
+const shadowDraft = ref({
+  public_model: 'code',
+  percent: 10,
+  candidate_service_id: '',
+  enabled: true,
+})
+const canaryDraft = ref({
+  public_model: 'code',
+  percent: 10,
+  canary_service_id: '',
+  canary_upstream_name: 'code:canary',
+  enabled: true,
+})
 
 const filtered = computed(() => {
   const list = data.value?.models || []
@@ -123,6 +228,24 @@ const filtered = computed(() => {
 })
 
 const pendingChange = computed(() => data.value && draftPolicy.value !== data.value.global_policy)
+
+const serviceOptions = computed(() => {
+  const services = fleet.value?.services || []
+  const out: { id: string; label: string }[] = []
+  for (const s of services) {
+    if (s.kind === 'mcp') continue
+    out.push({
+      id: s.service_id,
+      label: `${s.host_name || '?'}/${s.service_name || s.name || s.service_id}`,
+    })
+  }
+  return out
+})
+
+function shortID(id?: string) {
+  if (!id) return '—'
+  return id.length > 10 ? id.slice(0, 8) + '…' : id
+}
 
 function policyLabel(p: string) {
   switch (p) {
@@ -150,9 +273,82 @@ function formatTime(v?: string) {
 }
 
 async function refresh() {
-  data.value = await api('/api/admin/models')
+  const [models, sh, cy, fl] = await Promise.all([
+    api('/api/admin/models'),
+    api('/api/admin/shadow'),
+    api('/api/admin/canary'),
+    api('/api/admin/fleet'),
+  ])
+  data.value = models
+  shadow.value = sh
+  canary.value = cy
+  fleet.value = fl
   env.value = data.value.environment
   draftPolicy.value = data.value.global_policy || 'min_load'
+  if (!shadowDraft.value.candidate_service_id && serviceOptions.value.length) {
+    shadowDraft.value.candidate_service_id = serviceOptions.value[serviceOptions.value.length - 1]?.id || ''
+  }
+  if (!canaryDraft.value.canary_service_id && serviceOptions.value.length) {
+    canaryDraft.value.canary_service_id = serviceOptions.value[serviceOptions.value.length - 1]?.id || ''
+  }
+}
+
+async function saveShadow() {
+  busy.value = true
+  actionError.value = ''
+  try {
+    await api('/api/admin/shadow', {
+      method: 'PUT',
+      body: JSON.stringify(shadowDraft.value),
+    })
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function deleteShadow(model: string) {
+  busy.value = true
+  actionError.value = ''
+  try {
+    await api(`/api/admin/shadow/${encodeURIComponent(model)}`, { method: 'DELETE' })
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function saveCanary() {
+  busy.value = true
+  actionError.value = ''
+  try {
+    await api('/api/admin/canary', {
+      method: 'PUT',
+      body: JSON.stringify(canaryDraft.value),
+    })
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function deleteCanary(model: string) {
+  busy.value = true
+  actionError.value = ''
+  try {
+    await api(`/api/admin/canary/${encodeURIComponent(model)}`, { method: 'DELETE' })
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
 }
 
 async function applyGlobal() {
@@ -233,13 +429,15 @@ h1 { margin: 0 0 4px; font-size: 1.4rem; }
 h2 { margin: 0 0 8px; font-size: 1.05rem; }
 .meta { color: var(--muted); margin-bottom: var(--space-4); }
 .note { color: var(--muted); font-size: 0.9rem; }
-.policy { margin-bottom: var(--space-4); }
+.policy, .traffic { margin-bottom: var(--space-4); }
 .policy-form {
   display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-top: 12px;
 }
 .policy-form label, .filters label, .tiny {
   display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; color: var(--muted);
 }
+.check { flex-direction: row !important; align-items: center; gap: 8px !important; }
+.tiny-btn { margin-left: 8px; padding: 4px 8px; font-size: 0.8rem; }
 select, input {
   padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: #fff; color: var(--text);
 }

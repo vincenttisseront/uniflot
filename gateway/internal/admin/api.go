@@ -55,6 +55,7 @@ func (a *API) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/chat/completions", a.Auth.RequireRoles(a.handleChatCompletions, anyUser...))
 	a.mountLot4(mux)
 	a.mountLot6(mux, ops, anyUser)
+	a.mountLot7(mux, ops)
 }
 
 func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {

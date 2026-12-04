@@ -67,7 +67,7 @@
 
     <section class="panel" aria-labelledby="tl-title">
       <h2 id="tl-title">Timeline flotte</h2>
-      <p class="muted">Drain, bascule, enrôlement et erreurs — fil unique (Europe/Paris).</p>
+      <p class="muted">Drain, bascule, shadow, canary, enrôlement et erreurs — fil unique (Europe/Paris).</p>
       <div class="table-wrap">
         <table class="table" v-if="timeline?.events?.length">
           <thead>
@@ -180,7 +180,7 @@ function formatDateTime(v?: string) {
 
 function eventBadgeClass(action: string) {
   if (action === 'fleet_drain' || action === 'fleet_error') return 'badge-warn'
-  if (action === 'fleet_failover') return 'badge-warn'
+  if (action === 'fleet_failover' || action === 'fleet_shadow' || action === 'fleet_canary') return 'badge-warn'
   if (action === 'fleet_admit' || action === 'fleet_enroll') return 'badge-ok'
   return ''
 }

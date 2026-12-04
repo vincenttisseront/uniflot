@@ -18,6 +18,7 @@ import (
 type Proxy struct {
 	Selector     *Selector
 	HTTP         *http.Client
+	Traffic      *Traffic               // optional: shadow + canary (lot 7)
 	OnFleetEvent func(store.AuditEvent) // optional: failover / upstream errors
 	HostNames    func(ctx context.Context, serviceID string) (hostName string, desired store.DesiredState)
 }
@@ -123,7 +124,7 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	}
 
 	rights := rightsFromRequest(r)
-	req, cand, err := p.Selector.AcquireForModelRights(r.Context(), meta.Model, rights)
+	req, cand, canaryHit, err := p.acquirePrimary(r.Context(), meta.Model, rights)
 	if err != nil {
 		writeRouteError(w, err)
 		return
@@ -146,10 +147,18 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	resp, err := p.HTTP.Do(upReq)
 	if err != nil {
 		log.Printf("upstream error service=%s model=%s: %v", svc.ID, meta.Model, err)
+		p.recordCanaryOutcome(r.Context(), meta.Model, canaryHit, cand, req.ID, 0, int(time.Since(started).Milliseconds()), err.Error())
 		http.Error(w, `{"error":"upstream unreachable"}`, http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
+
+	latencyMs := int(time.Since(started).Milliseconds())
+	p.recordCanaryOutcome(r.Context(), meta.Model, canaryHit, cand, req.ID, resp.StatusCode, latencyMs, "")
+	// Shadow never blocks the client path; duplicate after primary status is known.
+	if p.Traffic != nil {
+		p.Traffic.MaybeShadow(r.Context(), p.HTTP, meta.Model, path, body, svc, resp.StatusCode, latencyMs, req.ID)
+	}
 
 	// No automatic retry after the request reached an upstream. No mid-stream server change.
 	for k, vals := range resp.Header {
@@ -162,6 +171,9 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	}
 	p.RecordFailoverIfNeeded(r.Context(), meta.Model, svc.ID, req.ID)
 	p.WriteOpsHeaders(w, r.Context(), svc, req.ID)
+	if canaryHit {
+		w.Header().Set("X-Uniflot-Canary", "1")
+	}
 	w.WriteHeader(resp.StatusCode)
 
 	flusher, _ := w.(http.Flusher)
@@ -183,6 +195,44 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 			return
 		}
 	}
+}
+
+func (p *Proxy) acquirePrimary(ctx context.Context, publicModel string, rights ClientRights) (*LiveRequest, Candidate, bool, error) {
+	if p.Traffic != nil {
+		if cand, hit, _, err := p.Traffic.MaybeCanary(ctx, publicModel); err == nil && hit {
+			req, err := p.Selector.AcquireCandidate(ctx, publicModel, cand)
+			if err == nil {
+				return req, cand, true, nil
+			}
+			// Fall back to baseline if canary seat unavailable.
+			log.Printf("canary acquire failed model=%s: %v", publicModel, err)
+		} else if err != nil {
+			log.Printf("canary lookup: %v", err)
+		}
+	}
+	req, cand, err := p.Selector.AcquireForModelRights(ctx, publicModel, rights)
+	return req, cand, false, err
+}
+
+func (p *Proxy) recordCanaryOutcome(ctx context.Context, publicModel string, canaryHit bool, cand Candidate, corrID string, status, latencyMs int, errMsg string) {
+	if p.Traffic == nil || p.Traffic.Store == nil {
+		return
+	}
+	// Only persist while a canary route is enabled for this model.
+	route, ok, err := p.Traffic.Store.GetCanaryRoute(ctx, publicModel)
+	if err != nil || !ok || !route.Enabled {
+		return
+	}
+	p.Traffic.RecordCanary(ctx, store.CanaryOutcome{
+		PublicModel:   publicModel,
+		Canary:        canaryHit,
+		ServiceID:     cand.Service.ID,
+		UpstreamName:  cand.UpstreamName,
+		CorrelationID: corrID,
+		HTTPStatus:    status,
+		LatencyMs:     latencyMs,
+		Error:         errMsg,
+	})
 }
 
 func (p *Proxy) HandleShow(w http.ResponseWriter, r *http.Request) {

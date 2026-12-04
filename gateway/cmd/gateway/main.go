@@ -56,6 +56,9 @@ func main() {
 	recordFleet := func(ev store.AuditEvent) {
 		_, _ = st.AddAuditEvent(context.Background(), ev)
 	}
+	traffic := router.NewTraffic(st)
+	traffic.OnFleetEvent = recordFleet
+	proxy.Traffic = traffic
 	proxy.OnFleetEvent = recordFleet
 	proxy.HostNames = func(ctx context.Context, serviceID string) (string, store.DesiredState) {
 		svc, err := st.GetService(ctx, serviceID)
@@ -285,7 +288,7 @@ func withCORS(origin string, next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired")
+			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
