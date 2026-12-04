@@ -16,8 +16,10 @@ import (
 )
 
 type Proxy struct {
-	Selector *Selector
-	HTTP     *http.Client
+	Selector     *Selector
+	HTTP         *http.Client
+	OnFleetEvent func(store.AuditEvent) // optional: failover / upstream errors
+	HostNames    func(ctx context.Context, serviceID string) (hostName string, desired store.DesiredState)
 }
 
 func NewProxy(sel *Selector) *Proxy {
@@ -27,6 +29,71 @@ func NewProxy(sel *Selector) *Proxy {
 			Timeout: 0, // streaming
 		},
 	}
+}
+
+// WriteOpsHeaders exposes routing + admission for console chat banner (CORS must expose them).
+func (p *Proxy) WriteOpsHeaders(w http.ResponseWriter, ctx context.Context, svc store.Service, requestID string) {
+	w.Header().Set("X-Uniflot-Service", svc.ID)
+	if requestID != "" {
+		w.Header().Set("X-Uniflot-Request", requestID)
+	}
+	adm := store.AdmissionAdmitting
+	if p.Selector != nil && p.Selector.Fleet != nil {
+		adm = p.Selector.Fleet.Admission(svc.ID)
+	}
+	w.Header().Set("X-Uniflot-Admission", string(adm))
+	hostName := ""
+	desired := svc.DesiredState
+	if p.HostNames != nil {
+		if h, d := p.HostNames(ctx, svc.ID); h != "" || d != "" {
+			hostName = h
+			if d != "" {
+				desired = d
+			}
+		}
+	}
+	if hostName != "" {
+		w.Header().Set("X-Uniflot-Host", hostName)
+	}
+	w.Header().Set("X-Uniflot-Desired", string(desired))
+}
+
+// RecordFailoverIfNeeded emits fleet_failover when peers are draining/closed for the same model.
+func (p *Proxy) RecordFailoverIfNeeded(ctx context.Context, publicModel, chosenID, requestID string) {
+	if p.OnFleetEvent == nil || p.Selector == nil || p.Selector.Fleet == nil {
+		return
+	}
+	cands, known, err := p.Selector.Resolve(ctx, publicModel)
+	if err != nil || !known || len(cands) < 2 {
+		return
+	}
+	var skipped []string
+	for _, c := range cands {
+		if c.Service.ID == chosenID {
+			continue
+		}
+		adm := p.Selector.Fleet.Admission(c.Service.ID)
+		if adm != store.AdmissionAdmitting {
+			skipped = append(skipped, c.Service.ID+"("+string(adm)+")")
+		}
+	}
+	if len(skipped) == 0 {
+		return
+	}
+	host := ""
+	if p.HostNames != nil {
+		host, _ = p.HostNames(ctx, chosenID)
+	}
+	p.OnFleetEvent(store.AuditEvent{
+		Actor:         "router",
+		Role:          "system",
+		Action:        "fleet_failover",
+		TargetType:    "service",
+		TargetID:      chosenID,
+		Result:        "routed",
+		Detail:        "model=" + publicModel + " host=" + host + " skipped=" + strings.Join(skipped, ","),
+		CorrelationID: requestID,
+	})
 }
 
 func (p *Proxy) HandleGenerate(w http.ResponseWriter, r *http.Request) {
@@ -93,8 +160,8 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 			w.Header().Add(k, v)
 		}
 	}
-	w.Header().Set("X-Uniflot-Service", svc.ID)
-	w.Header().Set("X-Uniflot-Request", req.ID)
+	p.RecordFailoverIfNeeded(r.Context(), meta.Model, svc.ID, req.ID)
+	p.WriteOpsHeaders(w, r.Context(), svc, req.ID)
 	w.WriteHeader(resp.StatusCode)
 
 	flusher, _ := w.(http.Flusher)

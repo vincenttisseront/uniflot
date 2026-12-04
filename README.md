@@ -7,6 +7,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 3** : proxy MCP Streamable HTTP, chat web.
 - **Lot 4** : SSO OIDC + locaux, rôles, clés/quotas, audit, activité, backup, a11y.
 - **Lot 5** : agent local `uniflot-host-agent` + adaptateur `ServiceController` (drain → stop/restart → santé → rotation).
+- **Lot 6** : timeline événements flotte (drain / bascule / enroll / erreurs) + bandeau chat ops (nœud, drain, maintenance).
 
 ## Démarrage démo (sans GPU)
 
@@ -59,6 +60,14 @@ bash scripts/demo-lot5.sh
 
 Sans essai sur hôte Ubuntu réel : **lot 5 non validé sur hôte réel** (même si simulateur / CI verts).
 
+Lot 6 (timeline + chat ops) :
+
+```bash
+bash scripts/demo-lot6.sh
+```
+
+Vérifie `GET /api/admin/fleet/events` (drain/enroll), `GET /api/admin/chat/ops`, en-têtes `X-Uniflot-*` sur le chat, et incidents drain sur la vue d’ensemble.
+
 ## Tests automatisés
 
 ```bash
@@ -75,6 +84,6 @@ Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/host-agent.md`, `docs/lot
 - `host-agent/` — binaire `uniflot-host-agent` (API restreinte sur l’hôte)
 - `console/` — Nuxt 4.6.4
 - `fake-ollama/`, `fake-mcp/`
-- Migrations `001`…`005_lot5`
+- Migrations `001`…`006_lot6`
 
 Limite V1 : une instance gateway ; compteurs / quotas / drainage en mémoire processus.

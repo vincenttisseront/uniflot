@@ -53,6 +53,27 @@ func main() {
 	})
 	sel := &router.Selector{Store: st, Fleet: fleet, Policy: st}
 	proxy := router.NewProxy(sel)
+	recordFleet := func(ev store.AuditEvent) {
+		_, _ = st.AddAuditEvent(context.Background(), ev)
+	}
+	proxy.OnFleetEvent = recordFleet
+	proxy.HostNames = func(ctx context.Context, serviceID string) (string, store.DesiredState) {
+		svc, err := st.GetService(ctx, serviceID)
+		if err != nil {
+			return "", ""
+		}
+		hostName := ""
+		if svc.HostID != nil {
+			hosts, _ := st.ListHosts(ctx)
+			for _, h := range hosts {
+				if h.ID == *svc.HostID {
+					hostName = h.Name
+					break
+				}
+			}
+		}
+		return hostName, svc.DesiredState
+	}
 	gatewayAuth := &auth.Auth{
 		DemoAdminUser:     cfg.AdminUser,
 		DemoAdminPassword: cfg.AdminPassword,
@@ -72,7 +93,7 @@ func main() {
 		}
 	}
 
-	sync := &admin.SyncLoop{Store: st, Fleet: fleet, Client: &http.Client{Timeout: 10 * time.Second}}
+	sync := &admin.SyncLoop{Store: st, Fleet: fleet, Client: &http.Client{Timeout: 10 * time.Second}, OnFleetEvent: recordFleet}
 	_ = sync.RunOnce(ctx)
 	sync.Start(ctx, cfg.HealthInterval)
 
@@ -264,6 +285,7 @@ func withCORS(origin string, next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

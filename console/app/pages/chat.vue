@@ -6,6 +6,27 @@
       Aucun appel automatique aux outils MCP. Conversations non conservées côté serveur.
     </p>
 
+    <div
+      v-if="opsBanner.visible"
+      class="ops-banner"
+      :class="{ warn: opsBanner.warn }"
+      role="status"
+      aria-live="polite"
+    >
+      <div class="ops-line">
+        <span v-if="opsBanner.node">Nœud : <strong>{{ opsBanner.node }}</strong></span>
+        <span v-if="opsBanner.admission"> · Admission : {{ opsBanner.admission }}</span>
+        <span v-if="opsBanner.desired"> · État désiré : {{ opsBanner.desired }}</span>
+      </div>
+      <div v-if="opsBanner.hint" class="ops-hint">{{ opsBanner.hint }}</div>
+      <ul v-if="opsBanner.maintenance.length" class="ops-maint">
+        <li v-for="m in opsBanner.maintenance" :key="m.service_id">
+          {{ m.host_name }} / {{ m.service_name }} — {{ m.admission_label }}
+          <span v-if="m.maintenance"> (maintenance)</span>
+        </li>
+      </ul>
+    </div>
+
     <div class="panel composer">
       <label class="field">
         Modèle autorisé (compatible chat)
@@ -44,6 +65,14 @@
 <script setup lang="ts">
 type ChatModel = { id: string; name: string }
 type Msg = { role: 'user' | 'assistant'; content: string }
+type MaintRow = {
+  service_id: string
+  service_name: string
+  host_name: string
+  admission_label: string
+  maintenance: boolean
+  draining: boolean
+}
 
 const { api, token, apiBase } = useApi()
 const models = ref<ChatModel[]>([])
@@ -53,6 +82,25 @@ const messages = ref<Msg[]>([])
 const streaming = ref(false)
 const error = ref('')
 let abort: AbortController | null = null
+
+const lastNode = ref('')
+const lastAdmission = ref('')
+const lastDesired = ref('')
+const maintRows = ref<MaintRow[]>([])
+const bannerHint = ref('')
+
+const opsBanner = computed(() => {
+  const warn = maintRows.value.length > 0
+  return {
+    visible: !!(lastNode.value || warn || bannerHint.value),
+    warn,
+    node: lastNode.value,
+    admission: lastAdmission.value,
+    desired: lastDesired.value,
+    hint: bannerHint.value,
+    maintenance: maintRows.value,
+  }
+})
 
 const canSend = computed(() => !!model.value && !!input.value.trim() && !streaming.value)
 
@@ -65,6 +113,61 @@ async function loadModels() {
     }
   } catch (e: any) {
     error.value = e?.message || 'Impossible de charger les modèles'
+  }
+}
+
+async function loadOps() {
+  try {
+    const data = await api<{
+      maintenance?: MaintRow[]
+      banner_hint?: string
+      services?: Array<{
+        service_id: string
+        host_name: string
+        service_name: string
+        admission_label: string
+        desired_label: string
+      }>
+    }>('/api/admin/chat/ops')
+    maintRows.value = data.maintenance || []
+    bannerHint.value = data.banner_hint || ''
+    if (lastNode.value && data.services?.length) {
+      const match = data.services.find((s) => {
+        const label = `${s.host_name} / ${s.service_name}`
+        return label === lastNode.value || s.service_id === lastNode.value
+      })
+      if (match) {
+        lastAdmission.value = match.admission_label
+        lastDesired.value = match.desired_label
+      }
+    }
+  } catch {
+    /* chat ops optional for older gateways */
+  }
+}
+
+function applyOpsHeaders(res: Response) {
+  const host = res.headers.get('X-Uniflot-Host') || ''
+  const service = res.headers.get('X-Uniflot-Service') || ''
+  const admission = res.headers.get('X-Uniflot-Admission') || ''
+  const desired = res.headers.get('X-Uniflot-Desired') || ''
+  if (host || service) {
+    lastNode.value = host && service ? `${host} · ${service}` : host || service
+  }
+  if (admission) {
+    const map: Record<string, string> = {
+      admitting: 'Admet le trafic',
+      draining: 'Drainage en cours (nouvelles refusées)',
+      closed: 'Fermé (hors trafic)',
+    }
+    lastAdmission.value = map[admission] || admission
+  }
+  if (desired) {
+    const map: Record<string, string> = {
+      admitting: 'En rotation',
+      maintenance: 'Maintenance',
+    }
+    lastDesired.value = map[desired] || desired
   }
 }
 
@@ -95,6 +198,8 @@ async function send() {
         messages: history,
       }),
     })
+    applyOpsHeaders(res)
+    await loadOps()
     if (!res.ok) {
       let msg = `Erreur HTTP ${res.status}`
       try {
@@ -151,6 +256,7 @@ async function send() {
   } finally {
     streaming.value = false
     abort = null
+    loadOps().catch(() => {})
   }
 }
 
@@ -158,12 +264,31 @@ function interrupt() {
   abort?.abort()
 }
 
-onMounted(loadModels)
+onMounted(() => {
+  loadModels()
+  loadOps()
+  const id = setInterval(() => loadOps().catch(() => {}), 5000)
+  onBeforeUnmount(() => clearInterval(id))
+})
 </script>
 
 <style scoped>
 .chat-page { max-width: 820px; }
 .meta { color: var(--muted); margin-top: -8px; }
+.ops-banner {
+  margin: var(--space-4) 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #f6f7f9;
+}
+.ops-banner.warn {
+  border-color: #e0b44b;
+  background: #fff8e8;
+}
+.ops-line { font-size: 0.95rem; }
+.ops-hint { margin-top: 6px; color: var(--muted); }
+.ops-maint { margin: 8px 0 0; padding-left: 1.2rem; color: var(--muted); font-size: 0.9rem; }
 .composer { margin: var(--space-4) 0; }
 .composer textarea, .composer select {
   padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: #fff;

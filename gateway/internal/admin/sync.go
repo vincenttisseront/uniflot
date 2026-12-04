@@ -13,9 +13,10 @@ import (
 )
 
 type SyncLoop struct {
-	Store  *store.Store
-	Fleet  *router.Fleet
-	Client *http.Client
+	Store        *store.Store
+	Fleet        *router.Fleet
+	Client       *http.Client
+	OnFleetEvent func(store.AuditEvent)
 }
 
 func (s *SyncLoop) RunOnce(ctx context.Context) error {
@@ -142,8 +143,32 @@ func (s *SyncLoop) RunOnce(ctx context.Context) error {
 			_ = s.Store.UpdateServiceSuspension(ctx, svc.ID, nil, 0)
 		}
 
+		prevHealth := svc.Health
 		if err := s.Store.UpdateServiceHealth(ctx, svc.ID, health, detail, now); err != nil {
 			log.Printf("health update %s: %v", svc.ID, err)
+		}
+		// Only emit when leaving a healthy state (avoid seed/startup noise).
+		if health != store.HealthHealthy && prevHealth == store.HealthHealthy && s.OnFleetEvent != nil {
+			hostName := ""
+			if svc.HostID != nil {
+				if hosts, err := s.Store.ListHosts(ctx); err == nil {
+					for _, h := range hosts {
+						if h.ID == *svc.HostID {
+							hostName = h.Name
+							break
+						}
+					}
+				}
+			}
+			s.OnFleetEvent(store.AuditEvent{
+				Actor:      "sync",
+				Role:       "system",
+				Action:     FleetActionError,
+				TargetType: "service",
+				TargetID:   svc.ID,
+				Result:     string(health),
+				Detail:     "host=" + hostName + " service=" + svc.Name + " · " + detail,
+			})
 		}
 
 		if r.okSync {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -67,14 +68,27 @@ func (s *Store) Migrate(ctx context.Context, migrationsPath string) error {
 }
 
 func (s *Store) UpsertHost(ctx context.Context, name string) (Host, error) {
+	h, _, err := s.EnsureHost(ctx, name)
+	return h, err
+}
+
+// EnsureHost inserts a host by name or returns the existing one. created is true on first insert.
+func (s *Store) EnsureHost(ctx context.Context, name string) (Host, bool, error) {
 	id := uuid.NewString()
 	var h Host
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO hosts (id, name) VALUES ($1, $2)
-		ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+		ON CONFLICT (name) DO NOTHING
 		RETURNING id, name, COALESCE(agent_base_url, ''), COALESCE(agent_token, ''), COALESCE(agent_tls_skip_verify, false), created_at
 	`, id, name).Scan(&h.ID, &h.Name, &h.AgentBaseURL, &h.AgentToken, &h.AgentTLSSkipVerify, &h.CreatedAt)
-	return h, err
+	if err == nil {
+		return h, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return Host{}, false, err
+	}
+	existing, err := s.GetHostByName(ctx, name)
+	return existing, false, err
 }
 
 // UpdateHostAgent configures the local host-agent connector for an Ubuntu host.
@@ -711,12 +725,40 @@ func (s *Store) AddAuditEvent(ctx context.Context, ev AuditEvent) (AuditEvent, e
 }
 
 func (s *Store) ListAuditEvents(ctx context.Context, limit int) ([]AuditEvent, error) {
+	return s.ListAuditEventsFiltered(ctx, AuditFilter{Limit: limit})
+}
+
+// AuditFilter selects audit rows. When FleetOnly is true, only fleet_* actions are returned.
+type AuditFilter struct {
+	Limit     int
+	FleetOnly bool
+	Actions   []string
+}
+
+func (s *Store) ListAuditEventsFiltered(ctx context.Context, f AuditFilter) ([]AuditEvent, error) {
+	limit := f.Limit
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.pool.Query(ctx, `
+	q := `
 		SELECT id, created_at, actor, role, action, target_type, target_id, result, detail, correlation_id
-		FROM audit_events ORDER BY created_at DESC LIMIT $1`, limit)
+		FROM audit_events`
+	args := []any{}
+	var where []string
+	if f.FleetOnly {
+		where = append(where, `action LIKE 'fleet_%'`)
+	}
+	if len(f.Actions) > 0 {
+		where = append(where, fmt.Sprintf(`action = ANY($%d)`, len(args)+1))
+		args = append(args, f.Actions)
+	}
+	if len(where) > 0 {
+		q += ` WHERE ` + strings.Join(where, ` AND `)
+	}
+	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT $%d`, len(args)+1)
+	args = append(args, limit)
+
+	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

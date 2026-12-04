@@ -107,8 +107,8 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	w.Header().Set("X-Uniflot-Service", svc.ID)
-	w.Header().Set("X-Uniflot-Request", live.ID)
+	p.RecordFailoverIfNeeded(r.Context(), req.Model, svc.ID, live.ID)
+	p.WriteOpsHeaders(w, r.Context(), svc, live.ID)
 	id := "chatcmpl-" + live.ID
 	created := time.Now().Unix()
 
