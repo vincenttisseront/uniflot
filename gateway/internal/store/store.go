@@ -575,8 +575,17 @@ func (s *Store) UpsertClientKey(ctx context.Context, key ClientKey) (ClientKey, 
 	if key.AllowedServices == nil {
 		key.AllowedServices = []string{}
 	}
+	if key.AllowedTools == nil {
+		key.AllowedTools = []string{}
+	}
 	if key.AllowedGroups == nil {
 		key.AllowedGroups = []string{}
+	}
+	if key.AllowedCIDRs == nil {
+		key.AllowedCIDRs = []string{}
+	}
+	if key.AllowedWindows == nil {
+		key.AllowedWindows = []string{}
 	}
 	if key.Fingerprint == "" && key.KeyValue != "" {
 		key.Fingerprint = FingerprintKey(key.KeyValue)
@@ -584,36 +593,43 @@ func (s *Store) UpsertClientKey(ctx context.Context, key ClientKey) (ClientKey, 
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO client_keys (
 			id, label, key_value, scope, allowed_models, allowed_services,
-			status, rpm_limit, allowed_groups, fingerprint, suspended_at, revoked_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW())
+			allowed_tools, status, rpm_limit, allowed_groups, allowed_cidrs, allowed_windows,
+			fingerprint, suspended_at, revoked_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())
 		ON CONFLICT (key_value) DO UPDATE SET
 			label = EXCLUDED.label,
 			scope = EXCLUDED.scope,
 			allowed_models = EXCLUDED.allowed_models,
 			allowed_services = EXCLUDED.allowed_services,
+			allowed_tools = EXCLUDED.allowed_tools,
 			status = EXCLUDED.status,
 			rpm_limit = EXCLUDED.rpm_limit,
 			allowed_groups = EXCLUDED.allowed_groups,
+			allowed_cidrs = EXCLUDED.allowed_cidrs,
+			allowed_windows = EXCLUDED.allowed_windows,
 			fingerprint = COALESCE(NULLIF(EXCLUDED.fingerprint, ''), client_keys.fingerprint),
 			suspended_at = EXCLUDED.suspended_at,
 			revoked_at = EXCLUDED.revoked_at,
 			updated_at = NOW()
-		RETURNING id, label, key_value, scope, allowed_models, allowed_services,
-			status, rpm_limit, allowed_groups, fingerprint, suspended_at, revoked_at, created_at, updated_at
+		RETURNING id, label, key_value, scope, allowed_models, allowed_services, allowed_tools,
+			status, rpm_limit, allowed_groups, allowed_cidrs, allowed_windows, fingerprint, suspended_at,
+			revoked_at, created_at, updated_at
 	`, key.ID, key.Label, key.KeyValue, key.Scope, key.AllowedModels, key.AllowedServices,
-		key.Status, key.RPMLimit, key.AllowedGroups, key.Fingerprint, key.SuspendedAt, key.RevokedAt,
+		key.AllowedTools, key.Status, key.RPMLimit, key.AllowedGroups, key.AllowedCIDRs, key.AllowedWindows,
+		key.Fingerprint, key.SuspendedAt, key.RevokedAt,
 	).Scan(
-		&key.ID, &key.Label, &key.KeyValue, &key.Scope, &key.AllowedModels, &key.AllowedServices,
-		&key.Status, &key.RPMLimit, &key.AllowedGroups, &key.Fingerprint, &key.SuspendedAt, &key.RevokedAt,
-		&key.CreatedAt, &key.UpdatedAt,
+		&key.ID, &key.Label, &key.KeyValue, &key.Scope, &key.AllowedModels, &key.AllowedServices, &key.AllowedTools,
+		&key.Status, &key.RPMLimit, &key.AllowedGroups, &key.AllowedCIDRs, &key.AllowedWindows, &key.Fingerprint,
+		&key.SuspendedAt, &key.RevokedAt, &key.CreatedAt, &key.UpdatedAt,
 	)
 	return key, err
 }
 
 func (s *Store) ListClientKeys(ctx context.Context) ([]ClientKey, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, label, key_value, scope, allowed_models, allowed_services,
-			status, rpm_limit, allowed_groups, fingerprint, suspended_at, revoked_at, created_at, updated_at
+		SELECT id, label, key_value, scope, allowed_models, allowed_services, allowed_tools,
+			status, rpm_limit, allowed_groups, allowed_cidrs, allowed_windows, fingerprint,
+			suspended_at, revoked_at, created_at, updated_at
 		FROM client_keys ORDER BY label`)
 	if err != nil {
 		return nil, err
@@ -632,16 +648,18 @@ func (s *Store) ListClientKeys(ctx context.Context) ([]ClientKey, error) {
 
 func (s *Store) GetClientKey(ctx context.Context, id string) (ClientKey, error) {
 	row := s.pool.QueryRow(ctx, `
-		SELECT id, label, key_value, scope, allowed_models, allowed_services,
-			status, rpm_limit, allowed_groups, fingerprint, suspended_at, revoked_at, created_at, updated_at
+		SELECT id, label, key_value, scope, allowed_models, allowed_services, allowed_tools,
+			status, rpm_limit, allowed_groups, allowed_cidrs, allowed_windows, fingerprint,
+			suspended_at, revoked_at, created_at, updated_at
 		FROM client_keys WHERE id = $1`, id)
 	return scanClientKey(row)
 }
 
 func (s *Store) FindClientKey(ctx context.Context, keyValue string) (ClientKey, bool, error) {
 	row := s.pool.QueryRow(ctx, `
-		SELECT id, label, key_value, scope, allowed_models, allowed_services,
-			status, rpm_limit, allowed_groups, fingerprint, suspended_at, revoked_at, created_at, updated_at
+		SELECT id, label, key_value, scope, allowed_models, allowed_services, allowed_tools,
+			status, rpm_limit, allowed_groups, allowed_cidrs, allowed_windows, fingerprint,
+			suspended_at, revoked_at, created_at, updated_at
 		FROM client_keys WHERE key_value = $1
 	`, keyValue)
 	k, err := scanClientKey(row)
@@ -679,27 +697,79 @@ func (s *Store) SetClientKeyStatus(ctx context.Context, id string, status KeySta
 	return s.GetClientKey(ctx, id)
 }
 
-func (s *Store) UpdateClientKeyMeta(ctx context.Context, id string, label string, scope KeyScope, rpm int, models, services, groups []string) (ClientKey, error) {
+func (s *Store) UpdateClientKeyMeta(ctx context.Context, id string, label string, scope KeyScope, rpm int, models, services, tools, groups, cidrs, windows []string) (ClientKey, error) {
 	if models == nil {
 		models = []string{}
 	}
 	if services == nil {
 		services = []string{}
 	}
+	if tools == nil {
+		tools = []string{}
+	}
 	if groups == nil {
 		groups = []string{}
+	}
+	if cidrs == nil {
+		cidrs = []string{}
+	}
+	if windows == nil {
+		windows = []string{}
 	}
 	_, err := s.pool.Exec(ctx, `
 		UPDATE client_keys SET
 			label = $2, scope = $3, rpm_limit = $4,
-			allowed_models = $5, allowed_services = $6, allowed_groups = $7,
+			allowed_models = $5, allowed_services = $6, allowed_tools = $7, allowed_groups = $8,
+			allowed_cidrs = $9, allowed_windows = $10,
 			updated_at = NOW()
 		WHERE id = $1 AND status <> 'revoked'
-	`, id, label, scope, rpm, models, services, groups)
+	`, id, label, scope, rpm, models, services, tools, groups, cidrs, windows)
 	if err != nil {
 		return ClientKey{}, err
 	}
 	return s.GetClientKey(ctx, id)
+}
+
+func (s *Store) UpsertOIDCRoleMapping(ctx context.Context, m OIDCRoleMapping) (OIDCRoleMapping, error) {
+	if m.ID == "" {
+		m.ID = uuid.NewString()
+	}
+	m.GroupName = strings.TrimSpace(m.GroupName)
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO oidc_role_mappings (id, group_name, role, updated_at)
+		VALUES ($1, $2, $3, NOW())
+		ON CONFLICT (group_name) DO UPDATE SET
+			role = EXCLUDED.role,
+			updated_at = NOW()
+		RETURNING id, group_name, role, created_at, updated_at
+	`, m.ID, m.GroupName, m.Role).Scan(&m.ID, &m.GroupName, &m.Role, &m.CreatedAt, &m.UpdatedAt)
+	return m, err
+}
+
+func (s *Store) ListOIDCRoleMappings(ctx context.Context) ([]OIDCRoleMapping, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, group_name, role, created_at, updated_at
+		FROM oidc_role_mappings
+		ORDER BY group_name
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OIDCRoleMapping
+	for rows.Next() {
+		var m OIDCRoleMapping
+		if err := rows.Scan(&m.ID, &m.GroupName, &m.Role, &m.CreatedAt, &m.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DeleteOIDCRoleMapping(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM oidc_role_mappings WHERE id = $1`, id)
+	return err
 }
 
 func (s *Store) UpsertLocalUser(ctx context.Context, u LocalUser) (LocalUser, error) {
@@ -966,9 +1036,9 @@ func (s *Store) AggregateRefusals(ctx context.Context, f RefusalFilter) ([]map[s
 func scanClientKey(row scanner) (ClientKey, error) {
 	var k ClientKey
 	err := row.Scan(
-		&k.ID, &k.Label, &k.KeyValue, &k.Scope, &k.AllowedModels, &k.AllowedServices,
-		&k.Status, &k.RPMLimit, &k.AllowedGroups, &k.Fingerprint, &k.SuspendedAt, &k.RevokedAt,
-		&k.CreatedAt, &k.UpdatedAt,
+		&k.ID, &k.Label, &k.KeyValue, &k.Scope, &k.AllowedModels, &k.AllowedServices, &k.AllowedTools,
+		&k.Status, &k.RPMLimit, &k.AllowedGroups, &k.AllowedCIDRs, &k.AllowedWindows, &k.Fingerprint,
+		&k.SuspendedAt, &k.RevokedAt, &k.CreatedAt, &k.UpdatedAt,
 	)
 	return k, err
 }

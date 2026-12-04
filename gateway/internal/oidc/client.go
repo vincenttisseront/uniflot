@@ -29,6 +29,7 @@ type Client struct {
 	HTTP   *http.Client
 	Mock   *MockProvider // optional
 	Secret []byte
+	ResolveRole func(groups []string, claimed store.Role) store.Role
 }
 
 func (c *Client) AuthURL(state, demoRole string) (string, error) {
@@ -92,7 +93,8 @@ func (c *Client) Exchange(code string) (sub string, email string, role store.Rol
 		if e != nil {
 			return "", "", "", e
 		}
-		return claims.Sub, claims.Email, mapRole(claims.UniflotRole), nil
+		role = c.resolveRole(claims.Groups, mapRole(claims.UniflotRole))
+		return claims.Sub, claims.Email, role, nil
 	}
 
 	disc, err := c.discover()
@@ -143,6 +145,7 @@ func (c *Client) Exchange(code string) (sub string, email string, role store.Rol
 		Email       string `json:"email"`
 		Name        string `json:"name"`
 		UniflotRole string `json:"uniflot_role"`
+		Groups      []string `json:"groups"`
 	}
 	_ = json.Unmarshal(uiBody, &ui)
 	if ui.Sub == "" {
@@ -151,7 +154,7 @@ func (c *Client) Exchange(code string) (sub string, email string, role store.Rol
 	if ui.Email == "" {
 		ui.Email = ui.Name
 	}
-	return ui.Sub, ui.Email, mapRole(ui.UniflotRole), nil
+	return ui.Sub, ui.Email, c.resolveRole(ui.Groups, mapRole(ui.UniflotRole)), nil
 }
 
 type discovery struct {
@@ -199,4 +202,11 @@ func mapRole(v string) store.Role {
 	default:
 		return store.RoleOperator
 	}
+}
+
+func (c *Client) resolveRole(groups []string, claimed store.Role) store.Role {
+	if c != nil && c.ResolveRole != nil {
+		return c.ResolveRole(groups, claimed)
+	}
+	return claimed
 }

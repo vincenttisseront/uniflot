@@ -149,6 +149,16 @@ func main() {
 				Scopes:       cfg.OIDCScopes,
 			},
 			Secret: []byte(cfg.SessionSecret),
+			ResolveRole: func(groups []string, claimed store.Role) store.Role {
+				mappings, err := st.ListOIDCRoleMappings(context.Background())
+				if err != nil || len(mappings) == 0 {
+					if claimed == "" {
+						return store.RoleChat
+					}
+					return claimed
+				}
+				return oidc.ResolveRoleFromMappings(groups, claimed, mappings)
+			},
 		}
 		if cfg.OIDCMock {
 			mockOIDC = oidc.NewMock(cfg.OIDCIssuer, cfg.OIDCClientID, cfg.OIDCClientSecret, []byte(cfg.SessionSecret))

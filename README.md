@@ -11,6 +11,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 7** : shadow traffic (% vers nœud candidat) + canary de modèle (% vers nouvelle révision), config console et métriques.
 - **Lot 8** : inventaire matériel via host-agent, heartbeat/version/capacité par hôte, wizard onboarding + test de connectivité.
 - **Lot 9** : catalogue MCP flotte unifié `/mcp`, audit des `tools/call` (args redactés) et circuit breaker MCP par backend.
+- **Lot 10** : restrictions fines sur clés clientes (modèles, services/tools MCP, IPs, fenêtres UTC) + mapping groupes OIDC vers rôles console.
 
 ## Démarrage démo (sans GPU)
 
@@ -95,6 +96,15 @@ bash scripts/demo-lot9.sh
 
 Vérifie `POST /mcp` (`tools/list` + `tools/call`) comme URL MCP flotte unique, l’audit des tool calls dans `/api/admin/audit`, puis l’ouverture du circuit breaker après 3 échecs consécutifs sur `/mcp/demo-readonly`.
 
+Lot 10 (gouvernance clés + SSO groupes) :
+
+```bash
+cd gateway && go test ./internal/auth ./internal/mcp ./internal/oidc -count=1
+cd console && pnpm run build
+```
+
+Vérifie dans **Applications** la création/édition d’une clé avec IPs/CIDR, fenêtres UTC, services/tools MCP, puis le bloc **Mapping groupes SSO → rôles console**. Côté API, les refus `ip_forbidden` / `schedule_forbidden` apparaissent dans `/api/admin/refusals`.
+
 ## Tests automatisés
 
 ```bash
@@ -111,6 +121,6 @@ Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/host-agent.md`, `docs/lot
 - `host-agent/` — binaire `uniflot-host-agent` (API restreinte sur l’hôte)
 - `console/` — Nuxt 4.6.4
 - `fake-ollama/`, `fake-mcp/`
-- Migrations `001`…`009_lot9`
+- Migrations `001`…`010_lot10`
 
 Limite V1 : une instance gateway ; compteurs / quotas / drainage en mémoire processus.

@@ -121,6 +121,10 @@ func (p *Proxy) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	toolName := toolNameFromParams(env.Params)
+	if !ToolAllowed(info, toolName) {
+		p.writeRPCError(w, env.ID, -32602, "outil non autorisé: "+toolName)
+		return
+	}
 	args := toolArgsFromParams(env.Params)
 	call := store.MCPToolCall{
 		KeyID:          info.ID,
@@ -315,7 +319,13 @@ func (p *Proxy) buildCatalogue(ctx context.Context, info *auth.ClientKeyInfo) ([
 			raw[i].DisplayName = raw[i].BackendService + "." + raw[i].BackendTool
 		}
 	}
-	return raw, degraded, nil
+	filtered := raw[:0]
+	for _, tool := range raw {
+		if ToolAllowed(info, tool.DisplayName) || ToolAllowed(info, tool.BackendTool) {
+			filtered = append(filtered, tool)
+		}
+	}
+	return filtered, degraded, nil
 }
 
 func (p *Proxy) proxyToService(w http.ResponseWriter, r *http.Request, svc store.Service, body []byte, rpcMethod string, call *store.MCPToolCall) {
@@ -416,11 +426,33 @@ func ServiceAllowed(info *auth.ClientKeyInfo, serviceName string) bool {
 	if info == nil {
 		return false
 	}
-	if info.Scope == store.ScopeFleet {
-		return true
+	if len(info.AllowedServices) == 0 {
+		return info.Scope == store.ScopeFleet
 	}
 	for _, s := range info.AllowedServices {
 		if s == serviceName || s == "*" {
+			return true
+		}
+	}
+	return false
+}
+
+func ToolAllowed(info *auth.ClientKeyInfo, toolName string) bool {
+	if info == nil {
+		return false
+	}
+	if len(info.AllowedTools) == 0 {
+		return true
+	}
+	for _, allowed := range info.AllowedTools {
+		allowed = strings.TrimSpace(allowed)
+		if allowed == "" {
+			continue
+		}
+		if allowed == "*" || allowed == toolName {
+			return true
+		}
+		if strings.HasPrefix(toolName, allowed+".") || strings.HasSuffix(toolName, "."+allowed) {
 			return true
 		}
 	}
