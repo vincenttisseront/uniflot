@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"net/http"
 	"strconv"
@@ -250,8 +251,32 @@ func (s *SyncLoop) syncHosts(ctx context.Context, hosts []store.Host) {
 			}
 			continue
 		}
+		profile, _ := json.Marshal(info.HardwareProfile)
+		observed, _ := json.Marshal(map[string]any{
+			"discovered_services": info.DiscoveredServices,
+			"agent_version":       info.Version,
+			"declared_capacity":   info.DeclaredCapacity,
+			"suggested_capacity":  info.SuggestedCapacity,
+			"gpu_vendor":          info.HardwareProfile.Vendor,
+		})
 		hb := info.HeartbeatAt
 		invAt := time.Now().UTC()
+		score := 40
+		if info.Version != "" {
+			score += 10
+		}
+		if info.Hardware.GPUVRAMMBTotal > 0 || info.HardwareProfile.Vendor == "cpu" || info.HardwareProfile.Vendor == "apple" {
+			score += 20
+		}
+		if len(info.DiscoveredServices) > 0 {
+			score += 15
+		}
+		if time.Since(info.HeartbeatAt) < 2*time.Minute {
+			score += 15
+		}
+		if host.Quarantined {
+			score = 25
+		}
 		if err := s.Store.UpdateHostAgentSnapshot(ctx, host.ID, store.HostAgentSnapshot{
 			Version:            info.Version,
 			DeclaredCapacity:   info.DeclaredCapacity,
@@ -264,9 +289,39 @@ func (s *SyncLoop) syncHosts(ctx context.Context, hosts []store.Host) {
 			GPUVRAMMB:          info.Hardware.GPUVRAMMBTotal,
 			GPUVRAMFreeMB:      info.Hardware.GPUVRAMMBFree,
 			InventoryUpdatedAt: &invAt,
+			Fingerprint:        info.Fingerprint,
+			GPUVendor:          info.HardwareProfile.Vendor,
+			GPUProfileJSON:     string(profile),
+			SuggestedCapacity:  info.SuggestedCapacity,
+			ObservedConfigJSON: string(observed),
+			HealthScore:        score,
 		}); err != nil {
 			log.Printf("host agent snapshot %s: %v", host.Name, err)
 			continue
+		}
+		// Auto-quarantine on fingerprint change after first enroll.
+		if host.Fingerprint != "" && info.Fingerprint != "" && host.Fingerprint != info.Fingerprint {
+			_ = s.Store.UpdateHostQuarantine(ctx, host.ID, true, "fingerprint mismatch — possible machine replace")
+			if s.OnFleetEvent != nil {
+				s.OnFleetEvent(store.AuditEvent{
+					Actor: "sync", Role: "system", Action: "host_quarantine",
+					TargetType: "host", TargetID: host.ID, Result: "true",
+					Detail: "fingerprint mismatch host=" + host.Name,
+				})
+			}
+		}
+		// Auto-quarantine if GPU previously present then lost.
+		hadGPU := host.GPUVRAMMB > 0 || (host.GPUVendor != "" && host.GPUVendor != "cpu")
+		lostGPU := info.Hardware.GPUVRAMMBTotal <= 0 && info.HardwareProfile.Vendor == "cpu"
+		if hadGPU && lostGPU && !host.Quarantined {
+			_ = s.Store.UpdateHostQuarantine(ctx, host.ID, true, "GPU disparue — inventaire CPU-only après GPU")
+			if s.OnFleetEvent != nil {
+				s.OnFleetEvent(store.AuditEvent{
+					Actor: "sync", Role: "system", Action: "host_quarantine",
+					TargetType: "host", TargetID: host.ID, Result: "true",
+					Detail: "gpu lost host=" + host.Name,
+				})
+			}
 		}
 		if s.OnFleetEvent != nil && (host.AgentHeartbeatAt == nil || host.AgentLastError != "") {
 			s.OnFleetEvent(store.AuditEvent{

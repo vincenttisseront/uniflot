@@ -1,0 +1,341 @@
+<template>
+  <div class="host-page">
+    <p class="back"><NuxtLink to="/flotte">← Flotte</NuxtLink></p>
+    <header class="page-head">
+      <h1 class="display">{{ hostName }}</h1>
+      <p class="meta">
+        Score santé <strong class="tabular">{{ detail?.health_score ?? '—' }}</strong>
+        <span v-if="detail?.quarantined" class="q-badge">Quarantaine</span>
+        <span v-if="detail?.gpu_vendor"> · {{ detail.gpu_vendor }}</span>
+      </p>
+    </header>
+
+    <p v-if="error" class="error-box">{{ error }}</p>
+
+    <section class="panel grid-2" aria-label="Identité">
+      <div>
+        <h2>Inventaire</h2>
+        <p>Fingerprint : <span class="mono">{{ detail?.fingerprint || '—' }}</span></p>
+        <p>CPU : {{ detail?.hardware?.cpu_model || '—' }} ({{ detail?.hardware?.cpu_cores || '—' }} cœurs)</p>
+        <p>GPU : {{ detail?.hardware?.gpu_summary || '—' }}</p>
+        <p>VRAM : <span class="tabular">{{ detail?.hardware?.gpu_vram_mb || 0 }}</span> Mo · suggéré {{ detail?.suggested_capacity ?? '—' }} places</p>
+        <p>TLS : <span class="mono">{{ detail?.tls_fingerprint || '—' }}</span></p>
+      </div>
+      <div>
+        <h2>Labels</h2>
+        <textarea v-model="labelsEdit" class="code" rows="4" placeholder='{"dc":"paris"}' />
+        <div class="actions">
+          <button class="btn btn-primary" type="button" :disabled="busy" @click="saveLabels">Enregistrer labels</button>
+          <button class="btn" type="button" :disabled="busy" @click="refreshHealth">Rafraîchir santé</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" aria-label="Actions ops">
+      <h2>Pilotage</h2>
+      <div class="actions">
+        <button class="btn" type="button" :disabled="busy" @click="discoverServices">Scanner services</button>
+        <button class="btn" type="button" :disabled="busy" @click="loadModels">Catalogue modèles</button>
+        <button class="btn" type="button" :disabled="busy" @click="loadTelemetry">Télémétrie GPU</button>
+        <button class="btn" type="button" :disabled="busy" @click="loadUpdate">Update status</button>
+        <button class="btn" type="button" :disabled="busy" @click="refreshDrift">Drift</button>
+        <button class="btn" type="button" :disabled="busy" @click="remediateDrift">Accepter observed (drift)</button>
+        <button class="btn" type="button" :disabled="busy" @click="loadWarmPins">Warm/pin suggestions</button>
+        <button class="btn" type="button" :disabled="busy" @click="tlsEnroll">TLS enroll</button>
+        <button class="btn" type="button" :disabled="busy" @click="sshBootstrap">SSH bootstrap</button>
+        <button
+          class="btn"
+          type="button"
+          :disabled="busy"
+          @click="toggleQuarantine"
+        >
+          {{ detail?.quarantined ? 'Lever quarantaine' : 'Mettre en quarantaine' }}
+        </button>
+      </div>
+    </section>
+
+    <section v-if="discovered?.length" class="panel">
+      <h2>Services détectés</h2>
+      <ul class="list">
+        <li v-for="s in discovered" :key="s.name + s.port">{{ s.name }} · {{ s.kind }} · {{ s.state }} · :{{ s.port }}</li>
+      </ul>
+    </section>
+
+    <section v-if="models" class="panel">
+      <h2>Modèles locaux</h2>
+      <ul class="list">
+        <li v-for="m in models.models || []" :key="m.name">
+          {{ m.name }}
+          <button class="btn" type="button" @click="pullModel(m.name)">Pull / refresh</button>
+          <button class="btn" type="button" @click="deleteModel(m.name)">Delete</button>
+        </li>
+      </ul>
+      <div class="pull-row">
+        <input v-model="pullName" placeholder="llama3.2:latest" />
+        <button class="btn btn-primary" type="button" :disabled="busy || !pullName" @click="pullModel(pullName)">Pull</button>
+      </div>
+    </section>
+
+    <section v-if="telemetry" class="panel">
+      <h2>Télémétrie GPU</h2>
+      <pre class="code mono">{{ JSON.stringify(telemetry, null, 2) }}</pre>
+    </section>
+
+    <section v-if="updateStatus" class="panel">
+      <h2>Update</h2>
+      <pre class="code mono">{{ JSON.stringify(updateStatus, null, 2) }}</pre>
+    </section>
+
+    <section v-if="drift" class="panel">
+      <h2>Drift config</h2>
+      <pre class="code mono">{{ JSON.stringify(drift, null, 2) }}</pre>
+    </section>
+
+    <section v-if="warmPins" class="panel">
+      <h2>Warm / pin (VRAM)</h2>
+      <pre class="code mono">{{ JSON.stringify(warmPins, null, 2) }}</pre>
+    </section>
+
+    <section v-if="sshCmd" class="panel">
+      <h2>SSH bootstrap</h2>
+      <textarea class="code" readonly :value="sshCmd" rows="8" />
+    </section>
+
+    <p v-if="okMsg" class="ok">{{ okMsg }}</p>
+  </div>
+</template>
+
+<script setup lang="ts">
+const route = useRoute()
+const { api } = useApi()
+const toast = useToast()
+
+const hostName = computed(() => String(route.params.host || ''))
+const detail = ref<any>(null)
+const labelsEdit = ref('{}')
+const discovered = ref<any[] | null>(null)
+const models = ref<any>(null)
+const telemetry = ref<any>(null)
+const updateStatus = ref<any>(null)
+const drift = ref<any>(null)
+const warmPins = ref<any>(null)
+const sshCmd = ref('')
+const pullName = ref('')
+const busy = ref(false)
+const error = ref('')
+const okMsg = ref('')
+
+async function load() {
+  error.value = ''
+  try {
+    detail.value = await api(`/api/admin/hosts/${hostName.value}`)
+    labelsEdit.value = JSON.stringify(detail.value?.labels || {}, null, 2)
+  } catch (e: any) {
+    error.value = e.message
+  }
+}
+
+async function saveLabels() {
+  busy.value = true
+  try {
+    const labels = JSON.parse(labelsEdit.value || '{}')
+    detail.value = await api(`/api/admin/hosts/${hostName.value}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ labels }),
+    })
+    toast.success('Labels enregistrés')
+  } catch (e: any) {
+    error.value = e.message
+    toast.error('Labels', e.message)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function refreshHealth() {
+  busy.value = true
+  try {
+    const h = await api(`/api/admin/hosts/${hostName.value}/health`)
+    okMsg.value = `Score santé ${h.health_score}`
+    await load()
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function discoverServices() {
+  busy.value = true
+  try {
+    const res = await api(`/api/admin/hosts/${hostName.value}/discover-services`, { method: 'POST' })
+    discovered.value = res.services || []
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function loadModels() {
+  busy.value = true
+  try {
+    models.value = await api(`/api/admin/hosts/${hostName.value}/models`)
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function pullModel(name: string) {
+  busy.value = true
+  try {
+    await api(`/api/admin/hosts/${hostName.value}/models/pull`, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    })
+    toast.success('Pull accepté', name)
+    await loadModels()
+  } catch (e: any) {
+    toast.error('Pull', e.message)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function deleteModel(name: string) {
+  busy.value = true
+  try {
+    await api(`/api/admin/hosts/${hostName.value}/models/delete`, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    })
+    toast.success('Delete accepté', name)
+    await loadModels()
+  } catch (e: any) {
+    toast.error('Delete', e.message)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function remediateDrift() {
+  busy.value = true
+  try {
+    drift.value = await api(`/api/admin/hosts/${hostName.value}/drift-remediate`, {
+      method: 'POST',
+      body: JSON.stringify({ mode: 'accept_observed' }),
+    })
+    toast.success('Drift accepté')
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function loadTelemetry() {
+  busy.value = true
+  try {
+    telemetry.value = await api(`/api/admin/hosts/${hostName.value}/gpu-telemetry`)
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function loadUpdate() {
+  busy.value = true
+  try {
+    updateStatus.value = await api(`/api/admin/hosts/${hostName.value}/update-status`)
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function refreshDrift() {
+  busy.value = true
+  try {
+    drift.value = await api(`/api/admin/hosts/${hostName.value}/drift`, { method: 'POST' })
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function loadWarmPins() {
+  busy.value = true
+  try {
+    warmPins.value = await api(`/api/admin/hosts/${hostName.value}/warm-pins`)
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function tlsEnroll() {
+  busy.value = true
+  try {
+    const res = await api(`/api/admin/hosts/${hostName.value}/tls-enroll`, { method: 'POST' })
+    okMsg.value = `TLS fingerprint ${res.tls_fingerprint}`
+    await load()
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function sshBootstrap() {
+  busy.value = true
+  try {
+    const res = await api(`/api/admin/hosts/${hostName.value}/ssh-bootstrap`, { method: 'POST', body: '{}' })
+    sshCmd.value = res.ssh_command || ''
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function toggleQuarantine() {
+  busy.value = true
+  try {
+    detail.value = await api(`/api/admin/hosts/${hostName.value}/quarantine`, {
+      method: 'POST',
+      body: JSON.stringify({
+        quarantined: !detail.value?.quarantined,
+        reason: detail.value?.quarantined ? '' : 'cordon opérateur',
+      }),
+    })
+    toast.success(detail.value.quarantined ? 'Quarantaine active' : 'Quarantaine levée')
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+onMounted(load)
+</script>
+
+<style scoped>
+.back { margin: 0 0 8px; }
+.display { font-family: var(--font-display); font-size: 1.6rem; margin: 0; }
+.meta { color: var(--muted); }
+.panel { margin-bottom: var(--space-4); }
+.grid-2 { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.code { width: 100%; font-family: var(--mono); box-sizing: border-box; }
+.list { padding-left: 1.1rem; }
+.q-badge { margin-left: 8px; color: var(--warn); font-weight: 600; }
+.ok { color: var(--ok); }
+.pull-row { display: flex; gap: 8px; margin-top: 8px; }
+.pull-row input { flex: 1; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); }
+</style>

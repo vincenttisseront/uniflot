@@ -22,12 +22,17 @@
       <p class="hint">Génère le bootstrap et la commande one-liner pour l’hôte cible.</p>
       <div class="grid">
         <label>
-          Hôte
-          <input v-model="form.host_name" placeholder="ubuntu-c" />
+          URL agent
+          <input v-model="form.agent_base_url" placeholder="http://ubuntu-c:9100" @change="resolveIdentity" @blur="resolveIdentity" />
         </label>
         <label>
-          URL agent
-          <input v-model="form.agent_base_url" placeholder="http://ubuntu-c:9100" />
+          Hôte
+          <input v-model="form.host_name" placeholder="déduit de l’URL / IP" />
+          <span v-if="identity?.is_ip" class="hint-inline">IP détectée — nom éditable (suggestion : {{ identity.suggested_name }})</span>
+        </label>
+        <label>
+          SSH bastion (optionnel)
+          <input v-model="form.ssh_target" placeholder="ubuntu@10.0.1.12" />
         </label>
         <label>
           Service contrôlé
@@ -41,12 +46,17 @@
           Capacité déclarée
           <input v-model.number="form.declared_capacity" type="number" min="1" />
         </label>
+        <label>
+          Labels (k=v, …)
+          <input v-model="labelsRaw" placeholder="dc=paris,tier=lab" />
+        </label>
         <label class="checkbox">
           <input v-model="form.agent_tls_skip_verify" type="checkbox" />
           <span>Autoriser TLS skip verify (lab uniquement)</span>
         </label>
       </div>
       <div class="actions">
+        <button class="btn" type="button" :disabled="busy" @click="resolveIdentity">Déduire le nom</button>
         <button class="btn btn-primary" type="button" :disabled="busy" @click="generate">Générer le bootstrap</button>
       </div>
       <p v-if="error" class="error-box">{{ error }}</p>
@@ -55,6 +65,10 @@
       <div v-if="recipe" class="one-liner-block">
         <h3>Commande one-liner</h3>
         <textarea class="code" readonly :value="recipe.install_one_liner" rows="10" />
+        <div v-if="recipe.ssh_bootstrap" class="ssh-box">
+          <h3>SSH one-shot (bastion)</h3>
+          <textarea class="code" readonly :value="recipe.ssh_bootstrap" rows="6" />
+        </div>
         <!-- #25 — copy flash success -->
         <div class="copy-row">
           <button
@@ -103,6 +117,7 @@
           <div class="fiche-cell">
             <span class="fiche-label">GPU</span>
             <div class="fiche-value">{{ testResult.hardware?.gpu_summary || '—' }}</div>
+            <div class="fiche-sub">{{ testResult.hardware_profile?.vendor || '—' }} · score {{ testResult.health_score ?? '—' }}</div>
             <div class="fiche-vram" v-if="testResult.hardware?.gpu_vram_mb_total">
               <span class="vram-bar" aria-hidden="true"><span style="width:100%" /></span>
               <span class="tabular mono">{{ Math.round(testResult.hardware.gpu_vram_mb_total / 1024) }} Go</span>
@@ -112,6 +127,21 @@
             <span class="fiche-label">Driver</span>
             <div class="fiche-value">{{ testResult.hardware?.gpu_driver || '—' }}</div>
           </div>
+          <div class="fiche-cell">
+            <span class="fiche-label">Fingerprint</span>
+            <div class="fiche-value mono">{{ testResult.fingerprint || '—' }}</div>
+            <div class="fiche-sub">capacité suggérée {{ testResult.suggested_capacity ?? '—' }}</div>
+          </div>
+        </div>
+        <div v-if="testResult.discovered_services?.length" class="discovered">
+          <h3>Services détectés</h3>
+          <ul>
+            <li v-for="s in testResult.discovered_services" :key="s.name + s.port">
+              <button class="btn" type="button" @click="applyDiscovered(s)">
+                {{ s.name }} · {{ s.state }} · :{{ s.port }}
+              </button>
+            </li>
+          </ul>
         </div>
         <p class="note">{{ testResult.note }}</p>
         <div class="actions">
@@ -149,6 +179,9 @@
         >
           {{ enrolled ? 'Enrôlé' : 'Confirmer l’enrôlement' }}
         </button>
+        <NuxtLink v-if="recipe?.host" class="btn btn-primary" :to="`/flotte/${recipe.host}`">
+          Gérer l’hôte
+        </NuxtLink>
         <NuxtLink
           v-if="recipe?.host"
           class="btn"
@@ -165,6 +198,7 @@
 </template>
 
 <script setup lang="ts">
+const route = useRoute()
 const { api } = useApi()
 const toast = useToast()
 
@@ -178,13 +212,16 @@ const steps = [
 
 const step = ref<WizardStep>('install')
 const form = ref({
-  host_name: 'ubuntu-c',
+  host_name: '',
   agent_base_url: 'http://ubuntu-c:9100',
+  ssh_target: '',
   service_name: 'ollama',
   systemd_unit: 'ollama.service',
   declared_capacity: 1,
   agent_tls_skip_verify: false,
 })
+const labelsRaw = ref('')
+const identity = ref<any>(null)
 const busy = ref(false)
 const error = ref('')
 const success = ref('')
@@ -193,6 +230,39 @@ const testResult = ref<any>(null)
 const enrolled = ref(false)
 const copied = ref(false)
 let copyTimer: ReturnType<typeof setTimeout> | null = null
+
+function parseLabels() {
+  const out: Record<string, string> = {}
+  for (const part of labelsRaw.value.split(',')) {
+    const [k, ...rest] = part.split('=')
+    if (!k?.trim() || !rest.length) continue
+    out[k.trim()] = rest.join('=').trim()
+  }
+  return out
+}
+
+async function resolveIdentity() {
+  try {
+    identity.value = await api('/api/admin/host-resolve-identity', {
+      method: 'POST',
+      body: JSON.stringify({
+        agent_base_url: form.value.agent_base_url,
+        host_name: form.value.host_name,
+      }),
+    })
+    if (!form.value.host_name && identity.value?.suggested_name) {
+      form.value.host_name = identity.value.suggested_name
+    }
+  } catch {
+    /* ignore — optional helper */
+  }
+}
+
+function applyDiscovered(s: any) {
+  if (s?.name) form.value.service_name = s.name
+  if (s?.systemd_unit) form.value.systemd_unit = s.systemd_unit
+  toast.success('Service prérempli', s.name)
+}
 
 function stepIndex(id: WizardStep) {
   return steps.findIndex((s) => s.id === id)
@@ -243,10 +313,12 @@ async function generate() {
   enrolled.value = false
   testResult.value = null
   try {
+    if (!form.value.host_name) await resolveIdentity()
     recipe.value = await api('/api/admin/host-onboarding', {
       method: 'POST',
-      body: JSON.stringify(form.value),
+      body: JSON.stringify({ ...form.value, labels: parseLabels() }),
     })
+    if (recipe.value?.host) form.value.host_name = recipe.value.host
     success.value = 'Bootstrap généré et endpoint enregistré côté console.'
     toast.success('Bootstrap généré', form.value.host_name)
   } catch (e: any) {
@@ -287,6 +359,14 @@ async function confirmEnroll() {
     success.value = 'Enrôlement confirmé — hôte inventorié dans la flotte.'
   }
 }
+
+onMounted(() => {
+  const q = route.query.agent_base_url
+  if (typeof q === 'string' && q.trim()) {
+    form.value.agent_base_url = q.trim()
+    resolveIdentity()
+  }
+})
 </script>
 
 <style scoped>
@@ -296,6 +376,9 @@ h2 { margin: 0 0 8px; font-size: 1.1rem; }
 h3 { margin: var(--space-4) 0 8px; font-size: 0.98rem; }
 .meta { color: var(--muted); margin-bottom: var(--space-2); }
 .hint { color: var(--muted); font-size: 0.9rem; margin: 0 0 var(--space-3); }
+.hint-inline { color: var(--muted); font-size: 0.8rem; }
+.discovered ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.ssh-box { margin-top: var(--space-3); }
 .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
 label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 0.9rem; }
 input, textarea { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: #fff; color: var(--text); }

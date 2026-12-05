@@ -60,12 +60,35 @@ type AgentHardware struct {
 	GPUs           []AgentGPU `json:"gpus"`
 }
 
+type AgentHardwareProfile struct {
+	Vendor   string `json:"vendor"`
+	CUDAArch string `json:"cuda_arch,omitempty"`
+	MIG      bool   `json:"mig,omitempty"`
+	GPUCount int    `json:"gpu_count"`
+	Summary  string `json:"summary"`
+	Driver   string `json:"driver,omitempty"`
+}
+
+type DiscoveredService struct {
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	Port        int    `json:"port,omitempty"`
+	SystemdUnit string `json:"systemd_unit,omitempty"`
+	BaseURL     string `json:"base_url,omitempty"`
+	State       string `json:"state,omitempty"`
+	Source      string `json:"source"`
+}
+
 type AgentInfo struct {
-	Name             string        `json:"name"`
-	Version          string        `json:"version"`
-	HeartbeatAt      time.Time     `json:"heartbeat_at"`
-	DeclaredCapacity int           `json:"declared_capacity"`
-	Hardware         AgentHardware `json:"hardware"`
+	Name               string               `json:"name"`
+	Version            string               `json:"version"`
+	HeartbeatAt        time.Time            `json:"heartbeat_at"`
+	DeclaredCapacity   int                  `json:"declared_capacity"`
+	SuggestedCapacity  int                  `json:"suggested_capacity"`
+	Fingerprint        string               `json:"fingerprint"`
+	Hardware           AgentHardware        `json:"hardware"`
+	HardwareProfile    AgentHardwareProfile `json:"hardware_profile"`
+	DiscoveredServices []DiscoveredService  `json:"discovered_services"`
 }
 
 func NewHostAgentController(r HostAgentResolver) *HostAgentController {
@@ -148,6 +171,77 @@ func (h *HostAgentController) ReadAgentInfo(ctx context.Context, ep HostAgentEnd
 		return AgentInfo{}, err
 	}
 	return body, nil
+}
+
+func (h *HostAgentController) DiscoverServices(ctx context.Context, ep HostAgentEndpoint) ([]DiscoveredService, error) {
+	var body struct {
+		Services []DiscoveredService `json:"services"`
+	}
+	if err := h.doJSON(ctx, ep, http.MethodGet, "/v1/discover/services", nil, &body); err != nil {
+		return nil, err
+	}
+	return body.Services, nil
+}
+
+func (h *HostAgentController) ListModels(ctx context.Context, ep HostAgentEndpoint) (any, error) {
+	var body any
+	if err := h.doJSON(ctx, ep, http.MethodGet, "/v1/models", nil, &body); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+func (h *HostAgentController) PullModel(ctx context.Context, ep HostAgentEndpoint, name string) (any, error) {
+	var body any
+	if err := h.doJSON(ctx, ep, http.MethodPost, "/v1/models/pull", map[string]any{"name": name}, &body); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+func (h *HostAgentController) DeleteModel(ctx context.Context, ep HostAgentEndpoint, name string) (any, error) {
+	var body any
+	if err := h.doJSON(ctx, ep, http.MethodPost, "/v1/models/delete", map[string]any{"name": name}, &body); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+func (h *HostAgentController) GPUTelemetry(ctx context.Context, ep HostAgentEndpoint) (any, error) {
+	var body any
+	if err := h.doJSON(ctx, ep, http.MethodGet, "/v1/gpu/telemetry", nil, &body); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+func (h *HostAgentController) UpdateStatus(ctx context.Context, ep HostAgentEndpoint) (any, error) {
+	var body any
+	if err := h.doJSON(ctx, ep, http.MethodGet, "/v1/update/status", nil, &body); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+func (h *HostAgentController) ProbeHealthz(ctx context.Context, baseURL string, tlsSkip bool) error {
+	ep := HostAgentEndpoint{BaseURL: baseURL, TLSSkipVerify: tlsSkip}
+	client, err := h.httpClientFor(ep)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/healthz", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthz status %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // RefreshAgentOperation polls the host agent and updates the gateway operation phase.

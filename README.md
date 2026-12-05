@@ -10,6 +10,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 6** : timeline événements flotte (drain / bascule / enroll / erreurs) + bandeau chat ops (nœud, drain, maintenance).
 - **Lot 7** : shadow traffic (% vers nœud candidat) + canary de modèle (% vers nouvelle révision), config console et métriques.
 - **Lot 8** : inventaire matériel via host-agent, heartbeat/version/capacité par hôte, wizard onboarding + test de connectivité.
+- **Lot 23** : détection onboarding & ops hôte (items 1–16) — fingerprint, discover CIDR, labels/bulk, modèles, GPU telemetry, drift, quarantine (bloque admission), health score ; console `/flotte/discover` + `/flotte/{host}`.
 - **Lot 9** : catalogue MCP flotte unifié `/mcp`, audit des `tools/call` (args redactés) et circuit breaker MCP par backend.
 - **Lot 10** : restrictions fines sur clés clientes (modèles, services/tools MCP, IPs, fenêtres UTC) + mapping groupes OIDC vers rôles console.
 - **Lot 11** : sticky KV-cache (`X-Uniflot-Session`) + routage `vram_load` (score charge + VRAM libre).
