@@ -145,3 +145,25 @@ func (s *StickyStore) Len() int {
 	}
 	return len(s.byKey)
 }
+
+// CountByService returns live sticky session counts keyed by service ID (lot 22).
+func (s *StickyStore) CountByService() map[string]int {
+	out := map[string]int{}
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for k, b := range s.byKey {
+		if now.After(b.ExpiresAt) {
+			delete(s.byKey, k)
+			continue
+		}
+		if b.ServiceID == "" {
+			continue
+		}
+		out[b.ServiceID]++
+	}
+	return out
+}

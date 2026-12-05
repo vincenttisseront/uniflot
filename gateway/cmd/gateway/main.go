@@ -255,6 +255,7 @@ func main() {
 		Limiter:      limiter,
 		SoftQuota:    softQuota,
 		Webhooks:     webhookDisp,
+		Heatmap:      router.NewLoadHeatmap(),
 		OnKeys:       refreshKeys,
 		SyncNow: func() error {
 			err := sync.RunOnce(context.Background())
