@@ -1,7 +1,7 @@
 # Uniflot — Ansible / AWX deploy (Traefik external)
 
 Deploy the Uniflot Docker Compose stack on Ubuntu hosts from AWX (or `ansible-playbook`).  
-**Traefik is never installed or managed** by this playbook: Uniflot containers join Traefik’s existing Docker network and receive Docker provider labels (routers, TLS, middlewares).
+**Traefik is external** (already running elsewhere / on another stack). This playbook never installs or manages Traefik (`uniflot_traefik_manage: false` by default; setting it `true` fails the run). Uniflot containers only join Traefik’s existing Docker network and receive Docker provider labels (routers, TLS, middlewares).
 
 ## Layout
 
@@ -58,6 +58,7 @@ Map survey answers to the same variable names (AWX Survey → Extra Variables).
 | Gateway hostname | `uniflot_gateway_host` | text | yes | — |
 | MCP hostname (optional) | `uniflot_mcp_host` | text | no | empty |
 | Expose MCP router | `uniflot_mcp_expose` | bool | no | false |
+| Manage Traefik (must stay false) | `uniflot_traefik_manage` | bool | no | `false` |
 | Traefik Docker network | `uniflot_traefik_network` | text | yes | `traefik` |
 | HTTP entrypoint | `uniflot_traefik_entrypoint_http` | text | no | `web` |
 | HTTPS entrypoint | `uniflot_traefik_entrypoint_https` | text | no | `websecure` |
@@ -223,6 +224,7 @@ Every variable is overridable. Types: `string`, `bool`, `int`, `list`.
 
 | Variable | Type | Default | Required | Description |
 |---|---|---|---|---|
+| `uniflot_traefik_manage` | bool | `false` | no | **Must be false.** Refuse Traefik install/manage (external only) |
 | `uniflot_traefik_enabled` | bool | `true` | no | Attach Traefik network + emit labels |
 | `uniflot_traefik_network` | string | `traefik` | if Traefik | Existing Docker network name |
 | `uniflot_traefik_network_external` | bool | `true` | no | Mark network `external: true` |

@@ -107,6 +107,9 @@ uniflot_demo_mcp_token: ""
 uniflot_demo_mcp_name: demo-readonly
 
 # --- Traefik (external only — labels + shared Docker network) ---
+# Traefik runs elsewhere (other stack / host). This role never installs or
+# manages Traefik. uniflot_traefik_manage MUST stay false; setting true fails.
+uniflot_traefik_manage: false
 uniflot_traefik_enabled: true
 uniflot_traefik_network: traefik     # existing Docker network Traefik is on
 uniflot_traefik_network_external: true
@@ -117,6 +120,7 @@ uniflot_traefik_tls: true
 uniflot_traefik_redirect_https: true
 uniflot_traefik_priority: 10
 uniflot_traefik_provider: docker     # docker labels (preferred); file reserved
+
 
 # Path prefixes (empty = Host-only rule). Traefik PathPrefix when set.
 uniflot_console_path_prefix: ""
