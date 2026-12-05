@@ -92,7 +92,7 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	sessionID := r.Header.Get("X-Uniflot-Session")
 	live, cand, canaryHit, sticky, err := p.acquirePrimary(r.Context(), req.Model, rights, sessionID, priority)
 	if err != nil {
-		writeOpenAIRouteError(w, err)
+		p.writeOpenAIRouteError(w, r, err, req.Model)
 		return
 	}
 	defer p.Selector.Fleet.Release(live.ServiceID, live.ID)
@@ -203,10 +203,26 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 }
 
 func writeOpenAIRouteError(w http.ResponseWriter, err error) {
+	writeOpenAIRouteErrorWithHook(w, err, nil, "")
+}
+
+func (p *Proxy) writeOpenAIRouteError(w http.ResponseWriter, r *http.Request, err error, publicModel string) {
+	hook := func(model string) {
+		if p != nil && p.OnModelUnavailable != nil {
+			p.OnModelUnavailable(r.Context(), model)
+		}
+	}
+	writeOpenAIRouteErrorWithHook(w, err, hook, publicModel)
+}
+
+func writeOpenAIRouteErrorWithHook(w http.ResponseWriter, err error, onUnavailable func(string), publicModel string) {
 	switch err {
 	case ErrModelUnknown, ErrForbidden:
 		http.Error(w, `{"error":{"message":"model not found","type":"invalid_request_error"}}`, http.StatusNotFound)
 	case ErrNoReplica:
+		if onUnavailable != nil {
+			onUnavailable(publicModel)
+		}
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, `{"error":{"message":"no healthy replica","type":"server_error"}}`, http.StatusServiceUnavailable)
 	case ErrSaturated, ErrQueueFull:

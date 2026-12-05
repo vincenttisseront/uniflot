@@ -364,3 +364,31 @@ type CanaryPerfOutcome struct {
 	CanaryError        string    `json:"canary_error,omitempty"`
 	Detail             string    `json:"detail,omitempty"`
 }
+
+// WebhookEndpoint is a CI/agent HTTPS subscriber for fleet events (lot 17).
+type WebhookEndpoint struct {
+	ID              string     `json:"id"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	Label           string     `json:"label"`
+	URL             string     `json:"url"`
+	Secret          string     `json:"secret,omitempty"` // HMAC shared secret; omitted in list views when redacted
+	Events          []string   `json:"events"`           // empty = all known events
+	Enabled         bool       `json:"enabled"`
+	LastStatus      int        `json:"last_status"`
+	LastError       string     `json:"last_error,omitempty"`
+	LastDeliveredAt *time.Time `json:"last_delivered_at,omitempty"`
+}
+
+// WebhookDelivery is a single outbound attempt (audit for ops).
+type WebhookDelivery struct {
+	ID         string    `json:"id"`
+	CreatedAt  time.Time `json:"created_at"`
+	EndpointID string    `json:"endpoint_id"`
+	EventID    string    `json:"event_id"`
+	EventType  string    `json:"event_type"`
+	HTTPStatus int       `json:"http_status"`
+	Success    bool      `json:"success"`
+	Error      string    `json:"error,omitempty"`
+	DurationMs int       `json:"duration_ms"`
+}

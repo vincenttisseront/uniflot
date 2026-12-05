@@ -21,6 +21,9 @@ type SoftQuotaPolicy struct {
 // SoftQuotaSource supplies the live soft-quota policy (admin can toggle at runtime).
 type SoftQuotaSource func() SoftQuotaPolicy
 
+// SoftQuotaNotifier is called when soft RPM waits or exhausts (lot 17 webhook quota_soft).
+type SoftQuotaNotifier func(info ClientKeyInfo, phase string, waited bool)
+
 // RequireClientKeyQuota authenticates the client key then enforces per-key RPM before upstream.
 func (a *Auth) RequireClientKeyQuota(limiter *quota.Limiter, record RefusalRecorder, next http.HandlerFunc) http.HandlerFunc {
 	return a.RequireClientKeyQuotaSoft(limiter, nil, record, next)
@@ -28,6 +31,11 @@ func (a *Auth) RequireClientKeyQuota(limiter *quota.Limiter, record RefusalRecor
 
 // RequireClientKeyQuotaSoft is RequireClientKeyQuota with optional soft RPM waits.
 func (a *Auth) RequireClientKeyQuotaSoft(limiter *quota.Limiter, soft SoftQuotaSource, record RefusalRecorder, next http.HandlerFunc) http.HandlerFunc {
+	return a.RequireClientKeyQuotaSoftNotify(limiter, soft, record, nil, next)
+}
+
+// RequireClientKeyQuotaSoftNotify adds optional soft-quota webhook notifications.
+func (a *Auth) RequireClientKeyQuotaSoftNotify(limiter *quota.Limiter, soft SoftQuotaSource, record RefusalRecorder, notify SoftQuotaNotifier, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		key := extractClientKey(r)
 		info, ok := a.LookupKey(key)
@@ -69,6 +77,9 @@ func (a *Auth) RequireClientKeyQuotaSoft(limiter *quota.Limiter, soft SoftQuotaS
 				allowed, waited, retry := limiter.SoftAllow(r.Context(), info.ID, info.RPMLimit, policy.MaxWait)
 				if waited {
 					w.Header().Set("X-Uniflot-Quota", "soft_wait")
+					if notify != nil {
+						notify(info, "soft_wait", true)
+					}
 				}
 				if !allowed {
 					if record != nil {
@@ -77,6 +88,9 @@ func (a *Auth) RequireClientKeyQuotaSoft(limiter *quota.Limiter, soft SoftQuotaS
 					w.Header().Set("Content-Type", "application/json")
 					w.Header().Set("Retry-After", strconv.Itoa(retry))
 					w.Header().Set("X-Uniflot-Quota", "soft_exhausted")
+					if notify != nil {
+						notify(info, "soft_exhausted", waited)
+					}
 					w.WriteHeader(http.StatusTooManyRequests)
 					_, _ = w.Write([]byte(`{"error":"quota application dépassé","kind":"client_quota"}`))
 					return

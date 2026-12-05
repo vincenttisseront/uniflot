@@ -22,6 +22,7 @@ import (
 	"github.com/vincenttisseront/uniflot/gateway/internal/quota"
 	"github.com/vincenttisseront/uniflot/gateway/internal/router"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
+	"github.com/vincenttisseront/uniflot/gateway/internal/webhooks"
 )
 
 func main() {
@@ -91,6 +92,18 @@ func main() {
 	})
 	recordFleet := func(ev store.AuditEvent) {
 		_, _ = st.AddAuditEvent(context.Background(), ev)
+	}
+	webhookDisp := webhooks.NewDispatcher(st)
+	fleet.OnDrain = func(serviceID string, admission store.AdmissionState) {
+		webhookDisp.Emit(context.Background(), webhooks.EventNodeDrain, map[string]any{
+			"service_id": serviceID,
+			"admission":  string(admission),
+		})
+	}
+	proxy.OnModelUnavailable = func(ctx context.Context, publicModel string) {
+		webhookDisp.Emit(ctx, webhooks.EventModelUnavailable, map[string]any{
+			"model": publicModel,
+		})
 	}
 	warmPool := &router.WarmPool{
 		Store:   st,
@@ -238,6 +251,7 @@ func main() {
 		OIDC:         oidcClient,
 		Limiter:      limiter,
 		SoftQuota:    softQuota,
+		Webhooks:     webhookDisp,
 		OnKeys:       refreshKeys,
 		SyncNow: func() error {
 			err := sync.RunOnce(context.Background())
@@ -259,8 +273,18 @@ func main() {
 		_, _ = st.AddRefusalEvent(context.Background(), ev)
 	}
 
+	notifyQuotaSoft := func(info auth.ClientKeyInfo, phase string, waited bool) {
+		webhookDisp.Emit(context.Background(), webhooks.EventQuotaSoft, map[string]any{
+			"key_id":    info.ID,
+			"key_label": info.Label,
+			"phase":     phase,
+			"waited":    waited,
+			"rpm_limit": info.RPMLimit,
+		})
+	}
+
 	protect := func(h http.HandlerFunc) http.HandlerFunc {
-		return gatewayAuth.RequireClientKeyQuotaSoft(limiter, softQuota.Get, recordRefusal, h)
+		return gatewayAuth.RequireClientKeyQuotaSoftNotify(limiter, softQuota.Get, recordRefusal, notifyQuotaSoft, h)
 	}
 
 	mux := http.NewServeMux()

@@ -21,6 +21,7 @@ import (
 	"github.com/vincenttisseront/uniflot/gateway/internal/quota"
 	"github.com/vincenttisseront/uniflot/gateway/internal/router"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
+	"github.com/vincenttisseront/uniflot/gateway/internal/webhooks"
 )
 
 type API struct {
@@ -39,6 +40,7 @@ type API struct {
 	OIDC         *oidc.Client
 	Limiter      *quota.Limiter
 	SoftQuota    *auth.SoftQuotaHolder // lot 14 soft RPM
+	Webhooks     *webhooks.Dispatcher  // lot 17 fleet event webhooks
 	OnKeys       func()
 	OnFleetEvent func(store.AuditEvent) // optional hook (tests / dual sinks)
 }
@@ -68,6 +70,7 @@ func (a *API) Mount(mux *http.ServeMux) {
 	a.mountLot13(mux, ops)
 	a.mountLot14(mux, ops)
 	a.mountLot15(mux, ops)
+	a.mountLot17(mux, ops)
 }
 
 func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,12 @@
+{
+  "name": "Uniflot",
+  "provider": "openai",
+  "openaiCompatible": true,
+  "baseURL": "http://localhost:8080/v1",
+  "apiKeyEnv": "UNIFLOT_API_KEY",
+  "notes": [
+    "Cursor → Settings → Models → OpenAI API Key + Override OpenAI Base URL",
+    "One-liner: OPENAI_BASE_URL=http://localhost:8080/v1",
+    "Use a Uniflot client key (Bearer) as the OpenAI API key"
+  ]
+}
