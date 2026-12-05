@@ -169,11 +169,12 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	}
 	defer resp.Body.Close()
 
+	shadowHit := false
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(resp.Body)
 		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, corrID, resp.StatusCode, latencyMs, strings.TrimSpace(string(b)))
 		if p.Traffic != nil {
-			p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, corrID)
+			_ = p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, corrID)
 		}
 		http.Error(w, fmt.Sprintf(`{"error":{"message":%q,"type":"upstream_error"}}`, strings.TrimSpace(string(b))), resp.StatusCode)
 		return
@@ -181,7 +182,7 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 
 	p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, corrID, resp.StatusCode, latencyMs, "")
 	if p.Traffic != nil {
-		p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, corrID)
+		shadowHit = p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, corrID)
 		p.Traffic.MaybeDualPathCanary(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, corrID, canaryHit)
 	}
 
@@ -192,6 +193,9 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("X-Uniflot-Stream", streamModeHeader(streamPol))
 	if canaryHit {
 		w.Header().Set("X-Uniflot-Canary", "1")
+	}
+	if shadowHit {
+		w.Header().Set("X-Uniflot-Shadow", "1")
 	}
 	id := "chatcmpl-" + live.ID
 	created := time.Now().Unix()

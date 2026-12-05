@@ -313,6 +313,14 @@ button, input, select {
   }
 }
 
+/* Lot 24 — chat canary/shadow stripe + scopes matrix helpers */
+.stripe-canary {
+  --lane-color: var(--node-canary);
+}
+.stripe-shadow {
+  --lane-color: var(--accent-amber);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
