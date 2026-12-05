@@ -1,7 +1,8 @@
 ---
 # Uniflot — AWX / Ansible deploy behind an existing Traefik reverse proxy.
-# Traefik is never installed or managed by this playbook; only Docker network
-# attachment and Traefik labels on Uniflot services are applied.
+# Traefik is external (uniflot_traefik_manage: false). This playbook never
+# installs or manages Traefik; only Docker network attachment and Traefik
+# labels on Uniflot services are applied.
 #
 # AWX Job Template playbook path: ansible/playbooks/deploy.yml
 - name: Deploy Uniflot behind Traefik

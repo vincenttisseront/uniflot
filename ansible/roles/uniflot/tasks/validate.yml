@@ -30,6 +30,16 @@
     - uniflot_oidc_enabled | bool
     - not (uniflot_oidc_mock | bool)
 
+- name: Refuse Traefik install/manage (external only)
+  ansible.builtin.assert:
+    that:
+      - not (uniflot_traefik_manage | bool)
+    fail_msg: >-
+      uniflot_traefik_manage must be false. Traefik is external (already running
+      elsewhere). This role only joins the Traefik Docker network and applies
+      router/service/middleware labels — it never installs or manages Traefik.
+    quiet: true
+
 - name: Assert Traefik hosts when Traefik labels are enabled
   ansible.builtin.assert:
     that:
@@ -38,6 +48,7 @@
     fail_msg: "Traefik enabled: set uniflot_console_host and uniflot_gateway_host."
     quiet: true
   when: uniflot_traefik_enabled | bool
+
 
 - name: Assert MCP host when MCP Traefik router is requested without demo stack path-only
   ansible.builtin.assert:

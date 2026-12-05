@@ -7,9 +7,11 @@ uniflot_environment_label: "Staging"
 uniflot_demo_mode: false
 uniflot_local_auth_enabled: false
 
+uniflot_traefik_manage: false          # must stay false — Traefik is external
 uniflot_traefik_enabled: true
 uniflot_traefik_network: traefik
 uniflot_traefik_cert_resolver: letsencrypt
+
 uniflot_console_host: console.example.com
 uniflot_gateway_host: gateway.example.com
 
