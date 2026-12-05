@@ -1,0 +1,19 @@
+---
+- name: Validate required secrets and Traefik inputs
+  ansible.builtin.include_tasks: validate.yml
+
+- name: Ensure Docker Engine and Compose plugin
+  ansible.builtin.include_tasks: docker.yml
+  when: uniflot_ensure_docker | bool
+
+- name: Prepare deploy directory and source tree
+  ansible.builtin.include_tasks: prepare.yml
+
+- name: Render Compose, env, and Traefik labels
+  ansible.builtin.include_tasks: configure.yml
+
+- name: Deploy stack (pull/build + up -d)
+  ansible.builtin.include_tasks: deploy.yml
+
+- name: Wait for Uniflot health endpoints
+  ansible.builtin.include_tasks: health.yml

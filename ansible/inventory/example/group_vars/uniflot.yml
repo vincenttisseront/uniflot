@@ -1,0 +1,19 @@
+---
+# Non-secret example overrides for the `uniflot` group.
+# Secrets (passwords, OIDC client secret, API keys, SESSION_SECRET) belong in
+# Ansible Vault or AWX Credential → Extra Variables / custom credential maps.
+
+uniflot_environment_label: "Staging"
+uniflot_demo_mode: false
+uniflot_local_auth_enabled: false
+
+uniflot_traefik_enabled: true
+uniflot_traefik_network: traefik
+uniflot_traefik_cert_resolver: letsencrypt
+uniflot_console_host: console.example.com
+uniflot_gateway_host: gateway.example.com
+
+# Public URLs derived from Traefik hosts when TLS is on
+uniflot_public_gateway_url: "https://{{ uniflot_gateway_host }}"
+uniflot_cors_origin: "https://{{ uniflot_console_host }}"
+uniflot_oidc_redirect_uri: "https://{{ uniflot_console_host }}/login/oidc/callback"

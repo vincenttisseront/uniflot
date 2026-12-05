@@ -1,0 +1,39 @@
+---
+- name: Wait for gateway /healthz inside compose network
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ uniflot_compose_project_name }}-gateway-1"
+      - wget
+      - -qO-
+      - "http://127.0.0.1:8080{{ uniflot_health_gateway_path }}"
+  register: uniflot_gateway_health
+  retries: "{{ uniflot_health_retries | int }}"
+  delay: "{{ uniflot_health_delay | int }}"
+  until: uniflot_gateway_health.rc == 0
+  changed_when: false
+
+- name: Wait for console HTTP inside container
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ uniflot_compose_project_name }}-console-1"
+      - wget
+      - -qO-
+      - "http://127.0.0.1:{{ uniflot_console_port }}{{ uniflot_health_console_path }}"
+  register: uniflot_console_health
+  retries: "{{ uniflot_health_retries | int }}"
+  delay: "{{ uniflot_health_delay | int }}"
+  until: uniflot_console_health.rc == 0
+  changed_when: false
+
+- name: Show Traefik attachment reminder
+  ansible.builtin.debug:
+    msg: >-
+      Uniflot is healthy. Traefik must already route
+      Host(`{{ uniflot_console_host }}`) → console:{{ uniflot_console_port }}
+      and Host(`{{ uniflot_gateway_host }}`) → gateway:8080
+      on Docker network '{{ uniflot_traefik_network }}'.
+  when: uniflot_traefik_enabled | bool

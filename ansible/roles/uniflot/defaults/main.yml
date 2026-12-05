@@ -1,0 +1,155 @@
+---
+# =============================================================================
+# Uniflot role defaults — all tunable via AWX extra_vars / Survey.
+# Secrets default to empty / unset; set via Vault or AWX Credentials.
+# Traefik is assumed to already run on the host/network; this role never
+# installs or manages Traefik.
+# =============================================================================
+
+# --- Deploy paths / Docker ---
+uniflot_deploy_root: /opt/uniflot
+uniflot_compose_project_name: uniflot
+uniflot_compose_file: compose.deploy.yaml
+uniflot_env_file: .env
+
+# Source of the Uniflot tree on the target (compose context for builds).
+# When uniflot_sync_repo is true, git clone/pull into uniflot_deploy_root/src.
+uniflot_sync_repo: true
+uniflot_repo_url: https://github.com/vincenttisseront/uniflot.git
+uniflot_repo_version: main
+uniflot_repo_dest: "{{ uniflot_deploy_root }}/src"
+
+# Image strategy: build from source (default) or pull pre-built images.
+# When false, set uniflot_*_image to registry references.
+uniflot_build_images: true
+uniflot_pull_images: true
+uniflot_force_recreate: false
+
+uniflot_gateway_image: uniflot-gateway:local
+uniflot_console_image: uniflot-console:local
+uniflot_postgres_image: postgres:16-alpine
+uniflot_fake_ollama_image: uniflot-fake-ollama:local
+uniflot_fake_mcp_image: uniflot-fake-mcp:local
+
+# Compose profile-like toggles (production vs demo helpers).
+uniflot_demo_stack: false          # include fake-ollama A/B + fake-mcp
+uniflot_publish_host_ports: false  # publish 3000/8080/5432 when Traefik unused
+
+# Docker Compose binary (plugin form preferred on Ubuntu 22.04+).
+uniflot_compose_bin: docker
+uniflot_compose_args: "compose"
+
+# --- Core Uniflot application (mirrors gateway/internal/config + compose.yaml) ---
+uniflot_environment_label: Production
+uniflot_demo_mode: false
+uniflot_gateway_listen: ":8080"
+uniflot_console_port: "3000"
+uniflot_health_interval: "10"
+uniflot_sync_interval: "30"
+uniflot_migrations_path: /app/migrations
+uniflot_drain_timeout: 2m
+
+# Public URLs (used by gateway CORS / OIDC redirect / console build arg).
+# When Traefik TLS is enabled, prefer https:// hosts.
+uniflot_console_host: console.example.com
+uniflot_gateway_host: gateway.example.com
+uniflot_mcp_host: ""                 # optional dedicated Host for MCP exposure
+uniflot_public_gateway_url: "https://{{ uniflot_gateway_host }}"
+uniflot_cors_origin: "https://{{ uniflot_console_host }}"
+uniflot_console_api_base: "https://{{ uniflot_gateway_host }}"
+
+# PostgreSQL
+uniflot_postgres_user: uniflot
+uniflot_postgres_db: uniflot
+uniflot_postgres_password: ""        # REQUIRED secret (Vault / AWX)
+uniflot_postgres_sslmode: disable
+uniflot_database_url: ""             # if empty, built from postgres_* vars
+
+# Auth / session (secrets)
+uniflot_session_secret: ""           # REQUIRED secret
+uniflot_local_auth_enabled: false
+uniflot_admin_user: admin
+uniflot_admin_password: ""           # secret when local auth / demo seed used
+uniflot_operator_user: operateur
+uniflot_operator_password: ""
+uniflot_chat_user: chat
+uniflot_chat_password: ""
+uniflot_emergency_admin_user: ""
+uniflot_emergency_admin_password: ""
+
+# Client API keys (demo seed / bootstrap — secrets)
+uniflot_client_api_key: ""
+uniflot_redaction_api_key: ""
+uniflot_quota_api_key: ""
+uniflot_quota_rpm: "2"
+uniflot_demo_capacity: "4"
+
+# OIDC (production SSO)
+uniflot_oidc_enabled: true
+uniflot_oidc_mock: false
+uniflot_oidc_issuer: ""
+uniflot_oidc_client_id: ""
+uniflot_oidc_client_secret: ""       # secret
+uniflot_oidc_redirect_uri: "https://{{ uniflot_console_host }}/login/oidc/callback"
+uniflot_oidc_scopes: "openid profile email"
+
+# Optional host-agent demo wiring
+uniflot_host_agent_url: ""
+uniflot_host_agent_token: ""         # secret
+uniflot_host_agent_tls_skip: false
+uniflot_host_agent_ca_file: ""
+uniflot_allow_insecure_host_agent_tls: false
+
+# Demo upstream tokens (only when uniflot_demo_stack)
+uniflot_demo_ollama_a_token: ""
+uniflot_demo_ollama_b_token: ""
+uniflot_demo_mcp_token: ""
+uniflot_demo_mcp_name: demo-readonly
+
+# --- Traefik (external only — labels + shared Docker network) ---
+uniflot_traefik_enabled: true
+uniflot_traefik_network: traefik     # existing Docker network Traefik is on
+uniflot_traefik_network_external: true
+uniflot_traefik_entrypoint_http: web
+uniflot_traefik_entrypoint_https: websecure
+uniflot_traefik_cert_resolver: letsencrypt
+uniflot_traefik_tls: true
+uniflot_traefik_redirect_https: true
+uniflot_traefik_priority: 10
+uniflot_traefik_provider: docker     # docker labels (preferred); file reserved
+
+# Path prefixes (empty = Host-only rule). Traefik PathPrefix when set.
+uniflot_console_path_prefix: ""
+uniflot_gateway_path_prefix: ""
+uniflot_mcp_path_prefix: /mcp
+
+# Expose MCP via dedicated Traefik router (Host uniflot_mcp_host or path on gateway).
+# When uniflot_mcp_expose is true and uniflot_mcp_host is set → Host router to gateway:8080
+# with optional PathPrefix. When demo_stack + expose without host → labels on fake-mcp.
+uniflot_mcp_expose: false
+
+# Optional Traefik middlewares (comma-separated names already defined in Traefik).
+# Examples: "auth-forward@file,compress@docker,secure-headers@file"
+uniflot_traefik_middleware_console: ""
+uniflot_traefik_middleware_gateway: ""
+uniflot_traefik_middleware_mcp: ""
+
+# Optional compress / headers toggles that emit inline middleware labels.
+uniflot_traefik_compress: true
+uniflot_traefik_headers_sts: true
+uniflot_traefik_headers_framdeny: true
+uniflot_traefik_headers_content_type_nosniff: true
+
+# Router name prefixes (avoid collisions when several stacks share Traefik).
+uniflot_traefik_router_prefix: uniflot
+
+# --- Health checks ---
+uniflot_health_retries: 30
+uniflot_health_delay: 5
+uniflot_health_gateway_path: /healthz
+uniflot_health_console_path: /
+
+# --- Docker prerequisites ---
+uniflot_ensure_docker: true
+uniflot_docker_users:
+  - "{{ ansible_user | default('ubuntu') }}"

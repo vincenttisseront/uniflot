@@ -1,0 +1,17 @@
+---
+- name: Restart Uniflot stack
+  ansible.builtin.command:
+    argv:
+      - "{{ uniflot_compose_bin }}"
+      - "{{ uniflot_compose_args }}"
+      - "--project-name"
+      - "{{ uniflot_compose_project_name }}"
+      - "--env-file"
+      - "{{ uniflot_deploy_root }}/{{ uniflot_env_file }}"
+      - "-f"
+      - "{{ uniflot_deploy_root }}/{{ uniflot_compose_file }}"
+      - "up"
+      - "-d"
+      - "--remove-orphans"
+    chdir: "{{ uniflot_deploy_root }}"
+  changed_when: true

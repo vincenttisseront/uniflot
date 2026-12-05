@@ -211,6 +211,8 @@ cd contracts && UNIFLOT_BASE_URL=http://localhost:8080 UNIFLOT_API_KEY=demo-clie
 
 Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/ide-presets.md`, `docs/host-agent.md`, `docs/lot5-recette.md`, `sdk/python/README.md`, `sdk/typescript/README.md`.
 
+Déploiement AWX / Traefik (externe) : `ansible/README.md` — playbook `ansible/playbooks/deploy.yml`, labels Traefik uniquement (pas d’installation Traefik).
+
 ## Architecture
 
 - `gateway/` — Go (routeur, admin RBAC, OIDC mock, quotas, audit, webhooks, discovery, connecteur host-agent)

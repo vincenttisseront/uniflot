@@ -1,0 +1,49 @@
+---
+- name: Assert Ubuntu target
+  ansible.builtin.assert:
+    that:
+      - ansible_os_family == "Debian"
+    fail_msg: "This role targets Ubuntu/Debian hosts (got {{ ansible_os_family }})."
+    quiet: true
+
+- name: Assert required secrets are provided
+  ansible.builtin.assert:
+    that:
+      - uniflot_postgres_password | length > 0
+      - uniflot_session_secret | length > 0
+    fail_msg: >-
+      Set uniflot_postgres_password and uniflot_session_secret via AWX Credentials,
+      Ansible Vault, or extra_vars. Never commit secrets to Git.
+    quiet: true
+
+- name: Assert OIDC secrets when OIDC is enabled without mock
+  ansible.builtin.assert:
+    that:
+      - uniflot_oidc_issuer | length > 0
+      - uniflot_oidc_client_id | length > 0
+      - uniflot_oidc_client_secret | length > 0
+    fail_msg: >-
+      OIDC is enabled (uniflot_oidc_enabled=true, uniflot_oidc_mock=false):
+      provide uniflot_oidc_issuer, uniflot_oidc_client_id, uniflot_oidc_client_secret.
+    quiet: true
+  when:
+    - uniflot_oidc_enabled | bool
+    - not (uniflot_oidc_mock | bool)
+
+- name: Assert Traefik hosts when Traefik labels are enabled
+  ansible.builtin.assert:
+    that:
+      - uniflot_console_host | length > 0
+      - uniflot_gateway_host | length > 0
+    fail_msg: "Traefik enabled: set uniflot_console_host and uniflot_gateway_host."
+    quiet: true
+  when: uniflot_traefik_enabled | bool
+
+- name: Assert MCP host when MCP Traefik router is requested without demo stack path-only
+  ansible.builtin.assert:
+    that:
+      - uniflot_mcp_host | length > 0 or uniflot_mcp_path_prefix | length > 0
+    fail_msg: >-
+      uniflot_mcp_expose=true requires uniflot_mcp_host and/or uniflot_mcp_path_prefix.
+    quiet: true
+  when: uniflot_mcp_expose | bool

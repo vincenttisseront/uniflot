@@ -1,0 +1,12 @@
+---
+galaxy_info:
+  role_name: uniflot
+  description: Deploy Uniflot (Docker Compose) behind an existing Traefik proxy
+  license: Apache-2.0
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+dependencies: []
