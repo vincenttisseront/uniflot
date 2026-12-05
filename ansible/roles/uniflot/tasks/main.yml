@@ -17,3 +17,6 @@
 
 - name: Wait for Uniflot health endpoints
   ansible.builtin.include_tasks: health.yml
+
+- name: Prune unused Docker images, build cache, and stale configs
+  ansible.builtin.include_tasks: cleanup.yml
