@@ -64,6 +64,18 @@ The role can install Docker Engine + Compose plugin (`uniflot_ensure_docker=true
 
 Do **not** require an inventory group named `uniflot` unless you set Extra Variable `uniflot_hosts: uniflot`.
 
+### Troubleshooting: `gateway is unhealthy`
+
+Build OK but `dependency failed to start: container uniflot-gateway-1 is unhealthy`:
+
+1. On the host: `docker logs uniflot-gateway-1` (look for `database:` / `migrate:` fatals).
+2. Passwords with `$`, `@`, `#` used to break Compose `${…}` remapping — current playbook uses `env_file` only + URL-encodes the DB password.
+3. If you changed `uniflot_postgres_password` after a first failed run, Postgres volume still has the old password:
+   ```bash
+   cd /opt/uniflot && docker compose -p uniflot -f compose.deploy.yaml down -v
+   ```
+   Then re-run the AWX job (data wipe).
+
 ### Minimal Extra Variables (Job Template)
 
 **Secrets** (Credential / Vault — required):

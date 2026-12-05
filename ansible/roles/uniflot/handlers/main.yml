@@ -6,8 +6,6 @@
       - "{{ uniflot_compose_args }}"
       - "--project-name"
       - "{{ uniflot_compose_project_name }}"
-      - "--env-file"
-      - "{{ uniflot_deploy_root }}/{{ uniflot_env_file }}"
       - "-f"
       - "{{ uniflot_deploy_root }}/{{ uniflot_compose_file }}"
       - "up"

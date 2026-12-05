@@ -22,7 +22,8 @@ uniflot_repo_dest: "{{ uniflot_deploy_root }}/src"
 # Image strategy: build from source (default) or pull pre-built images.
 # When false, set uniflot_*_image to registry references.
 uniflot_build_images: true
-uniflot_pull_images: true
+# false by default: local tags (uniflot-*:local) are not on a registry; avoid noisy pull denials
+uniflot_pull_images: false
 uniflot_force_recreate: false
 
 uniflot_gateway_image: uniflot-gateway:local
