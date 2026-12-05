@@ -8,6 +8,7 @@ export default defineNuxtConfig({
   runtimeConfig: {
     public: {
       apiBase: process.env.NUXT_PUBLIC_API_BASE || 'http://localhost:8080',
+      appVersion: process.env.NUXT_PUBLIC_APP_VERSION || '0.9.0',
     },
   },
   app: {

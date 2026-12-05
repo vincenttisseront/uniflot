@@ -69,29 +69,16 @@
       </div>
     </header>
     <div class="body" v-if="showNav">
-      <nav id="main-nav" class="side nav-enter iconic" :class="{ open: navOpen }" aria-label="Navigation principale">
-        <template v-if="isChatOnly">
-          <NuxtLink
-            v-for="item in chatOnlyLinks"
-            :key="item.to"
-            :to="item.to"
-            class="nav-item"
-            :title="item.label"
-            @click="navOpen = false"
-          >
-            <span class="nav-ico"><UfIcon :name="item.icon" /></span>
-            <span class="nav-label">{{ item.label }}</span>
-          </NuxtLink>
-        </template>
-        <template v-else>
-          <div v-if="ws.pins.length" class="pin-row" aria-label="Favoris">
-            <NuxtLink v-for="p in ws.pins" :key="p" class="pin-chip" :to="pinTo(p)" :title="p">{{ shortPin(p) }}</NuxtLink>
-          </div>
-          <template v-for="group in navGroups" :key="group.id">
-            <div v-if="!ws.incidentMode || group.incident" class="nav-group-label hide-iconic">{{ group.label }}</div>
+      <nav
+        id="main-nav"
+        class="side nav-enter"
+        :class="{ open: navOpen, expanded: sideExpanded, iconic: !sideExpanded }"
+        aria-label="Navigation principale"
+      >
+        <div class="side-scroll">
+          <template v-if="isChatOnly">
             <NuxtLink
-              v-for="item in group.items"
-              v-show="!ws.incidentMode || item.incident"
+              v-for="item in chatOnlyLinks"
               :key="item.to"
               :to="item.to"
               class="nav-item"
@@ -102,21 +89,58 @@
               <span class="nav-label">{{ item.label }}</span>
             </NuxtLink>
           </template>
-        </template>
-        <button class="nav-item linkish" type="button" :title="t('nav.logout')" @click="logout">
-          <span class="nav-ico"><UfIcon name="logout" /></span>
-          <span class="nav-label">{{ t('nav.logout') }}</span>
-        </button>
+          <template v-else>
+            <div v-if="ws.pins.length" class="pin-row" aria-label="Favoris">
+              <NuxtLink v-for="p in ws.pins" :key="p" class="pin-chip" :to="pinTo(p)" :title="p">{{ shortPin(p) }}</NuxtLink>
+            </div>
+            <template v-for="group in navGroups" :key="group.id">
+              <div v-if="(!ws.incidentMode || group.incident) && sideExpanded" class="nav-group-label">{{ group.label }}</div>
+              <div v-else-if="(!ws.incidentMode || group.incident) && !sideExpanded" class="nav-group-label hide-iconic">{{ group.label }}</div>
+              <NuxtLink
+                v-for="item in group.items"
+                v-show="!ws.incidentMode || item.incident"
+                :key="item.to"
+                :to="item.to"
+                class="nav-item"
+                :title="item.label"
+                @click="navOpen = false"
+              >
+                <span class="nav-ico"><UfIcon :name="item.icon" /></span>
+                <span class="nav-label">{{ item.label }}</span>
+              </NuxtLink>
+            </template>
+          </template>
+          <button class="nav-item linkish" type="button" :title="t('nav.logout')" @click="logout">
+            <span class="nav-ico"><UfIcon name="logout" /></span>
+            <span class="nav-label">{{ t('nav.logout') }}</span>
+          </button>
+        </div>
+        <footer class="side-foot">
+          <button
+            class="nav-item side-toggle"
+            type="button"
+            :title="sideExpanded ? t('nav.collapse') : t('nav.expand')"
+            :aria-pressed="sideExpanded ? 'true' : 'false'"
+            @click="toggleExpanded"
+          >
+            <span class="nav-ico">
+              <UfIcon :name="sideExpanded ? 'panel-collapse' : 'panel-expand'" />
+            </span>
+            <span class="nav-label">{{ sideExpanded ? t('nav.collapse') : t('nav.expand') }}</span>
+          </button>
+          <div class="side-version" :title="`Uniflot ${appVersion}`">
+            <span class="ver-mark">Uniflot</span>
+            <span class="ver-num">v{{ appVersion }}</span>
+          </div>
+        </footer>
       </nav>
       <div class="main-wrap">
         <main
           id="main-content"
-          class="main page-enter"
+          class="main page-enter full-bleed"
           :class="{
             'fleet-motif': isFleetView,
             'chat-main': isChatView,
-            'full-bleed': isFleetView || isChatView,
-            'content-cap': !isFleetView && !isChatView,
           }"
           tabindex="-1"
         >
@@ -144,12 +168,14 @@
 
 <script setup lang="ts">
 const route = useRoute()
+const config = useRuntimeConfig()
 const { token, api } = useApi()
 const { density, cycleDensity, initDensity, label } = useDensity()
 const { resolved, cycleTheme, initTheme } = useTheme()
 const { ws, setIncidentMode, initWorkspace } = useWorkspace()
 const { t, locale, toggleLocale } = useI18n()
 const { markStale } = useStale()
+const { expanded: sideExpanded, initNav, toggleExpanded } = useNav()
 const user = useState<string | null>('user', () => null)
 const role = useState<string | null>('role', () => null)
 const env = useState<string | null>('env', () => null)
@@ -159,6 +185,7 @@ const railOpen = computed(() => !!railHost.value)
 const navOpen = ref(false)
 const cmdOpen = ref(false)
 const globalQ = ref('')
+const appVersion = computed(() => String(config.public.appVersion || '0.9.0'))
 
 const showNav = computed(() => !route.path.startsWith('/login') && !!token.value)
 const isChatOnly = computed(() => role.value === 'utilisateur_chat')
@@ -258,6 +285,7 @@ onMounted(() => {
   initDensity()
   initTheme()
   initWorkspace()
+  initNav()
   window.addEventListener('keydown', onKey)
 })
 onBeforeUnmount(() => {
@@ -305,19 +333,57 @@ async function logout() {
 .body { display: flex; flex: 1; min-height: 0; }
 .shell.incident-mode .top { box-shadow: inset 0 -2px 0 var(--warn); }
 
-.side.iconic {
-  width: 56px;
+.side {
   flex-shrink: 0;
   background: var(--surface-raised);
   border-right: 1px solid var(--border);
-  padding: var(--space-3) var(--space-2);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  transition: width var(--duration-med) ease;
+}
+.side-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  overflow: auto;
+  padding: var(--space-3) var(--space-2);
 }
-.hide-iconic { display: none; }
-.nav-item {
+.side-foot {
+  flex-shrink: 0;
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-2);
+  border-top: 1px solid var(--border);
+  background: var(--surface-raised);
+}
+.side-version {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 6px 6px;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+.side.expanded .side-version { justify-content: flex-start; padding-left: 12px; }
+.ver-mark { font-family: var(--font-display); font-weight: 700; color: var(--text); font-size: 0.78rem; }
+.side.iconic .ver-mark { display: none; }
+.ver-num { opacity: 0.9; }
+
+.side.iconic { width: 56px; }
+.side.expanded { width: 220px; }
+
+.side.iconic .hide-iconic { display: none; }
+.side.iconic .nav-item {
   position: relative;
   display: flex;
   align-items: center;
@@ -333,8 +399,8 @@ async function logout() {
   cursor: pointer;
   padding: 0;
 }
-.nav-ico { display: inline-flex; width: 22px; height: 22px; }
-.nav-label {
+.side.iconic .nav-ico { display: inline-flex; width: 22px; height: 22px; }
+.side.iconic .nav-label {
   position: absolute;
   left: calc(100% + 10px);
   top: 50%;
@@ -352,16 +418,57 @@ async function logout() {
   z-index: 40;
   transition: opacity var(--duration-fast) ease, transform var(--duration-fast) ease;
 }
+.side.iconic .nav-item:hover .nav-label,
+.side.iconic .nav-item:focus-visible .nav-label {
+  opacity: 1;
+  transform: translateY(-50%) translateX(0);
+}
+
+.side.expanded .nav-group-label {
+  display: block;
+  text-align: left;
+  padding: 10px 12px 4px;
+}
+.side.expanded .nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  height: auto;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  color: var(--muted);
+  text-decoration: none;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.side.expanded .nav-ico { display: inline-flex; width: 22px; height: 22px; flex-shrink: 0; }
+.side.expanded .nav-label {
+  position: static;
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  padding: 0;
+  font-size: 0.9rem;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.side.expanded .side-toggle .nav-label { font-size: 0.82rem; }
+
 .nav-item:hover,
 .nav-item:focus-visible {
   color: var(--accent-cyan);
   background: color-mix(in srgb, var(--accent-cyan) 10%, transparent);
   text-decoration: none;
-}
-.nav-item:hover .nav-label,
-.nav-item:focus-visible .nav-label {
-  opacity: 1;
-  transform: translateY(-50%) translateX(0);
 }
 .nav-item.router-link-active {
   color: var(--accent-cyan);
@@ -382,26 +489,38 @@ async function logout() {
 @media (max-width: 768px) {
   .nav-toggle { display: inline-flex; }
   .body { flex-direction: column; }
-  .side.iconic {
+  .side {
     display: none;
-    width: 100%;
+    width: 100% !important;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .side.open { display: flex; }
+  .side-scroll {
     flex-direction: row;
     flex-wrap: wrap;
     justify-content: flex-start;
     gap: 6px;
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
     padding: var(--space-3);
   }
-  .side.iconic.open { display: flex; }
-  .hide-iconic { display: block; }
-  .side.iconic .nav-item {
-    width: auto; height: auto; margin: 0; padding: 8px 10px; gap: 8px; justify-content: flex-start;
+  .side-foot {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    position: static;
   }
-  .side.iconic .nav-label {
-    position: static; transform: none; opacity: 1; pointer-events: auto;
-    background: transparent; border: 0; color: inherit; padding: 0; font-weight: 500;
+  .side .nav-item {
+    width: auto !important; height: auto !important; margin: 0 !important;
+    padding: 8px 10px !important; gap: 8px !important; justify-content: flex-start !important;
   }
-  .side.iconic .nav-item.router-link-active { box-shadow: inset 0 -2px 0 var(--accent-cyan); }
+  .side .nav-label {
+    position: static !important; transform: none !important; opacity: 1 !important;
+    pointer-events: auto !important; background: transparent !important; border: 0 !important;
+    color: inherit !important; padding: 0 !important; font-weight: 500 !important;
+  }
+  .side .nav-group-label { display: block; text-align: left; width: 100%; }
+  .side .ver-mark { display: inline; }
+  .side .nav-item.router-link-active { box-shadow: inset 0 -2px 0 var(--accent-cyan); }
+  .side-toggle { display: none; }
 }
 </style>

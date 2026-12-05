@@ -189,132 +189,119 @@
 
     <section class="panel hosts-panel">
       <h2>Agents hôte</h2>
-      <div class="table-wrap">
-        <table class="table" v-if="filteredHosts.length">
-          <thead>
-            <tr>
-              <th><input type="checkbox" :checked="allHostsSelected" @change="toggleAllHosts" aria-label="Tout sélectionner" /></th>
-              <th>Hôte</th>
-              <th v-if="colOn('health')">Santé</th>
-              <th v-if="colOn('agent')">Agent</th>
-              <th v-if="colOn('version')">Version</th>
-              <th v-if="colOn('capacity')">Capacité</th>
-              <th v-if="colOn('cpu')">CPU</th>
-              <th v-if="colOn('gpu')">GPU / driver</th>
-              <th v-if="colOn('vram')">VRAM</th>
-              <th v-if="colOn('labels')">Labels</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="h in filteredHosts" :key="h.id" :class="{ quarantined: h.quarantined }">
-              <td><input type="checkbox" :value="h.name" v-model="selectedHosts" :aria-label="`Sélectionner ${h.name}`" /></td>
-              <td>
-                <NuxtLink :to="`/flotte/${h.name}`">{{ h.name }}</NuxtLink>
-                <button class="btn btn-ghost pin-btn" type="button" :title="isPinned(h.name) ? 'Retirer des favoris' : 'Épingler'" @click="togglePin(h.name)">
-                  <UfIcon name="pin" />
-                </button>
-                <div v-if="h.quarantined" class="svc warn">Quarantaine{{ h.quarantine_reason ? ` · ${h.quarantine_reason}` : '' }}</div>
-                <div v-if="hostDrift(h)" class="svc warn">
-                  <button class="btn btn-ghost" type="button" @click="openDrift(h.name)">drift</button>
-                </div>
-              </td>
-              <td v-if="colOn('health')"><UfHealthBadge :score="h.health_score" :quarantined="h.quarantined" /></td>
-              <td v-if="colOn('agent')">
-                <UfBadge :tone="h.agent_reachable ? 'ok' : h.agent_configured ? 'warn' : 'neutral'" :pulse="!!h.agent_reachable">
-                  {{ h.agent_status_label }}
-                </UfBadge>
-                <div class="svc" v-if="h.heartbeat_at">heartbeat {{ formatTime(h.heartbeat_at) }}</div>
-                <div class="svc" v-if="h.last_error">{{ h.last_error }}</div>
-              </td>
-              <td v-if="colOn('version')">{{ h.agent_version || '—' }}</td>
-              <td v-if="colOn('capacity')" class="num">{{ h.declared_capacity || h.suggested_capacity || '—' }}</td>
-              <td v-if="colOn('cpu')">{{ h.cpu || '—' }}</td>
-              <td v-if="colOn('gpu')">{{ h.gpu || '—' }}<span v-if="h.driver"> · {{ h.driver }}</span><span v-if="h.gpu_vendor"> · {{ h.gpu_vendor }}</span></td>
-              <td v-if="colOn('vram')">
-                <div class="vram-inline compact">
-                  <span class="vram-bar"><span :style="{ width: `${hostVramPct(h)}%` }" /></span>
-                  <span class="tabular">{{ hostVramText(h) }}</span>
-                </div>
-              </td>
-              <td v-if="colOn('labels')" class="mono">{{ formatLabels(h.labels) }}</td>
-              <td>
-                <button class="btn" type="button" @click="openHostRail(h)">Rail</button>
-                <NuxtLink class="btn" :to="`/flotte/${h.name}`">Ops</NuxtLink>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <UfEmpty v-else title="Aucun agent hôte" hint="Ajustez les filtres ou onboarder un hôte.">
-          <template #actions>
-            <NuxtLink class="btn btn-primary" to="/flotte/onboarding">Onboarding</NuxtLink>
-          </template>
-        </UfEmpty>
-      </div>
+      <UfDataTable
+        storage-key="fleet-hosts"
+        aria-label="Agents hôte"
+        :columns="hostCols"
+        :rows="filteredHosts"
+        row-key="id"
+        :row-class="(h) => ({ quarantined: h.quarantined })"
+      >
+        <template #header-select>
+          <input type="checkbox" :checked="allHostsSelected" @change="toggleAllHosts" aria-label="Tout sélectionner" />
+        </template>
+        <template #cell-select="{ row }">
+          <input type="checkbox" :value="row.name" v-model="selectedHosts" :aria-label="`Sélectionner ${row.name}`" />
+        </template>
+        <template #cell-name="{ row }">
+          <NuxtLink :to="`/flotte/${row.name}`">{{ row.name }}</NuxtLink>
+          <button class="btn btn-ghost pin-btn" type="button" :title="isPinned(row.name) ? 'Retirer des favoris' : 'Épingler'" @click="togglePin(row.name)">
+            <UfIcon name="pin" />
+          </button>
+          <div v-if="row.quarantined" class="svc warn">Quarantaine{{ row.quarantine_reason ? ` · ${row.quarantine_reason}` : '' }}</div>
+          <div v-if="hostDrift(row)" class="svc warn">
+            <button class="btn btn-ghost" type="button" @click="openDrift(row.name)">drift</button>
+          </div>
+        </template>
+        <template #cell-health="{ row }">
+          <UfHealthBadge :score="row.health_score" :quarantined="row.quarantined" />
+        </template>
+        <template #cell-agent="{ row }">
+          <UfBadge :tone="row.agent_reachable ? 'ok' : row.agent_configured ? 'warn' : 'neutral'" :pulse="!!row.agent_reachable">
+            {{ row.agent_status_label }}
+          </UfBadge>
+          <div class="svc" v-if="row.heartbeat_at">heartbeat {{ formatTime(row.heartbeat_at) }}</div>
+          <div class="svc" v-if="row.last_error">{{ row.last_error }}</div>
+        </template>
+        <template #cell-version="{ row }">{{ row.agent_version || '—' }}</template>
+        <template #cell-capacity="{ row }">{{ row.declared_capacity || row.suggested_capacity || '—' }}</template>
+        <template #cell-cpu="{ row }">{{ row.cpu || '—' }}</template>
+        <template #cell-gpu="{ row }">
+          {{ row.gpu || '—' }}<span v-if="row.driver"> · {{ row.driver }}</span><span v-if="row.gpu_vendor"> · {{ row.gpu_vendor }}</span>
+        </template>
+        <template #cell-vram="{ row }">
+          <div class="vram-inline compact">
+            <span class="vram-bar"><span :style="{ width: `${hostVramPct(row)}%` }" /></span>
+            <span class="tabular">{{ hostVramText(row) }}</span>
+          </div>
+        </template>
+        <template #cell-labels="{ row }"><span class="mono">{{ formatLabels(row.labels) }}</span></template>
+        <template #cell-actions="{ row }">
+          <button class="btn" type="button" @click="openHostRail(row)">Rail</button>
+          <NuxtLink class="btn" :to="`/flotte/${row.name}`">Ops</NuxtLink>
+        </template>
+        <template #empty>
+          <UfEmpty title="Aucun agent hôte" hint="Ajustez les filtres ou onboarder un hôte.">
+            <template #actions>
+              <NuxtLink class="btn btn-primary" to="/flotte/onboarding">Onboarding</NuxtLink>
+            </template>
+          </UfEmpty>
+        </template>
+      </UfDataTable>
     </section>
 
-    <div class="panel table-wrap fleet-stack-list">
+    <div class="panel fleet-stack-list">
       <h2 class="list-title">Services flotte</h2>
-      <table class="table">
-        <thead>
-          <tr>
-            <th>Hôte / service</th>
-            <th>État</th>
-            <th>Admission</th>
-            <th class="num">Places</th>
-            <th>VRAM</th>
-            <th>Sticky</th>
-            <th>Modèles</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="s in filtered" :key="s.service_id">
-            <td>
-              <div class="host">{{ s.host_name }}</div>
-              <div class="svc">└ {{ s.service_name }}</div>
-            </td>
-            <td>
-              <span
-                class="badge"
-                :class="[
-                  `badge-node-${s.node_state || 'down'}`,
-                  s.node_state === 'healthy' ? 'node-pulse' : '',
-                ]"
-              >{{ s.node_state_label || s.health_label }}</span>
-            </td>
-            <td>
-              <span class="badge" :class="admClass(s.admission)">{{ s.admission_label }}</span>
-            </td>
-            <td class="num">{{ s.active }}/{{ s.capacity }}</td>
-            <td>
-              <div class="vram-inline compact">
-                <span class="vram-bar"><span :style="{ width: `${Math.round((s.vram_used_ratio || 0) * 100)}%` }" /></span>
-                <span class="tabular">{{ vramText(s) }}</span>
-              </div>
-            </td>
-            <td>
-              <span v-if="s.sticky_sessions > 0" class="sticky-pill">{{ s.sticky_sessions }}</span>
-              <span v-else class="svc">—</span>
-            </td>
-            <td>{{ (s.models || []).join(', ') || '—' }}</td>
-            <td class="actions">
-              <button
-                class="btn"
-                type="button"
-                :disabled="s.admission !== 'admitting' || draining === s.service_id"
-                @click="drain(s)"
-              >
-                Retirer du trafic
-              </button>
-              <NuxtLink class="btn" :to="`/flotte/${s.host_name}/services/${s.service_name}`">Ouvrir</NuxtLink>
-            </td>
-          </tr>
-          <tr v-if="!filtered.length">
-            <td colspan="8">Aucun service ne correspond aux filtres.</td>
-          </tr>
-        </tbody>
-      </table>
+      <UfDataTable
+        storage-key="fleet-services"
+        aria-label="Services flotte"
+        :columns="serviceCols"
+        :rows="filtered"
+        row-key="service_id"
+        empty-text="Aucun service ne correspond aux filtres."
+      >
+        <template #cell-host="{ row }">
+          <div class="host">{{ row.host_name }}</div>
+          <div class="svc">└ {{ row.service_name }}</div>
+        </template>
+        <template #cell-state="{ row }">
+          <span
+            class="badge"
+            :class="[
+              `badge-node-${row.node_state || 'down'}`,
+              row.node_state === 'healthy' ? 'node-pulse' : '',
+            ]"
+          >{{ row.node_state_label || row.health_label }}</span>
+        </template>
+        <template #cell-admission="{ row }">
+          <span class="badge" :class="admClass(row.admission)">{{ row.admission_label }}</span>
+        </template>
+        <template #cell-seats="{ row }">{{ row.active }}/{{ row.capacity }}</template>
+        <template #cell-vram="{ row }">
+          <div class="vram-inline compact">
+            <span class="vram-bar"><span :style="{ width: `${Math.round((row.vram_used_ratio || 0) * 100)}%` }" /></span>
+            <span class="tabular">{{ vramText(row) }}</span>
+          </div>
+        </template>
+        <template #cell-sticky="{ row }">
+          <span v-if="row.sticky_sessions > 0" class="sticky-pill">{{ row.sticky_sessions }}</span>
+          <span v-else class="svc">—</span>
+        </template>
+        <template #cell-models="{ row }">{{ (row.models || []).join(', ') || '—' }}</template>
+        <template #cell-actions="{ row }">
+          <div class="actions">
+            <button
+              class="btn"
+              type="button"
+              :disabled="row.admission !== 'admitting' || draining === row.service_id"
+              @click="drain(row)"
+            >
+              Retirer du trafic
+            </button>
+            <NuxtLink class="btn" :to="`/flotte/${row.host_name}/services/${row.service_name}`">Ouvrir</NuxtLink>
+          </div>
+        </template>
+      </UfDataTable>
     </div>
 
     <p class="note">Colonne « Places » = actives vues passerelle / capacité service. Topologie + heatmap = innovations #6–10.</p>
@@ -323,6 +310,8 @@
 </template>
 
 <script setup lang="ts">
+import type { UfColumn } from '~/types/table'
+
 const route = useRoute()
 const router = useRouter()
 const { api } = useApi()
@@ -358,6 +347,34 @@ watch(visibleCols, (cols) => setFleetColumns(cols), { deep: true })
 function colOn(id: string) {
   return visibleCols.value.includes(id)
 }
+
+const hostCols = computed<UfColumn[]>(() => {
+  const cols: UfColumn[] = [
+    { key: 'select', label: '', filterable: false, width: 44 },
+    { key: 'name', label: 'Hôte', width: 180 },
+  ]
+  if (colOn('health')) cols.push({ key: 'health', label: 'Santé', width: 100, getValue: (r) => r.health_score })
+  if (colOn('agent')) cols.push({ key: 'agent', label: 'Agent', width: 150, getValue: (r) => r.agent_status_label })
+  if (colOn('version')) cols.push({ key: 'version', label: 'Version', width: 100, getValue: (r) => r.agent_version })
+  if (colOn('capacity')) cols.push({ key: 'capacity', label: 'Capacité', width: 90, align: 'right', getValue: (r) => r.declared_capacity || r.suggested_capacity })
+  if (colOn('cpu')) cols.push({ key: 'cpu', label: 'CPU', width: 120 })
+  if (colOn('gpu')) cols.push({ key: 'gpu', label: 'GPU / driver', width: 160, getValue: (r) => [r.gpu, r.driver, r.gpu_vendor].filter(Boolean).join(' ') })
+  if (colOn('vram')) cols.push({ key: 'vram', label: 'VRAM', width: 140, getValue: (r) => hostVramText(r) })
+  if (colOn('labels')) cols.push({ key: 'labels', label: 'Labels', width: 160, getValue: (r) => formatLabels(r.labels) })
+  cols.push({ key: 'actions', label: '', filterable: false, width: 140 })
+  return cols
+})
+
+const serviceCols: UfColumn[] = [
+  { key: 'host', label: 'Hôte / service', width: 180, getValue: (r) => `${r.host_name} ${r.service_name}` },
+  { key: 'state', label: 'État', width: 120, getValue: (r) => r.node_state_label || r.health_label },
+  { key: 'admission', label: 'Admission', width: 120, getValue: (r) => r.admission_label },
+  { key: 'seats', label: 'Places', width: 90, align: 'right', getValue: (r) => `${r.active}/${r.capacity}` },
+  { key: 'vram', label: 'VRAM', width: 140, getValue: (r) => vramText(r) },
+  { key: 'sticky', label: 'Sticky', width: 80, getValue: (r) => r.sticky_sessions || 0 },
+  { key: 'models', label: 'Modèles', width: 200, getValue: (r) => (r.models || []).join(', ') },
+  { key: 'actions', label: 'Actions', filterable: false, width: 200 },
+]
 function isPinned(name: string) {
   return ws.value.pins.includes(name)
 }
