@@ -17,8 +17,18 @@ export default defineNuxtConfig({
       meta: [
         { charset: 'utf-8' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+        { name: 'theme-color', content: '#071a24' },
+        { name: 'description', content: 'Uniflot — passerelle et console de flotte LLM' },
+        { property: 'og:title', content: 'Uniflot' },
+        { property: 'og:description', content: 'Passerelle et console de flotte LLM' },
+        { property: 'og:image', content: '/og-image.jpg' },
+        { name: 'twitter:card', content: 'summary' },
+        { name: 'twitter:image', content: '/icon-512.png' },
       ],
       link: [
+        { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
+        { rel: 'icon', type: 'image/png', sizes: '32x32', href: '/favicon-32.png' },
+        { rel: 'apple-touch-icon', sizes: '180x180', href: '/apple-touch-icon.png' },
         { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
         { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' },
         {
@@ -29,3 +39,4 @@ export default defineNuxtConfig({
     },
   },
 })
+

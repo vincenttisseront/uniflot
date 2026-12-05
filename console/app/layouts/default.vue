@@ -1,7 +1,12 @@
 <template>
   <div class="shell" :class="{ 'chat-bleed': isChatView }">
     <header class="top">
-      <div class="brand display">Uniflot</div>
+      <BrandLogo
+        v-if="showNav"
+        size="md"
+        :link-to="isChatOnly ? '/chat' : '/vue-ensemble'"
+      />
+      <BrandLogo v-else size="sm" :show-wordmark="true" />
       <div class="env" v-if="env">Environnement : {{ env }}</div>
       <div class="user" v-if="user">{{ user }} · {{ roleLabel }}</div>
       <button
@@ -149,10 +154,6 @@ async function logout() {
   padding: var(--space-3) var(--space-5);
   background: var(--surface-raised);
   border-bottom: 1px solid var(--border);
-}
-.brand {
-  font-size: 1.35rem;
-  color: var(--bg-depth-1);
 }
 .env { color: var(--muted); }
 .user { margin-left: auto; color: var(--muted); }

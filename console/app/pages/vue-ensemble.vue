@@ -2,7 +2,7 @@
   <div class="overview">
     <!-- #2 Hero flotte plein cadre : marque + un CTA, sans strip de stats -->
     <section class="hero" aria-label="Uniflot">
-      <p class="brand display">Uniflot</p>
+      <BrandLogo size="hero" light stacked />
       <p class="tagline">Passerelle et console de flotte LLM — une URL, une clé, toute la flotte.</p>
       <NuxtLink class="btn btn-primary hero-cta" to="/flotte">Ouvrir la flotte</NuxtLink>
       <p class="meta hero-meta">Dernière actualisation : {{ formatTime(data?.refreshed_at) }}</p>
@@ -123,12 +123,6 @@ onMounted(() => {
     radial-gradient(ellipse 80% 55% at 70% 20%, color-mix(in srgb, var(--accent-cyan) 28%, transparent), transparent 60%),
     radial-gradient(ellipse 50% 40% at 15% 80%, color-mix(in srgb, var(--accent-amber) 18%, transparent), transparent 55%),
     linear-gradient(160deg, var(--bg-depth-0), var(--bg-depth-1) 45%, var(--bg-depth-2));
-  color: var(--hero-fg);
-}
-
-.brand {
-  margin: 0;
-  font-size: clamp(3rem, 10vw, 5.5rem);
   color: var(--hero-fg);
 }
 

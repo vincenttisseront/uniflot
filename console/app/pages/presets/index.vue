@@ -1,8 +1,8 @@
 <template>
   <div class="presets-page">
     <!-- #30 — hero OPENAI_BASE_URL -->
-    <header class="presets-hero" aria-labelledby="presets-brand">
-      <p id="presets-brand" class="brand-mark">Uniflot</p>
+    <header class="presets-hero" aria-label="Uniflot presets IDE">
+      <BrandLogo class="presets-brand" size="lg" light />
       <p class="lead">Presets IDE — pointer Cursor ou Continue sur la façade OpenAI de la passerelle.</p>
       <code class="hero-code" aria-label="One-liner OPENAI_BASE_URL">{{ oneLiner }}</code>
       <div class="hero-actions">
