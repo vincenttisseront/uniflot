@@ -33,8 +33,8 @@
       <NuxtLink class="btn btn-primary" to="/flotte/onboarding">Onboarder un hôte</NuxtLink>
     </div>
 
-    <!-- #6–9 Carte topologie live -->
-    <section class="topo" aria-labelledby="topo-title">
+    <!-- #6–9 / #28 Carte topologie live (mobile : topologie → liste) -->
+    <section class="topo fleet-stack-topo" aria-labelledby="topo-title">
       <div class="topo-head">
         <h2 id="topo-title">Topologie live</h2>
         <ul class="legend" aria-label="Légende des états nœud">
@@ -195,7 +195,8 @@
       </div>
     </section>
 
-    <div class="panel table-wrap">
+    <div class="panel table-wrap fleet-stack-list">
+      <h2 class="list-title">Services flotte</h2>
       <table class="table">
         <thead>
           <tr>
@@ -265,6 +266,7 @@
 
 <script setup lang="ts">
 const { api } = useApi()
+const toast = useToast()
 const env = useState<string | null>('env', () => null)
 const data = ref<any>(null)
 const q = ref('')
@@ -456,9 +458,11 @@ async function drain(s: any) {
   actionError.value = ''
   try {
     await api(`/api/admin/hosts/${s.host_name}/services/${s.service_name}/drain`, { method: 'POST' })
+    toast.warn('Retiré du trafic', `${s.host_name} / ${s.service_name}`)
     await refresh()
   } catch (e: any) {
     actionError.value = e.message
+    toast.error('Drain impossible', e.message)
   } finally {
     draining.value = ''
   }
@@ -628,6 +632,12 @@ h2 { margin: 0 0 12px; font-size: 1.05rem; font-family: var(--font-display); }
 
 .hosts-panel { margin-bottom: var(--space-4); }
 .table-wrap { overflow-x: auto; padding: 0; }
+.list-title {
+  margin: 0;
+  padding: var(--space-3) 12px 0;
+  font-size: 1.05rem;
+  font-family: var(--font-display);
+}
 .table { margin: 0; }
 .table th, .table td { padding-left: 12px; padding-right: 12px; }
 .host { font-weight: 600; }
@@ -636,9 +646,25 @@ h2 { margin: 0 0 12px; font-size: 1.05rem; font-family: var(--font-display); }
 .note { color: var(--muted); font-size: 0.9rem; margin-top: 12px; }
 
 @media (max-width: 720px) {
+  /* #28 — mobile flotte stack : topologie → liste */
+  .flotte-page {
+    display: flex;
+    flex-direction: column;
+  }
+  .fleet-stack-topo { order: 1; }
+  .heatmap { order: 2; }
+  .hosts-panel { order: 3; }
+  .fleet-stack-list { order: 4; }
+  .note, .error-box { order: 5; }
   .topo-svg { display: none; }
   .topo-mobile { display: block; }
+  .topo-mobile-node {
+    padding: var(--space-4) var(--space-2);
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--surface-raised) 70%, transparent);
+  }
   .heat-table thead th.hour { font-size: 0.65rem; }
   .heat-cell { width: 10px; height: 16px; }
+  .filters { margin-bottom: var(--space-3); }
 }
 </style>

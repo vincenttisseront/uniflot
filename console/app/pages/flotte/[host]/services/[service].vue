@@ -10,8 +10,35 @@
       <div><span class="k">Admission</span> <span class="badge" :class="admClass(detail.admission)">{{ detail.admission_label }}</span></div>
       <div><span class="k">Places</span> <span class="tabular">{{ detail.active }} / {{ detail.capacity }}</span></div>
       <div><span class="k">Dernière sonde</span> {{ formatTime(detail.service.last_probe_at) }}</div>
-      <div><span class="k">CPU</span> {{ detail.cpu }}</div>
-      <div><span class="k">GPU</span> {{ detail.gpu }}</div>
+    </section>
+
+    <!-- #26 — inventaire matériel « fiche machine » -->
+    <section class="panel fiche-wrap" v-if="detail" aria-labelledby="fiche-title">
+      <h2 id="fiche-title">Fiche machine</h2>
+      <div class="fiche-machine">
+        <div class="fiche-cell">
+          <span class="fiche-label">CPU</span>
+          <div class="fiche-value">{{ detail.cpu || '—' }}</div>
+          <div class="fiche-sub" v-if="detail.host_agent?.declared_capacity">
+            capacité déclarée {{ detail.host_agent.declared_capacity }}
+          </div>
+        </div>
+        <div class="fiche-cell">
+          <span class="fiche-label">GPU</span>
+          <div class="fiche-value">{{ detail.gpu || '—' }}</div>
+          <div class="fiche-vram" v-if="detail.host_agent?.gpu_vram_mb">
+            <span class="vram-bar" aria-hidden="true"><span :style="{ width: '100%' }" /></span>
+            <span class="tabular mono">{{ Math.round(detail.host_agent.gpu_vram_mb / 1024) }} Go</span>
+          </div>
+        </div>
+        <div class="fiche-cell">
+          <span class="fiche-label">Driver</span>
+          <div class="fiche-value">{{ detail.host_agent?.gpu_driver || '—' }}</div>
+          <div class="fiche-sub" v-if="detail.host_agent?.version">
+            agent {{ detail.host_agent.version }}
+          </div>
+        </div>
+      </div>
     </section>
 
     <section class="panel" v-if="detail?.host_agent">
@@ -24,7 +51,6 @@
       </p>
       <p class="muted">URL agent : {{ detail.host_agent.base_url || 'non configurée' }}</p>
       <p class="muted">Heartbeat : {{ formatTime(detail.host_agent.heartbeat_at) }} · capacité déclarée {{ detail.host_agent.declared_capacity || '—' }}</p>
-      <p class="muted">Driver GPU : {{ detail.host_agent.gpu_driver || '—' }} · VRAM {{ detail.host_agent.gpu_vram_mb ? `${Math.round(detail.host_agent.gpu_vram_mb / 1024)} Go` : '—' }}</p>
       <p class="muted" v-if="detail.host_agent.last_error">Dernière erreur : {{ detail.host_agent.last_error }}</p>
     </section>
 
@@ -192,6 +218,7 @@
 <script setup lang="ts">
 const route = useRoute()
 const { api } = useApi()
+const toast = useToast()
 const host = computed(() => String(route.params.host))
 const service = computed(() => String(route.params.service))
 const detail = ref<any>(null)
@@ -246,9 +273,11 @@ async function drain() {
   try {
     const res = await api<any>(`/api/admin/hosts/${host.value}/services/${service.value}/drain`, { method: 'POST' })
     lastSteps.value = res.steps || null
+    toast.warn('Drain demandé', `${host.value} / ${service.value}`)
     await refresh()
   } catch (e: any) {
     actionError.value = e.message
+    toast.error('Drain impossible', e.message)
   } finally {
     busy.value = false
   }
@@ -260,9 +289,11 @@ async function admit() {
   try {
     await api(`/api/admin/hosts/${host.value}/services/${service.value}/admit`, { method: 'POST' })
     lastSteps.value = ['Commande acceptée', 'Admission rouverte']
+    toast.success('Remis en rotation', `${host.value} / ${service.value}`)
     await refresh()
   } catch (e: any) {
     actionError.value = e.message
+    toast.error('Admission impossible', e.message)
   } finally {
     busy.value = false
   }
@@ -354,9 +385,10 @@ onMounted(() => {
 h1 { margin: 0; font-size: 1.45rem; }
 .target { color: var(--muted); margin-bottom: var(--space-4); }
 .panel { margin-bottom: var(--space-4); }
+.fiche-wrap { padding-bottom: var(--space-3); }
 .status { display: grid; gap: 10px; }
 .k { display: inline-block; min-width: 160px; color: var(--muted); }
-h2 { margin: 0 0 12px; font-size: 1.05rem; }
+h2 { margin: 0 0 12px; font-size: 1.05rem; font-family: var(--font-display); }
 h3 { margin: 16px 0 8px; font-size: 0.95rem; }
 .actions-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
 .hint { color: var(--muted); }

@@ -389,9 +389,14 @@ onMounted(() => {
 </script>
 
 <style scoped>
+/* #28 — chat full-bleed (layout.main.chat-main already zeroes padding) */
 .chat-shell {
-  margin: calc(var(--space-5) * -1);
-  width: calc(100% + 2 * var(--space-5));
+  width: 100%;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--accent-cyan) 5%, var(--bg-soft)), var(--bg));
 }
 .ops-banner-full {
   width: 100%;
@@ -423,8 +428,11 @@ onMounted(() => {
 .muted { color: var(--muted); }
 
 .chat-page {
-  max-width: 820px;
+  flex: 1;
+  width: 100%;
+  max-width: none;
   padding: var(--space-5);
+  box-sizing: border-box;
 }
 .chat-page h1 {
   margin: 0 0 4px;
@@ -584,6 +592,28 @@ onMounted(() => {
   to { opacity: 1; transform: translateY(0); }
 }
 .empty { color: var(--muted); }
+
+@media (max-width: 768px) {
+  /* #28 — full-bleed mobile */
+  .chat-page {
+    padding: var(--space-3) var(--space-3) var(--space-5);
+  }
+  .ops-banner-full {
+    padding: var(--space-3);
+  }
+  .chat-page h1 {
+    font-size: 1.45rem;
+  }
+  .model-list {
+    border-left: 0;
+    border-right: 0;
+    border-radius: 0;
+  }
+  .thread {
+    min-height: 40vh;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .caret { animation: none; }
   .model-option { animation: none; }
