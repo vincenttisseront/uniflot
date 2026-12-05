@@ -366,7 +366,7 @@ func withCORS(origin string, next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Uniflot-Session, X-Uniflot-Priority")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary, X-Uniflot-Session, X-Uniflot-Sticky, X-Uniflot-Context, X-Uniflot-Stream, X-Uniflot-Embed-Batch, X-Uniflot-Cache, X-Uniflot-Priority, X-Uniflot-Quota")
+			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary, X-Uniflot-Session, X-Uniflot-Sticky, X-Uniflot-Context, X-Uniflot-Stream, X-Uniflot-Embed-Batch, X-Uniflot-Cache, X-Uniflot-Priority, X-Uniflot-Quota, X-Uniflot-OpenAI-Compat")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

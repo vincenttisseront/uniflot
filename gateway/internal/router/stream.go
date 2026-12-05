@@ -241,11 +241,9 @@ func PipeOpenAISSE(dst http.ResponseWriter, src io.Reader, cancel context.Cancel
 	flusher, _ := dst.(http.Flusher)
 
 	type ollamaChunk struct {
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
-		Response string `json:"response"`
-		Done     bool   `json:"done"`
+		Message  OllamaMessage `json:"message"`
+		Response string        `json:"response"`
+		Done     bool          `json:"done"`
 	}
 
 	type readResult struct {
@@ -275,15 +273,37 @@ func PipeOpenAISSE(dst http.ResponseWriter, src io.Reader, cancel context.Cancel
 	}()
 
 	var contentBuf bytes.Buffer
+	var lastToolCalls OllamaMessage
 	flushEvent := func(done bool) error {
 		piece := contentBuf.String()
 		contentBuf.Reset()
-		if piece == "" && !done {
+		openaiMsg, finish := MapOllamaAssistantToOpenAI(lastToolCalls, "")
+		hasTools := finish == "tool_calls"
+		if piece == "" && !done && !hasTools {
 			return nil
 		}
-		finish := any(nil)
+		delta := map[string]any{
+			"role": "assistant",
+		}
+		if piece != "" {
+			delta["content"] = piece
+		} else if done && !hasTools {
+			delta["content"] = ""
+		}
+		if done && hasTools {
+			if tc, ok := openaiMsg["tool_calls"]; ok {
+				delta["tool_calls"] = tc
+			}
+			if piece == "" {
+				delta["content"] = nil
+			}
+		}
+		var finishReason any
 		if done {
-			finish = "stop"
+			finishReason = finish
+			if !hasTools {
+				finishReason = "stop"
+			}
 		}
 		event := map[string]any{
 			"id":      meta.ID,
@@ -291,12 +311,9 @@ func PipeOpenAISSE(dst http.ResponseWriter, src io.Reader, cancel context.Cancel
 			"created": meta.Created,
 			"model":   meta.Model,
 			"choices": []map[string]any{{
-				"index": 0,
-				"delta": map[string]any{
-					"role":    "assistant",
-					"content": piece,
-				},
-				"finish_reason": finish,
+				"index":         0,
+				"delta":         delta,
+				"finish_reason": finishReason,
 			}},
 		}
 		b, _ := json.Marshal(event)
@@ -339,7 +356,7 @@ func PipeOpenAISSE(dst http.ResponseWriter, src io.Reader, cancel context.Cancel
 		select {
 		case rr, ok := <-reads:
 			if !ok || rr.eof {
-				if contentBuf.Len() > 0 {
+				if contentBuf.Len() > 0 || len(lastToolCalls.ToolCalls) > 0 {
 					return flushEvent(true)
 				}
 				return writeClient(dst, flusher, []byte("data: [DONE]\n\n"), policy.WriteTimeoutMs, cancel)
@@ -354,6 +371,9 @@ func PipeOpenAISSE(dst http.ResponseWriter, src io.Reader, cancel context.Cancel
 			}
 			if piece != "" {
 				_, _ = contentBuf.WriteString(piece)
+			}
+			if len(rr.chunk.Message.ToolCalls) > 0 {
+				lastToolCalls = rr.chunk.Message
 			}
 			if rr.chunk.Done {
 				stopTimer()
