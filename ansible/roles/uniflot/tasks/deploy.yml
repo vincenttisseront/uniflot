@@ -1,6 +1,12 @@
 ---
-- name: Flush handlers so compose/env changes apply before up
-  ansible.builtin.meta: flush_handlers
+# IMPORTANT: do NOT flush_handlers / compose-up before reset_data.
+# configure.yml used to notify "Restart Uniflot stack"; flushing that first
+# caused up to fail on 28P01 and abort the play — wipe never ran (UNI-42).
+
+- name: Resolve Postgres Docker volume name
+  ansible.builtin.set_fact:
+    # compose project "uniflot" + volume key "uniflot_pg" → uniflot_uniflot_pg
+    uniflot_pg_volume: "{{ uniflot_compose_project_name }}_uniflot_pg"
 
 - name: Reset Uniflot Docker volumes when uniflot_reset_data=true
   when: uniflot_reset_data | bool
@@ -19,8 +25,46 @@
           - "--remove-orphans"
         chdir: "{{ uniflot_deploy_root }}"
       register: uniflot_reset_down
+      changed_when: true
+      # rc 0 = ok; also accept missing project on brand-new host
+      failed_when: >-
+        uniflot_reset_down.rc != 0
+        and ('no configuration file' not in (uniflot_reset_down.stderr | default('') | lower))
+        and ('not found' not in (uniflot_reset_down.stderr | default('') | lower))
+
+    - name: Force-remove Postgres volume if it still exists
+      ansible.builtin.command:
+        argv:
+          - docker
+          - volume
+          - rm
+          - "-f"
+          - "{{ uniflot_pg_volume }}"
+      register: uniflot_vol_rm
+      changed_when: uniflot_vol_rm.rc == 0
       failed_when: false
-      changed_when: uniflot_reset_down.rc == 0
+
+    - name: List Docker volumes (verify wipe)
+      ansible.builtin.command:
+        argv:
+          - docker
+          - volume
+          - ls
+          - "-q"
+      register: uniflot_vol_ls
+      changed_when: false
+
+    - name: Assert Postgres volume was wiped
+      ansible.builtin.assert:
+        that:
+          - uniflot_pg_volume not in (uniflot_vol_ls.stdout_lines | default([]))
+        fail_msg: >-
+          uniflot_reset_data=true but volume '{{ uniflot_pg_volume }}' still exists
+          after down -v / volume rm. Inspect on host: docker volume ls | grep uniflot
+          stdout: {{ uniflot_vol_ls.stdout | default('') }}
+          down stderr: {{ uniflot_reset_down.stderr | default('') }}
+        success_msg: "Wiped {{ uniflot_pg_volume }} (uniflot_reset_data)."
+
 
     - name: Remind operator to clear uniflot_reset_data
       ansible.builtin.debug:
@@ -111,12 +155,14 @@
           GATEWAY UNHEALTHY — Postgres password mismatch (SQLSTATE 28P01).
 
           Recreate/up without wiping the volume does NOT change the DB password.
-          Postgres keeps the password from the FIRST volume init.
+          Expected volume name: {{ uniflot_pg_volume | default(uniflot_compose_project_name ~ '_uniflot_pg') }}
 
-          Do ONE of the following, then re-run AWX:
+          Do ONE of the following, then re-run AWX (sync latest main first):
 
           A) On the host:
              cd {{ uniflot_deploy_root }} && docker compose -p {{ uniflot_compose_project_name }} -f {{ uniflot_compose_file }} down -v
+             docker volume rm -f {{ uniflot_pg_volume | default(uniflot_compose_project_name ~ '_uniflot_pg') }}
+             docker volume ls | grep uniflot   # must show nothing for that volume
 
           B) AWX Extra Vars for a single run (then set back to false):
              uniflot_reset_data: true
@@ -137,6 +183,5 @@
           {{ uniflot_gateway_logs.stdout | default('') }}
           ---
           On the host: docker logs {{ uniflot_compose_project_name }}-gateway-1
-          If logs show 28P01 / password authentication failed, wipe the volume once:
-            cd {{ uniflot_deploy_root }} && docker compose -p {{ uniflot_compose_project_name }} -f {{ uniflot_compose_file }} down -v
-          Or set AWX Extra Var uniflot_reset_data: true for one run.
+          If logs show 28P01, wipe volume {{ uniflot_pg_volume | default(uniflot_compose_project_name ~ '_uniflot_pg') }} once
+          (down -v or uniflot_reset_data: true on synced main).

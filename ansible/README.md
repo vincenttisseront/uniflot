@@ -76,9 +76,16 @@ Crash in a few seconds (not a long health timeout) usually means the gateway pro
 2. `28P01` / `password authentication failed` → wipe the volume **once** (required; recreate alone is not enough):
    ```bash
    cd /opt/uniflot && docker compose -p uniflot -f compose.deploy.yaml down -v
+   docker volume rm -f uniflot_uniflot_pg
+   docker volume ls | grep uniflot    # expect no uniflot_uniflot_pg
+   docker logs uniflot-gateway-1 --since 2m   # after redeploy: fresh timestamps
    ```
-   Or AWX Extra Vars for **one** run: `uniflot_reset_data: true` (then set back to `false`).
-3. Sync AWX project to latest `main` and re-run with the **same** `uniflot_postgres_password`.
+   Or AWX Extra Vars for **one** run on **synced latest main**: `uniflot_reset_data: true`
+   (job must show task “Wiped uniflot_uniflot_pg”; then set back to `false`).
+3. Re-run with the **same** `uniflot_postgres_password`.
+
+> **UNI-42 bug (fixed):** older playbooks flushed a compose `up` handler *before* `reset_data`,
+> so a 28P01 failure aborted the play and the wipe never ran even when `uniflot_reset_data: true`.
 
 ### Minimal Extra Variables (Job Template)
 
