@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -273,15 +274,18 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	if body.Stream != nil {
 		stream = *body.Stream
 	}
-	s.serveGeneration(w, r, body.Model, stream, "generate")
+	s.serveGeneration(w, r, body.Model, stream, "generate", chatOpts{})
 }
 
 func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Model     string `json:"model"`
-		Stream    *bool  `json:"stream"`
-		Messages  []any  `json:"messages"`
-		KeepAlive any    `json:"keep_alive"`
+		Model      string          `json:"model"`
+		Stream     *bool           `json:"stream"`
+		Messages   []any           `json:"messages"`
+		KeepAlive  any             `json:"keep_alive"`
+		Tools      []any           `json:"tools"`
+		ToolChoice any             `json:"tool_choice"`
+		Format     json.RawMessage `json:"format"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
@@ -307,7 +311,16 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if body.Stream != nil {
 		stream = *body.Stream
 	}
-	s.serveGeneration(w, r, body.Model, stream, "chat")
+	opts := chatOpts{
+		tools:  body.Tools,
+		format: body.Format,
+	}
+	s.serveGeneration(w, r, body.Model, stream, "chat", opts)
+}
+
+type chatOpts struct {
+	tools  []any
+	format json.RawMessage
 }
 
 func (s *server) handleEmbed(w http.ResponseWriter, r *http.Request) {
@@ -372,7 +385,7 @@ func expandEmbedInputs(input any, prompt string) []string {
 	return nil
 }
 
-func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model string, stream bool, kind string) {
+func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model string, stream bool, kind string, opts chatOpts) {
 	if !s.hasModel(model) {
 		http.Error(w, `{"error":"model not found"}`, http.StatusNotFound)
 		return
@@ -399,6 +412,20 @@ func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model s
 	w.Header().Set("X-Fake-Ollama", s.name)
 	w.WriteHeader(http.StatusOK)
 
+	content := fmt.Sprintf("[%s] réponse complète pour %s", s.name, model)
+	if len(bytes.TrimSpace(opts.format)) > 0 && string(opts.format) != "null" {
+		var asStr string
+		if err := json.Unmarshal(opts.format, &asStr); err == nil && asStr == "json" {
+			content = `{"ok":true,"source":"fake-ollama","model":"` + model + `"}`
+		} else {
+			content = `{"ok":true,"schema":true,"model":"` + model + `"}`
+		}
+	}
+
+	// When tools are provided (non-stream), emit a single tool_call like a tool-capable Ollama model.
+	wantTools := kind == "chat" && len(opts.tools) > 0 && !stream
+	toolName := firstToolName(opts.tools)
+
 	if !stream {
 		evalDur := int64(s.chunkDelay) * int64(s.chunkCount)
 		if evalDur <= 0 {
@@ -407,7 +434,7 @@ func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model s
 		payload := map[string]any{
 			"model":             model,
 			"created_at":        time.Now().UTC().Format(time.RFC3339),
-			"response":          fmt.Sprintf("[%s] réponse complète pour %s", s.name, model),
+			"response":          content,
 			"done":              true,
 			"eval_count":        s.chunkCount,
 			"eval_duration":     evalDur,
@@ -415,7 +442,17 @@ func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model s
 			"total_duration":    evalDur,
 		}
 		if kind == "chat" {
-			payload["message"] = map[string]any{"role": "assistant", "content": payload["response"]}
+			msg := map[string]any{"role": "assistant", "content": content}
+			if wantTools && toolName != "" {
+				msg["content"] = ""
+				msg["tool_calls"] = []map[string]any{{
+					"function": map[string]any{
+						"name":      toolName,
+						"arguments": map[string]any{"query": "fake", "source": s.name},
+					},
+				}}
+			}
+			payload["message"] = msg
 			delete(payload, "response")
 		}
 		b, _ := json.Marshal(payload)
@@ -463,7 +500,17 @@ func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model s
 		"prompt_eval_count": 1,
 	}
 	if kind == "chat" {
-		final["message"] = map[string]any{"role": "assistant", "content": ""}
+		msg := map[string]any{"role": "assistant", "content": ""}
+		if len(opts.tools) > 0 && toolName != "" {
+			msg["tool_calls"] = []map[string]any{{
+				"function": map[string]any{
+					"name":      toolName,
+					"arguments": map[string]any{"query": "fake", "source": s.name},
+				},
+			}}
+			final["done_reason"] = "tool_calls"
+		}
+		final["message"] = msg
 	} else {
 		final["response"] = ""
 	}
@@ -471,6 +518,24 @@ func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model s
 	_, _ = w.Write(append(b, '\n'))
 	flusher.Flush()
 	_, _ = io.Copy(io.Discard, r.Body)
+}
+
+func firstToolName(tools []any) string {
+	for _, t := range tools {
+		m, ok := t.(map[string]any)
+		if !ok {
+			continue
+		}
+		fn, _ := m["function"].(map[string]any)
+		if fn == nil {
+			continue
+		}
+		name, _ := fn["name"].(string)
+		if name != "" {
+			return name
+		}
+	}
+	return ""
 }
 
 func (s *server) handleStats(w http.ResponseWriter, _ *http.Request) {

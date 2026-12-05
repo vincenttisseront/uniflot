@@ -12,8 +12,10 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 | Ollama | `POST /api/embed` | si modèle embeddings | Présent |
 | Ollama | `pull` / `delete` / `create` / `push` | **non exposés** → 405 | Testé |
 | OpenAI | `GET /v1/models` | Même registre | Testé lot 2 |
-| OpenAI | `POST /v1/chat/completions` | ± SSE | Testé lots 2–3 ; coalesce lot 13 |
+| OpenAI | `POST /v1/chat/completions` | ± SSE ; tools / `response_format` → Ollama (voir matrice lot 16) | Testé lots 2–3, 13, **16** |
 | OpenAI | `POST /v1/embeddings` | `input` string ou `string[]` ; batch gateway | Testé lot 13 |
+| SDK Python | `sdk/python` (`uniflot.Uniflot`) | Drop-in OpenAI SDK ; retries ; `last_headers` `X-Uniflot-*` | Testé lot 16 |
+| SDK TypeScript | `sdk/typescript` (`@uniflot/sdk`) | Drop-in OpenAI SDK ; retries ; `lastHeaders` | Testé lot 16 |
 | MCP | `/mcp/{service}` | Streamable HTTP, `tools/list`, `tools/call` | **2025-03-26** lot 3 |
 | Admin | `/api/admin/*` | Cookie / Bearer session ; RBAC rôles | Lot 4 |
 | Admin pilotage | `POST .../services/{svc}/start\|stop\|restart` | `confirm=true` ; drain+timeout sans force ; phases opération | Lot 5 |
@@ -81,6 +83,32 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 | Soft RPM | `soft_limits_enabled` : attente bornée (`soft_rpm_wait_ms`) au lieu d’un 429 immédiat ; `X-Uniflot-Quota` = `soft_wait` / `soft_exhausted` | Testé lot 14 |
 | File VIP / batch | Header `X-Uniflot-Priority: vip\|interactive\|batch` ; embeddings défaut `batch` ; VIP servi avant batch sous saturation | Testé lot 14 |
 | Admin | `GET\|PUT /api/admin/cache-vip` (+ champs sur `/api/admin/routing`) | Testé lot 14 |
+
+## SDK & compat OpenAI étendue (lot 16)
+
+Header de diagnostic : `X-Uniflot-OpenAI-Compat` = `basic` | `tools` | `json` | `tool_choice` (combinables).
+
+### Matrice de relay OpenAI → Ollama (`POST /v1/chat/completions`)
+
+| Champ OpenAI | Relais Ollama `/api/chat` | Notes |
+|---|---|---|
+| `model` | `model` (nom upstream) | Mapping catalogue public → upstream |
+| `messages[].role` / `content` | idem | Contenu tableau multimodal → JSON stringifié (vision = lot 19) |
+| `messages[].tool_calls` | `tool_calls` | `function.arguments` string JSON → objet Ollama |
+| `messages[].tool_call_id` / `name` | conservés | Rôle `tool` |
+| `tools[]` | `tools` | Schéma function OpenAI (même forme) |
+| `tool_choice` | `tool_choice` | `auto` / `none` / objet function |
+| `response_format.type=json_object` | `format: "json"` | |
+| `response_format.type=json_schema` | `format: <schema>` | Extrait `json_schema.schema` si présent |
+| `response_format.type=text` | *(omis)* | Pas de champ `format` |
+| `stream` | `stream` | SSE OpenAI ; `tool_calls` sur chunk final |
+| `temperature`, `top_p`, `max_tokens`, `n`, `stop`, `seed`, `user`, penalties, `logit_bias` | **non relayés** | Ignorés silencieusement |
+| `functions` / `function_call` (legacy) | **non relayés** | Utiliser `tools` |
+| `parallel_tool_calls` | **non relayé** | |
+
+Réponse : `message.tool_calls` Ollama → OpenAI (`arguments` re-sérialisés en string JSON, `finish_reason=tool_calls`, ids synthétiques si absents).
+
+Embeddings : déjà `POST /v1/embeddings` → Ollama `/api/embed` (lot 13) ; SDKs exposent `client.embeddings.create`.
 
 ## Codes d’erreur routage
 

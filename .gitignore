@@ -4,6 +4,12 @@
 bin/
 dist/
 node_modules/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.venv/
+sdk/python/.venv/
+sdk/typescript/node_modules/
 .nuxt/
 .output/
 .DS_Store

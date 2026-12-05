@@ -50,27 +50,23 @@ func (p *Proxy) HandleOpenAIModels(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleOpenAIChatCompletions implements POST /v1/chat/completions (± SSE).
+// Lot 16: relays tools / tool_choice / response_format JSON to Ollama when present.
 func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, `{"error":{"message":"bad request","type":"invalid_request_error"}}`, http.StatusBadRequest)
 		return
 	}
-	var req struct {
-		Model    string `json:"model"`
-		Stream   bool   `json:"stream"`
-		Messages []struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
-		} `json:"messages"`
-	}
-	if err := json.Unmarshal(body, &req); err != nil || req.Model == "" {
+	req, err := ParseOpenAIChatRequest(body)
+	if err != nil {
 		http.Error(w, `{"error":{"message":"model required","type":"invalid_request_error"}}`, http.StatusBadRequest)
 		return
 	}
+	flags := DetectCompatFlags(req)
 
 	priority := ParsePriorityClass(r)
 	w.Header().Set("X-Uniflot-Priority", priority.HeaderValue())
+	w.Header().Set("X-Uniflot-OpenAI-Compat", compatHeaderValue(flags))
 
 	cachePol := p.cachePolicySnapshot()
 	cacheKey := ""
@@ -101,28 +97,16 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	}
 	defer p.Selector.Fleet.Release(live.ServiceID, live.ID)
 
-	msgs := make([]ChatMessage, 0, len(req.Messages))
-	for _, m := range req.Messages {
-		msgs = append(msgs, ChatMessage{Role: m.Role, Content: m.Content})
-	}
+	msgs := req.ToChatMessages()
 	mode, maxTok := p.contextPolicy()
 	ctxRes := TruncateMessages(msgs, mode, maxTok)
-	ollamaMsgs := make([]map[string]string, 0, len(ctxRes.Messages))
-	for _, m := range ctxRes.Messages {
-		ollamaMsgs = append(ollamaMsgs, map[string]string{"role": m.Role, "content": m.Content})
-	}
 	stream := req.Stream
-	upstreamPayload, _ := json.Marshal(map[string]any{
-		"model":    cand.UpstreamName,
-		"messages": ollamaMsgs,
-		"stream":   stream,
-	})
-	// Shadow uses truncated body with public model name preserved.
-	shadowPayload, _ := json.Marshal(map[string]any{
-		"model":    req.Model,
-		"messages": ollamaMsgs,
-		"stream":   stream,
-	})
+	upstreamPayload, _ := json.Marshal(BuildOllamaChatPayload(
+		cand.UpstreamName, ctxRes.Messages, stream, req.Tools, req.ToolChoice, req.ResponseFormat,
+	))
+	shadowPayload, _ := json.Marshal(BuildOllamaChatPayload(
+		req.Model, ctxRes.Messages, stream, req.Tools, req.ToolChoice, req.ResponseFormat,
+	))
 
 	svc := cand.Service
 	upCtx, cancelUp := context.WithCancel(r.Context())
@@ -176,28 +160,20 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	if !stream {
 		raw, _ := io.ReadAll(observed)
 		var ollama struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-			Response string `json:"response"`
+			Message  OllamaMessage `json:"message"`
+			Response string        `json:"response"`
 		}
 		_ = json.Unmarshal(raw, &ollama)
-		content := ollama.Message.Content
-		if content == "" {
-			content = ollama.Response
-		}
+		msg, finish := MapOllamaAssistantToOpenAI(ollama.Message, ollama.Response)
 		payload, _ := json.Marshal(map[string]any{
 			"id":      id,
 			"object":  "chat.completion",
 			"created": created,
 			"model":   req.Model,
 			"choices": []map[string]any{{
-				"index": 0,
-				"message": map[string]any{
-					"role":    "assistant",
-					"content": content,
-				},
-				"finish_reason": "stop",
+				"index":         0,
+				"message":       msg,
+				"finish_reason": finish,
 			}},
 		})
 		if cacheKey != "" {

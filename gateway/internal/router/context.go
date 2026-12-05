@@ -9,9 +9,11 @@ import (
 )
 
 // ChatMessage is a role/content pair used by truncation.
+// Extra preserves OpenAI tool metadata (tool_calls, tool_call_id, name) through truncation.
 type ChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string         `json:"role"`
+	Content string         `json:"content"`
+	Extra   map[string]any `json:"-"`
 }
 
 // ContextResult describes truncation applied before upstream.

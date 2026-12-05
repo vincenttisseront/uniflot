@@ -17,6 +17,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 13** : streaming backpressure / chunk coalescing + `POST /v1/embeddings` batché.
 - **Lot 14** : cache sémantique de réponses (TTL, hash prompt + modèle) + limites soft RPM / file VIP vs batch.
 - **Lot 15** : métriques p50/p95 TTFT & tokens/s par clé (Prometheus `/metrics` + OTel `/v1/metrics`) + canary dual-path (écart latence A/B avant bascule).
+- **Lot 16** : SDK clients officiels Python/TypeScript (drop-in OpenAI) + compat OpenAI étendue (`tools`, `response_format` JSON, embeddings).
 
 ## Démarrage démo (sans GPU)
 
@@ -150,21 +151,34 @@ bash scripts/demo-lot15.sh
 
 Active la collecte p50/p95, vérifie `/metrics` + `/v1/metrics` + `/api/admin/perf-metrics`, configure dual-path canary et lit `gap_ms_p50` / `recommendation` sur `/api/admin/canary/perf`.
 
+Lot 16 (SDK OpenAI + compat tools/JSON) :
+
+```bash
+bash scripts/demo-lot16.sh
+cd sdk/python && pip install -e '.[dev]' && pytest -q
+cd sdk/typescript && npm install && npm test
+```
+
+Vérifie `tools` / `response_format` sur `/v1/chat/completions` (`X-Uniflot-OpenAI-Compat`), embeddings, et les SDKs `uniflot` / `@uniflot/sdk` (retries + `last_headers`). Matrice de relay : `docs/compatibility.md`.
+
 ## Tests automatisés
 
 ```bash
 cd gateway && go test ./internal/connectors/ ./internal/admin/ ./internal/router/ ./internal/mcp/ ./internal/auth/ ./internal/quota/ ./internal/oidc/ ./internal/metrics/ -count=1
 cd host-agent && go test ./... -count=1
 cd console && pnpm install && pnpm run build
+cd sdk/python && pip install -e '.[dev]' && pytest -q
+cd sdk/typescript && npm install && npm test && npm run build
 ```
 
-Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/host-agent.md`, `docs/lot5-recette.md`.
+Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/host-agent.md`, `docs/lot5-recette.md`, `sdk/python/README.md`, `sdk/typescript/README.md`.
 
 ## Architecture
 
 - `gateway/` — Go (routeur, admin RBAC, OIDC mock, quotas, audit, connecteur host-agent)
 - `host-agent/` — binaire `uniflot-host-agent` (API restreinte sur l’hôte)
 - `console/` — Nuxt 4.6.4
+- `sdk/python`, `sdk/typescript` — clients officiels OpenAI drop-in
 - `fake-ollama/`, `fake-mcp/`
 - Migrations `001`…`015_lot15`
 

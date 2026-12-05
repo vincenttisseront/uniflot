@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "uniflot"
+version = "0.16.0"
+description = "Official Uniflot drop-in client for the OpenAI Python SDK"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Uniflot" }]
+dependencies = [
+  "openai>=1.40.0",
+  "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools.packages.find]
+include = ["uniflot*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
