@@ -559,6 +559,273 @@ button, input, select {
   100% { opacity: 0; transform: translateX(-50%) translateY(-6px) scale(0.96); }
 }
 
+/* Lot 26 #26 — inventaire matériel « fiche machine » */
+.fiche-machine {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  border: 1px solid var(--border);
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--accent-cyan) 6%, var(--surface-raised)), var(--surface-raised) 55%),
+    var(--surface-raised);
+  overflow: hidden;
+  animation: fiche-in 0.4s ease-out both;
+}
+.fiche-machine .fiche-cell {
+  padding: var(--space-3) var(--space-4);
+  border-right: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  min-width: 0;
+}
+.fiche-machine .fiche-cell:last-child { border-right: 0; }
+.fiche-label {
+  display: block;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 6px;
+  font-family: var(--mono);
+}
+.fiche-value {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  word-break: break-word;
+}
+.fiche-sub {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-family: var(--mono);
+}
+.fiche-vram {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fiche-vram .vram-bar {
+  flex: 1;
+  height: 5px;
+  background: color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 1px;
+  overflow: hidden;
+  min-width: 48px;
+}
+.fiche-vram .vram-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent-cyan);
+}
+@keyframes fiche-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (max-width: 720px) {
+  .fiche-machine {
+    grid-template-columns: 1fr;
+  }
+  .fiche-machine .fiche-cell {
+    border-right: 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  }
+  .fiche-machine .fiche-cell:last-child { border-bottom: 0; }
+}
+
+/* Lot 26 #29 — toasts unifiés (langage états nœud) */
+.toast-host {
+  position: fixed;
+  right: var(--space-4);
+  bottom: var(--space-4);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 2 * var(--space-4)));
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  background: var(--surface-raised);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--bg-depth-0) 12%, transparent);
+  animation: toast-in 0.35s ease-out both;
+}
+.toast-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-top: 4px;
+  flex-shrink: 0;
+  background: var(--toast-tone, var(--muted));
+}
+.toast-healthy {
+  --toast-tone: var(--node-healthy);
+  border-left-color: var(--node-healthy);
+}
+.toast-drain {
+  --toast-tone: var(--node-drain);
+  border-left-color: var(--node-drain);
+}
+.toast-down {
+  --toast-tone: var(--node-down);
+  border-left-color: var(--node-down);
+}
+.toast-canary {
+  --toast-tone: var(--node-canary);
+  border-left-color: var(--node-canary);
+}
+.toast-healthy .toast-dot { animation: node-pulse 2.4s ease-in-out infinite; }
+.toast-body { flex: 1; min-width: 0; }
+.toast-title {
+  font-weight: 600;
+  font-size: 0.92rem;
+  color: var(--text);
+}
+.toast-detail {
+  margin-top: 2px;
+  font-size: 0.82rem;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+.toast-close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 1.1rem;
+  line-height: 1;
+  padding: 0 2px;
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Lot 26 #30 — presets IDE hero code */
+.presets-hero {
+  position: relative;
+  padding: clamp(2rem, 6vw, 3.5rem) clamp(1.25rem, 4vw, 2.5rem);
+  margin: calc(var(--space-5) * -1) calc(var(--space-5) * -1) var(--space-5);
+  width: calc(100% + 2 * var(--space-5));
+  background:
+    radial-gradient(ellipse 80% 60% at 20% 0%, color-mix(in srgb, var(--accent-cyan) 28%, transparent), transparent 55%),
+    linear-gradient(165deg, var(--bg-depth-0), var(--bg-depth-1) 55%, var(--bg-depth-2));
+  color: var(--hero-fg);
+  overflow: hidden;
+}
+.presets-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(0deg, transparent, transparent 31px, color-mix(in srgb, var(--accent-cyan) 18%, transparent) 31px, color-mix(in srgb, var(--accent-cyan) 18%, transparent) 32px),
+    repeating-linear-gradient(90deg, transparent, transparent 31px, color-mix(in srgb, var(--accent-cyan) 12%, transparent) 31px, color-mix(in srgb, var(--accent-cyan) 12%, transparent) 32px);
+  opacity: 0.35;
+  mask-image: linear-gradient(180deg, #000 40%, transparent 100%);
+}
+.presets-hero .brand-mark {
+  position: relative;
+  font-family: var(--font-display);
+  font-size: clamp(2rem, 5vw, 3rem);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  margin: 0 0 var(--space-2);
+}
+.presets-hero .lead {
+  position: relative;
+  max-width: 36rem;
+  color: var(--hero-muted);
+  margin: 0 0 var(--space-5);
+  font-size: 1.05rem;
+}
+.hero-code {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 44rem;
+  padding: var(--space-4) var(--space-5);
+  font-family: var(--mono);
+  font-size: clamp(0.95rem, 2.2vw, 1.15rem);
+  line-height: 1.4;
+  color: #e8fbff;
+  background: color-mix(in srgb, var(--bg-depth-0) 75%, #000);
+  border: 1px solid color-mix(in srgb, var(--accent-cyan) 45%, transparent);
+  border-left: 3px solid var(--accent-cyan);
+  white-space: pre-wrap;
+  word-break: break-all;
+  animation: hero-code-in 0.5s ease-out both;
+}
+@keyframes hero-code-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.ide-mockups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-5);
+  margin-top: var(--space-5);
+}
+@media (max-width: 820px) {
+  .ide-mockups { grid-template-columns: 1fr; }
+}
+.ide-mock {
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  overflow: hidden;
+  animation: fiche-in 0.45s ease-out both;
+}
+.ide-mock:nth-child(2) { animation-delay: 0.08s; }
+.ide-chrome {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--bg-depth-1) 8%, var(--surface));
+  border-bottom: 1px solid var(--border);
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.ide-chrome .dots {
+  display: flex;
+  gap: 5px;
+}
+.ide-chrome .dots span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--border);
+}
+.ide-chrome .dots span:first-child { background: color-mix(in srgb, var(--node-down) 55%, var(--border)); }
+.ide-chrome .dots span:nth-child(2) { background: color-mix(in srgb, var(--node-drain) 55%, var(--border)); }
+.ide-chrome .dots span:nth-child(3) { background: color-mix(in srgb, var(--node-healthy) 55%, var(--border)); }
+.ide-body {
+  padding: var(--space-4);
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  line-height: 1.55;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--accent-cyan) 4%, var(--surface)), var(--surface-raised));
+}
+.ide-body .k { color: var(--accent-cyan); }
+.ide-body .v { color: var(--text); }
+.ide-body .c { color: var(--muted); }
+.ide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 var(--space-4) var(--space-4);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

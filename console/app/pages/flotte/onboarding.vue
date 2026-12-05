@@ -93,10 +93,26 @@
         <p><strong>Version agent :</strong> {{ testResult.agent_version || '—' }}</p>
         <p><strong>Capacité déclarée :</strong> {{ testResult.declared_capacity || '—' }}</p>
         <p><strong>Heartbeat :</strong> {{ formatTime(testResult.heartbeat_at) }}</p>
-        <p><strong>CPU :</strong> {{ testResult.hardware?.cpu_model || '—' }} ({{ testResult.hardware?.cpu_cores || '—' }} cœurs)</p>
-        <p><strong>GPU :</strong> {{ testResult.hardware?.gpu_summary || '—' }}</p>
-        <p><strong>Driver :</strong> {{ testResult.hardware?.gpu_driver || '—' }}</p>
-        <p><strong>VRAM :</strong> {{ testResult.hardware?.gpu_vram_mb_total ? `${Math.round(testResult.hardware.gpu_vram_mb_total / 1024)} Go` : '—' }}</p>
+        <!-- #26 — fiche machine -->
+        <div class="fiche-machine" aria-label="Inventaire matériel">
+          <div class="fiche-cell">
+            <span class="fiche-label">CPU</span>
+            <div class="fiche-value">{{ testResult.hardware?.cpu_model || '—' }}</div>
+            <div class="fiche-sub">{{ testResult.hardware?.cpu_cores || '—' }} cœurs</div>
+          </div>
+          <div class="fiche-cell">
+            <span class="fiche-label">GPU</span>
+            <div class="fiche-value">{{ testResult.hardware?.gpu_summary || '—' }}</div>
+            <div class="fiche-vram" v-if="testResult.hardware?.gpu_vram_mb_total">
+              <span class="vram-bar" aria-hidden="true"><span style="width:100%" /></span>
+              <span class="tabular mono">{{ Math.round(testResult.hardware.gpu_vram_mb_total / 1024) }} Go</span>
+            </div>
+          </div>
+          <div class="fiche-cell">
+            <span class="fiche-label">Driver</span>
+            <div class="fiche-value">{{ testResult.hardware?.gpu_driver || '—' }}</div>
+          </div>
+        </div>
         <p class="note">{{ testResult.note }}</p>
         <div class="actions">
           <button class="btn btn-primary" type="button" @click="goEnroll">Continuer → Enroll</button>
@@ -150,6 +166,7 @@
 
 <script setup lang="ts">
 const { api } = useApi()
+const toast = useToast()
 
 type WizardStep = 'install' | 'test' | 'enroll'
 
@@ -208,12 +225,14 @@ async function copyOneLiner() {
   try {
     await navigator.clipboard.writeText(recipe.value.install_one_liner)
     copied.value = true
+    toast.success('One-liner copié')
     if (copyTimer) clearTimeout(copyTimer)
     copyTimer = setTimeout(() => {
       copied.value = false
     }, 1300)
   } catch {
     error.value = 'Copie presse-papiers impossible'
+    toast.error('Copie impossible', 'Presse-papiers indisponible')
   }
 }
 
@@ -229,8 +248,10 @@ async function generate() {
       body: JSON.stringify(form.value),
     })
     success.value = 'Bootstrap généré et endpoint enregistré côté console.'
+    toast.success('Bootstrap généré', form.value.host_name)
   } catch (e: any) {
     error.value = e.message
+    toast.error('Bootstrap échoué', e.message)
   } finally {
     busy.value = false
   }
@@ -245,9 +266,11 @@ async function testConnectivity() {
     testResult.value = await api(`/api/admin/hosts/${recipe.value.host}/agent/test`, { method: 'POST' })
     success.value = 'Connectivité validée.'
     enrolled.value = !!testResult.value?.ok
+    toast.success('Connectivité validée', recipe.value.host)
   } catch (e: any) {
     error.value = e.message
     enrolled.value = false
+    toast.error('Test agent échoué', e.message)
   } finally {
     busy.value = false
   }
@@ -286,4 +309,5 @@ input, textarea { width: 100%; box-sizing: border-box; padding: 10px 12px; borde
 .one-liner-block { margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px dashed var(--border); }
 .copy-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 .test-result, .curl-box, .enroll-ok, .enroll-pending { margin-top: var(--space-4); }
+.fiche-machine { margin: var(--space-3) 0; }
 </style>
