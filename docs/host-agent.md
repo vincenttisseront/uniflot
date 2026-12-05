@@ -81,6 +81,7 @@ Tout service non déclaré → **404**. Pas d’endpoint de shell.
 | Méthode | Chemin | Rôle |
 |---|---|---|
 | POST | `/api/admin/host-resolve-identity` | URL → nom hôte suggéré |
+| POST | `/api/admin/host-probe` | détection auto (identité + healthz + inventaire /v1/agent + CIDR) |
 | POST | `/api/admin/host-discover` | CIDR / cibles → probe `/healthz` |
 | POST | `/api/admin/hosts-bulk` | actions bulk par labels (`quarantine` / `drain`) |
 | GET | `/api/admin/hosts/{host}` | fiche ops (labels, santé, drift, fingerprint) |

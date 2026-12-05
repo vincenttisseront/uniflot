@@ -21,6 +21,7 @@ func (a *API) mountLot23(mux *http.ServeMux, ops []store.Role) {
 	// Paths outside /api/admin/hosts/ tree (trailing-slash mux would otherwise swallow them).
 	mux.HandleFunc("/api/admin/host-discover", a.Auth.RequireRoles(a.handleHostsNetworkDiscover, ops...))
 	mux.HandleFunc("/api/admin/host-resolve-identity", a.Auth.RequireRoles(a.handleResolveHostIdentity, ops...))
+	mux.HandleFunc("/api/admin/host-probe", a.Auth.RequireRoles(a.handleHostProbe, ops...))
 	mux.HandleFunc("/api/admin/hosts-bulk", a.Auth.RequireRoles(a.handleHostsBulkByLabel, ops...))
 }
 
@@ -135,6 +136,184 @@ func (a *API) handleResolveHostIdentity(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, resolveHostIdentity(body.AgentBaseURL, body.HostName))
+}
+
+// handleHostProbe runs detection before enroll: identity + /healthz + optional /v1/agent inventory.
+func (a *API) handleHostProbe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		AgentBaseURL string `json:"agent_base_url"`
+		AgentToken   string `json:"agent_token"`
+		TLSSkip      bool   `json:"agent_tls_skip_verify"`
+		HostName     string `json:"host_name"`
+		CIDR         string `json:"cidr"`
+		Port         int    `json:"port"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
+		return
+	}
+	out := map[string]any{
+		"ok":                  false,
+		"healthz_ok":          false,
+		"agent_ok":            false,
+		"identity":            resolveHostIdentity(body.AgentBaseURL, body.HostName),
+		"discovered_services": []any{},
+		"detections":          []string{},
+		"network":             []any{},
+		"note":                "",
+	}
+	detections := []string{}
+	id := out["identity"].(map[string]any)
+	if sug, _ := id["suggested_name"].(string); sug != "" {
+		detections = append(detections, "identité → "+sug)
+	}
+
+	ha, ok := a.hostAgentCtrl()
+	if !ok {
+		http.Error(w, `{"error":"connecteur host-agent indisponible"}`, http.StatusServiceUnavailable)
+		return
+	}
+
+	// Optional CIDR scan first — pick first healthy non-enrolled hit into agent_base_url.
+	if cidr := strings.TrimSpace(body.CIDR); cidr != "" {
+		if body.Port <= 0 {
+			body.Port = 9100
+		}
+		expanded, err := expandCIDRHosts(cidr, body.Port, 64)
+		if err != nil {
+			http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		known := map[string]bool{}
+		if hosts, err := a.Store.ListHosts(r.Context()); err == nil {
+			for _, h := range hosts {
+				known[strings.TrimRight(h.AgentBaseURL, "/")] = true
+			}
+		}
+		type hit struct {
+			URL      string `json:"url"`
+			OK       bool   `json:"ok"`
+			Enrolled bool   `json:"enrolled"`
+			Error    string `json:"error,omitempty"`
+		}
+		var network []hit
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		for _, t := range expanded {
+			item := hit{URL: t, Enrolled: known[strings.TrimRight(t, "/")]}
+			if err := ha.ProbeHealthz(ctx, t, body.TLSSkip); err != nil {
+				item.Error = err.Error()
+			} else {
+				item.OK = true
+				if body.AgentBaseURL == "" && !item.Enrolled {
+					body.AgentBaseURL = t
+				}
+			}
+			network = append(network, item)
+		}
+		out["network"] = network
+		detections = append(detections, fmt.Sprintf("scan CIDR %s → %d cibles", cidr, len(network)))
+		out["identity"] = resolveHostIdentity(body.AgentBaseURL, body.HostName)
+	}
+
+	url := strings.TrimSpace(body.AgentBaseURL)
+	if url == "" {
+		out["detections"] = detections
+		out["note"] = "Saisir une URL agent ou un CIDR pour lancer la détection."
+		writeJSON(w, out)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+	if err := ha.ProbeHealthz(ctx, url, body.TLSSkip); err != nil {
+		out["error"] = err.Error()
+		out["note"] = "Agent injoignable — générez le bootstrap puis relancez la détection après install."
+		out["detections"] = detections
+		writeJSON(w, out)
+		return
+	}
+	out["healthz_ok"] = true
+	detections = append(detections, "healthz OK")
+
+	token := strings.TrimSpace(body.AgentToken)
+	if token == "" {
+		out["detections"] = detections
+		out["note"] = "Agent joignable. Fournissez le jeton (ou générez le bootstrap) pour inventaire GPU / services / fingerprint."
+		out["ok"] = true
+		writeJSON(w, out)
+		return
+	}
+
+	info, err := ha.ReadAgentInfo(ctx, connectors.HostAgentEndpoint{
+		BaseURL: url, Token: token, TLSSkipVerify: body.TLSSkip,
+	})
+	if err != nil {
+		out["error"] = err.Error()
+		out["note"] = "healthz OK mais /v1/agent refusé (jeton ou TLS)."
+		out["detections"] = detections
+		out["ok"] = true
+		writeJSON(w, out)
+		return
+	}
+	out["agent_ok"] = true
+	out["ok"] = true
+	out["agent_version"] = info.Version
+	out["fingerprint"] = info.Fingerprint
+	out["hardware"] = info.Hardware
+	out["hardware_profile"] = info.HardwareProfile
+	out["declared_capacity"] = info.DeclaredCapacity
+	out["suggested_capacity"] = info.SuggestedCapacity
+	out["discovered_services"] = info.DiscoveredServices
+	out["heartbeat_at"] = info.HeartbeatAt
+	detections = append(detections, "fingerprint", "profil "+info.HardwareProfile.Vendor)
+	if info.SuggestedCapacity > 0 {
+		detections = append(detections, fmt.Sprintf("capacité suggérée %d", info.SuggestedCapacity))
+	}
+	if len(info.DiscoveredServices) > 0 {
+		detections = append(detections, fmt.Sprintf("%d service(s) local(aux)", len(info.DiscoveredServices)))
+	} else {
+		detections = append(detections, "aucun service LLM détecté (ports/units connus)")
+	}
+	if info.Fingerprint != "" {
+		if other, err := a.Store.GetHostByFingerprint(r.Context(), info.Fingerprint); err == nil {
+			out["re_enroll_of"] = other.Name
+			detections = append(detections, "ré-enroll de "+other.Name)
+		}
+	}
+	out["detections"] = detections
+	out["autofill"] = map[string]any{
+		"host_name":         id["host_name"],
+		"suggested_name":    id["suggested_name"],
+		"agent_base_url":    url,
+		"service_name":      firstDiscoveredName(info.DiscoveredServices, "ollama"),
+		"systemd_unit":      firstDiscoveredUnit(info.DiscoveredServices, "ollama.service"),
+		"declared_capacity": maxInt(info.SuggestedCapacity, maxInt(info.DeclaredCapacity, 1)),
+		"gpu_vendor":        info.HardwareProfile.Vendor,
+	}
+	out["note"] = "Détection complète — valeurs préremplies, ajustables avant bootstrap."
+	writeJSON(w, out)
+}
+
+func firstDiscoveredName(services []connectors.DiscoveredService, fallback string) string {
+	if len(services) == 0 {
+		return fallback
+	}
+	return services[0].Name
+}
+
+func firstDiscoveredUnit(services []connectors.DiscoveredService, fallback string) string {
+	if len(services) == 0 {
+		return fallback
+	}
+	if services[0].SystemdUnit != "" {
+		return services[0].SystemdUnit
+	}
+	return fallback
 }
 
 func resolveHostIdentity(agentURL, explicitName string) map[string]any {

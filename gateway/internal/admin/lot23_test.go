@@ -89,3 +89,15 @@ func TestFleetActionLabelsLot23(t *testing.T) {
 		t.Fatalf("pull label")
 	}
 }
+
+func TestFirstDiscoveredHelpers(t *testing.T) {
+	svcs := []connectors.DiscoveredService{
+		{Name: "vllm", SystemdUnit: "vllm.service", Port: 8000},
+	}
+	if firstDiscoveredName(svcs, "ollama") != "vllm" {
+		t.Fatal("name")
+	}
+	if firstDiscoveredUnit(nil, "ollama.service") != "ollama.service" {
+		t.Fatal("fallback unit")
+	}
+}
