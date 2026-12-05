@@ -24,12 +24,20 @@
           </span>
         </dd>
         <dt>Circuit breaker</dt>
-        <dd>
-          <span class="badge" :class="detail.breaker_open ? 'badge-err' : 'badge-ok'">
-            {{ detail.breaker_open ? 'Ouvert' : 'Fermé' }}
-          </span>
+        <dd class="breaker-dd">
+          <div
+            class="breaker-gauge"
+            :data-state="breakerState"
+            role="img"
+            :aria-label="`Breaker : ${breakerLabel}`"
+          >
+            <div class="breaker-dial">
+              <span class="breaker-needle" />
+            </div>
+            <span class="breaker-label">{{ breakerLabel }}</span>
+          </div>
           <span class="note"> · Échecs consécutifs : {{ detail.consecutive_fail || 0 }}</span>
-          <span v-if="detail.suspended_until" class="note"> · jusqu’à {{ detail.suspended_until }}</span>
+          <span v-if="detail.suspended_until" class="note"> · jusqu’à {{ formatTime(detail.suspended_until) }}</span>
         </dd>
       </dl>
       <p class="note">{{ detail.tools_note }}</p>
@@ -50,6 +58,28 @@ const name = computed(() => String(route.params.name || ''))
 const { api } = useApi()
 const detail = ref<any>(null)
 const error = ref('')
+
+const breakerState = computed(() => {
+  if (!detail.value) return 'closed'
+  if (detail.value.breaker_open) return 'open'
+  if ((detail.value.consecutive_fail || 0) > 0) return 'half'
+  return 'closed'
+})
+
+const breakerLabel = computed(() => {
+  if (breakerState.value === 'open') return 'open'
+  if (breakerState.value === 'half') return 'half'
+  return 'closed'
+})
+
+function formatTime(v?: string) {
+  if (!v) return '—'
+  try {
+    return new Date(v).toLocaleString('fr-FR', { timeZone: 'Europe/Paris' }) + ' (Europe/Paris)'
+  } catch {
+    return v
+  }
+}
 
 async function load() {
   error.value = ''
@@ -77,4 +107,10 @@ watch(name, load)
 .grid dt { color: var(--muted); }
 .note { color: var(--muted); }
 .btn { margin-left: 8px; }
+.breaker-dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 </style>
