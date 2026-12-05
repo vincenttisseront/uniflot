@@ -7,8 +7,11 @@
 # AWX Job Template playbook path: ansible/playbooks/deploy.yml
 # Role resolution (AWX looks under playbook_dir/roles first):
 #   ansible/playbooks/roles -> ../roles (symlink) + project ansible.cfg roles_path
+#
+# Host selection: defaults to `all` so AWX Inventory + Limit / prompted host work.
+# Optional: set extra_var uniflot_hosts=uniflot (or a hostname) to narrow the pattern.
 - name: Deploy Uniflot behind Traefik
-  hosts: uniflot
+  hosts: "{{ uniflot_hosts | default('all') }}"
   become: true
   gather_facts: true
   roles:
