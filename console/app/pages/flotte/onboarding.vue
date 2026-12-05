@@ -71,6 +71,14 @@
       <!-- Detection results -->
       <div v-if="probe" class="detect-block results" :class="{ ok: probe.ok || probe.healthz_ok }">
         <h3>Détections</h3>
+        <ul class="check-grid" aria-label="Checklist détection">
+          <li :class="{ on: !!form.host_name }">identité</li>
+          <li :class="{ on: !!probe.healthz_ok }">healthz</li>
+          <li :class="{ on: !!probe.fingerprint }">fingerprint</li>
+          <li :class="{ on: !!(probe.hardware?.gpu_summary || probe.hardware_profile?.vendor) }">GPU</li>
+          <li :class="{ on: !!(probe.discovered_services?.length) }">services</li>
+          <li :class="{ on: !!(probe.suggested_capacity || form.declared_capacity) }">capacité</li>
+        </ul>
         <ul class="chip-row" v-if="probe.detections?.length">
           <li v-for="d in probe.detections" :key="d" class="chip">{{ d }}</li>
         </ul>
@@ -100,6 +108,17 @@
             <span class="fiche-label">Fingerprint</span>
             <div class="fiche-value mono">{{ probe.fingerprint || '—' }}</div>
             <div class="fiche-sub" v-if="probe.re_enroll_of">ré-enroll de {{ probe.re_enroll_of }}</div>
+          </div>
+        </div>
+
+        <div v-if="probe.re_enroll_of" class="reenroll panel-inner" role="status">
+          <strong>Même empreinte que {{ probe.re_enroll_of }}</strong>
+          <p class="hint">Ré-enrôlement : conserver le nom existant, ou renommer avant bootstrap.</p>
+          <div class="actions">
+            <button class="btn btn-primary" type="button" @click="form.host_name = probe.re_enroll_of">
+              Fusionner → {{ probe.re_enroll_of }}
+            </button>
+            <button class="btn" type="button" @click="showOverrides = true">Renommer</button>
           </div>
         </div>
 
@@ -162,24 +181,42 @@
       <div v-if="recipe" class="one-liner-block">
         <h3>Commande one-liner</h3>
         <textarea class="code" readonly :value="recipe.install_one_liner" rows="10" />
-        <div v-if="recipe.ssh_bootstrap" class="ssh-box">
-          <h3>SSH one-shot (bastion)</h3>
-          <textarea class="code" readonly :value="recipe.ssh_bootstrap" rows="6" />
-        </div>
         <div class="copy-row">
-          <button
-            class="btn btn-primary copy-flash"
-            type="button"
-            :class="{ copied: copied }"
-            data-flash="Copié ✓"
-            @click="copyOneLiner"
-          >
-            Copier le one-liner
+          <span class="copy-wrap" @click="startHealthzPoll">
+            <UfCopyButton
+              v-if="recipe.install_one_liner"
+              :text="recipe.install_one_liner"
+              label="Copier le one-liner"
+              primary
+            />
+          </span>
+          <button class="btn" type="button" @click="startHealthzPoll" :disabled="!recipe">
+            Surveiller healthz
           </button>
           <button class="btn" type="button" @click="goTest" :disabled="!recipe">
             Continuer → Test
           </button>
         </div>
+        <p v-if="healthzPoll.active" class="note poll-note">
+          Attente healthz… essai {{ healthzPoll.tries }}
+          <span v-if="healthzPoll.ok" class="ok"> — agent joignable, passage au Test</span>
+        </p>
+        <details class="drawer">
+          <summary>SSH bootstrap (bastion)</summary>
+          <textarea v-if="recipe.ssh_bootstrap" class="code" readonly :value="recipe.ssh_bootstrap" rows="6" />
+          <p v-else class="hint">Renseignez un SSH bastion dans les overrides pour générer le one-shot.</p>
+          <UfCopyButton v-if="recipe.ssh_bootstrap" :text="recipe.ssh_bootstrap" label="Copier SSH" />
+        </details>
+        <details class="drawer">
+          <summary>TLS enroll / skip-verify</summary>
+          <p class="hint">
+            Lab : cochez « TLS skip verify ». Prod : fournissez un certificat agent valide ; le probe refuse les chaînes invalides sans skip.
+          </p>
+          <label class="checkbox inline">
+            <input v-model="form.agent_tls_skip_verify" type="checkbox" />
+            <span>TLS skip verify (lab)</span>
+          </label>
+        </details>
         <p class="note">{{ recipe.save_note }}</p>
       </div>
     </section>
@@ -258,9 +295,14 @@
         · capacité <strong>{{ form.declared_capacity }}</strong>
       </p>
 
-      <div v-if="enrolled" class="enroll-ok">
-        <p class="ok">Hôte enrôlé — connectivité validée (événement flotte <span class="mono">fleet_enroll</span>).</p>
+      <div v-if="enrolled" class="enroll-ok page-enter">
+        <p class="ok display" style="font-size:1.2rem">Enrôlement réussi</p>
+        <p class="ok">Hôte inventorié — événement flotte <span class="mono">fleet_enroll</span>.</p>
         <p class="note">{{ recipe?.real_host_gap }}</p>
+        <div class="actions">
+          <NuxtLink v-if="recipe?.host" class="btn btn-primary" :to="`/flotte/${recipe.host}`">Gérer l’hôte</NuxtLink>
+          <NuxtLink class="btn" to="/flotte">Voir la flotte</NuxtLink>
+        </div>
       </div>
       <div v-else class="enroll-pending">
         <p class="note">Le test de connectivité enregistre l’enrôlement. Relancez le test si besoin, ou confirmez ci-dessous.</p>
@@ -330,10 +372,49 @@ const success = ref('')
 const recipe = ref<any>(null)
 const testResult = ref<any>(null)
 const enrolled = ref(false)
-const copied = ref(false)
-let copyTimer: ReturnType<typeof setTimeout> | null = null
+const healthzPoll = reactive({ active: false, tries: 0, ok: false })
+let healthzTimer: ReturnType<typeof setInterval> | null = null
 
 const canBootstrap = computed(() => !!(form.value.agent_base_url.trim() && (form.value.host_name.trim() || probe.value)))
+
+function stopHealthzPoll() {
+  if (healthzTimer) {
+    clearInterval(healthzTimer)
+    healthzTimer = null
+  }
+  healthzPoll.active = false
+}
+
+function startHealthzPoll() {
+  stopHealthzPoll()
+  healthzPoll.active = true
+  healthzPoll.tries = 0
+  healthzPoll.ok = false
+  healthzTimer = setInterval(async () => {
+    healthzPoll.tries += 1
+    try {
+      const p = await api('/api/admin/host-probe', {
+        method: 'POST',
+        body: JSON.stringify({
+          agent_base_url: form.value.agent_base_url,
+          agent_token: form.value.agent_token || undefined,
+          agent_tls_skip_verify: form.value.agent_tls_skip_verify,
+          host_name: form.value.host_name,
+        }),
+      })
+      if (p?.healthz_ok || p?.ok) {
+        healthzPoll.ok = true
+        probe.value = p
+        stopHealthzPoll()
+        toast.success('Agent joignable', 'Passage au Test')
+        goTest()
+      }
+    } catch {
+      /* keep polling */
+    }
+    if (healthzPoll.tries >= 40) stopHealthzPoll()
+  }, 3000)
+}
 
 function parseLabels() {
   const out: Record<string, string> = {}
@@ -424,22 +505,6 @@ function goEnroll() {
   step.value = 'enroll'
 }
 
-async function copyOneLiner() {
-  if (!recipe.value?.install_one_liner) return
-  try {
-    await navigator.clipboard.writeText(recipe.value.install_one_liner)
-    copied.value = true
-    toast.success('One-liner copié')
-    if (copyTimer) clearTimeout(copyTimer)
-    copyTimer = setTimeout(() => {
-      copied.value = false
-    }, 1300)
-  } catch {
-    error.value = 'Copie presse-papiers impossible'
-    toast.error('Copie impossible', 'Presse-papiers indisponible')
-  }
-}
-
 async function generate() {
   busy.value = true
   error.value = ''
@@ -524,9 +589,14 @@ onMounted(() => {
     runDetect()
   }
 })
+onBeforeUnmount(() => stopHealthzPoll())
 </script>
 
 <style scoped>
+.drawer { margin-top: var(--space-3); border-top: 1px solid var(--border); padding-top: var(--space-2); }
+.drawer summary { cursor: pointer; font-weight: 600; }
+.reenroll { margin-top: var(--space-3); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-sunken); }
+.poll-note { margin-top: 8px; }
 .back { margin: 0 0 8px; }
 .display { font-family: var(--font-display); font-size: 1.6rem; margin: 0 0 4px; }
 h2 { margin: 0 0 8px; font-size: 1.1rem; }
@@ -552,6 +622,19 @@ h3 { margin: var(--space-4) 0 8px; font-size: 0.98rem; }
   background: color-mix(in srgb, var(--surface-raised, #fff) 88%, transparent);
 }
 .detect-block.results.ok { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
+.check-grid {
+  list-style: none; padding: 0; margin: 0 0 12px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px;
+}
+.check-grid li {
+  padding: 6px 8px; border-radius: var(--radius); border: 1px solid var(--border);
+  color: var(--muted); font-size: 0.85rem;
+}
+.check-grid li.on {
+  border-color: color-mix(in srgb, var(--ok) 50%, var(--border));
+  color: var(--ok); font-weight: 600;
+  background: color-mix(in srgb, var(--ok) 8%, transparent);
+}
 .chip-row { list-style: none; padding: 0; margin: 0 0 12px; display: flex; flex-wrap: wrap; gap: 8px; }
 .chip {
   padding: 4px 10px;

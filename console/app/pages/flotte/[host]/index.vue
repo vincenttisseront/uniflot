@@ -1,12 +1,13 @@
 <template>
   <div class="host-page">
-    <p class="back"><NuxtLink to="/flotte">← Flotte</NuxtLink></p>
+    <UfBreadcrumb :crumbs="[{ label: 'Flotte', to: '/flotte' }, { label: hostName }]" />
     <header class="page-head">
       <h1 class="display">{{ hostName }}</h1>
       <p class="meta">
-        Score santé <strong class="tabular">{{ detail?.health_score ?? '—' }}</strong>
+        <UfHealthBadge :score="detail?.health_score" :quarantined="detail?.quarantined" />
         <span v-if="detail?.quarantined" class="q-badge">Quarantaine</span>
         <span v-if="detail?.gpu_vendor"> · {{ detail.gpu_vendor }}</span>
+        <button class="btn btn-ghost" type="button" @click="togglePin(hostName)"><UfIcon name="pin" /> Favori</button>
       </p>
     </header>
 
@@ -78,7 +79,24 @@
 
     <section v-if="telemetry" class="panel">
       <h2>Télémétrie GPU</h2>
-      <pre class="code mono">{{ JSON.stringify(telemetry, null, 2) }}</pre>
+      <div class="gauge-row">
+        <template v-for="(g, i) in (telemetry.gpus || [])" :key="i">
+          <UfGauge :label="`${g.name || 'GPU'} util`" :value="g.util_percent || 0" unit="%" />
+          <UfGauge :label="`Temp`" :value="g.temp_c || 0" :max="100" unit="°C" :warn-at="75" />
+          <UfGauge :label="`Power`" :value="g.power_w || 0" :max="Math.max(g.power_w || 1, 400)" unit="W" />
+          <UfGauge
+            :label="`VRAM`"
+            :value="g.mem_used_mb || 0"
+            :max="g.mem_total_mb || 1"
+            unit=" Mo"
+            :warn-at="85"
+          />
+        </template>
+      </div>
+      <details>
+        <summary>JSON brut</summary>
+        <pre class="code mono">{{ JSON.stringify(telemetry, null, 2) }}</pre>
+      </details>
     </section>
 
     <section v-if="updateStatus" class="panel">
@@ -109,6 +127,7 @@
 const route = useRoute()
 const { api } = useApi()
 const toast = useToast()
+const { togglePin } = useWorkspace()
 
 const hostName = computed(() => String(route.params.host || ''))
 const detail = ref<any>(null)
@@ -338,4 +357,5 @@ onMounted(load)
 .ok { color: var(--ok); }
 .pull-row { display: flex; gap: 8px; margin-top: 8px; }
 .pull-row input { flex: 1; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); }
+.gauge-row { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin-bottom: 12px; }
 </style>

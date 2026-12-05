@@ -1,5 +1,6 @@
 <template>
   <div>
+    <UfBreadcrumb :crumbs="[{ label: 'MCP' }]" />
     <h1 class="display">Services MCP</h1>
     <p class="meta">
       Dernière actualisation : {{ formatTime(data?.refreshed_at) }}
@@ -9,7 +10,7 @@
       <strong>URL MCP flotte</strong>
       <div class="fleet-row">
         <code class="mono url">{{ data?.fleet_url || '—' }}</code>
-        <button class="btn btn-copy" type="button" :disabled="!data?.fleet_url" @click="copy(data?.fleet_url || '')">Copier</button>
+        <UfCopyButton v-if="data?.fleet_url" :text="data.fleet_url" label="Copier" />
       </div>
       <p class="hint">{{ data?.acl_note }}</p>
     </div>

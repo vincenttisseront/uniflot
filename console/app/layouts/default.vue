@@ -1,5 +1,7 @@
 <template>
-  <div class="shell" :class="{ 'chat-bleed': isChatView }">
+  <div class="shell" :class="{ 'chat-bleed': isChatView, 'incident-mode': ws.incidentMode }">
+    <a class="skip-link" href="#main-content">Aller au contenu</a>
+    <UfStaleBanner :on-retry="retryStale" />
     <header class="top">
       <BrandLogo
         v-if="showNav"
@@ -7,31 +9,66 @@
         :link-to="isChatOnly ? '/chat' : '/vue-ensemble'"
       />
       <BrandLogo v-else size="sm" :show-wordmark="true" />
-      <div class="env" v-if="env">Environnement : {{ env }}</div>
+      <UfEnvChip v-if="env" :env="env" />
+      <div v-if="showNav && !isChatOnly" class="top-search">
+        <UfIcon name="search" />
+        <input
+          v-model="globalQ"
+          :placeholder="t('top.search')"
+          aria-label="Recherche globale"
+          @keydown.enter.prevent="runGlobalSearch"
+          @focus="cmdOpen = false"
+        />
+      </div>
       <div class="user" v-if="user">{{ user }} · {{ roleLabel }}</div>
-      <button
-        v-if="showNav"
-        class="density btn"
-        type="button"
-        :aria-pressed="density === 'compact' ? 'true' : 'false'"
-        :title="density === 'compact' ? 'Passer en confort' : 'Passer en compact'"
-        @click="toggleDensity"
-      >
-        {{ density === 'compact' ? 'Confort' : 'Compact' }}
-      </button>
-      <button
-        v-if="showNav"
-        class="nav-toggle btn"
-        type="button"
-        aria-controls="main-nav"
-        :aria-expanded="navOpen ? 'true' : 'false'"
-        @click="navOpen = !navOpen"
-      >
-        Menu
-      </button>
+      <div v-if="showNav" class="top-actions">
+        <button
+          class="btn btn-ghost"
+          type="button"
+          :title="t('top.command')"
+          @click="cmdOpen = true"
+        >
+          <UfIcon name="command" />
+          <span class="hide-sm">⌘K</span>
+        </button>
+        <button
+          v-if="!isChatOnly"
+          class="btn"
+          type="button"
+          :aria-pressed="ws.incidentMode ? 'true' : 'false'"
+          :title="t('top.incident')"
+          @click="setIncidentMode(!ws.incidentMode)"
+        >
+          <UfIcon name="alert" />
+          <span class="hide-sm">{{ ws.incidentMode ? 'Incident ON' : 'Incident' }}</span>
+        </button>
+        <button class="btn" type="button" :title="t('top.theme')" @click="cycleTheme">
+          <UfIcon :name="resolved === 'dark' ? 'moon' : 'sun'" />
+        </button>
+        <button
+          class="btn"
+          type="button"
+          :aria-pressed="density !== 'comfort' ? 'true' : 'false'"
+          :title="t('top.density')"
+          @click="cycleDensity"
+        >
+          {{ label }}
+        </button>
+        <button class="btn btn-ghost" type="button" title="Langue" @click="toggleLocale">
+          {{ locale.toUpperCase() }}
+        </button>
+        <button
+          class="nav-toggle btn"
+          type="button"
+          aria-controls="main-nav"
+          :aria-expanded="navOpen ? 'true' : 'false'"
+          @click="navOpen = !navOpen"
+        >
+          Menu
+        </button>
+      </div>
     </header>
     <div class="body" v-if="showNav">
-      <!-- #27 — nav latérale iconique : labels au hover, actif net -->
       <nav id="main-nav" class="side nav-enter iconic" :class="{ open: navOpen }" aria-label="Navigation principale">
         <template v-if="isChatOnly">
           <NuxtLink
@@ -42,35 +79,65 @@
             :title="item.label"
             @click="navOpen = false"
           >
-            <span class="nav-ico" aria-hidden="true" v-html="item.icon" />
+            <span class="nav-ico"><UfIcon :name="item.icon" /></span>
             <span class="nav-label">{{ item.label }}</span>
           </NuxtLink>
         </template>
         <template v-else>
-          <NuxtLink
-            v-for="item in mainLinks"
-            :key="item.to"
-            :to="item.to"
-            class="nav-item"
-            :title="item.label"
-            @click="navOpen = false"
-          >
-            <span class="nav-ico" aria-hidden="true" v-html="item.icon" />
-            <span class="nav-label">{{ item.label }}</span>
-          </NuxtLink>
+          <div v-if="ws.pins.length" class="pin-row" aria-label="Favoris">
+            <NuxtLink v-for="p in ws.pins" :key="p" class="pin-chip" :to="pinTo(p)" :title="p">{{ shortPin(p) }}</NuxtLink>
+          </div>
+          <template v-for="group in navGroups" :key="group.id">
+            <div v-if="!ws.incidentMode || group.incident" class="nav-group-label hide-iconic">{{ group.label }}</div>
+            <NuxtLink
+              v-for="item in group.items"
+              v-show="!ws.incidentMode || item.incident"
+              :key="item.to"
+              :to="item.to"
+              class="nav-item"
+              :title="item.label"
+              @click="navOpen = false"
+            >
+              <span class="nav-ico"><UfIcon :name="item.icon" /></span>
+              <span class="nav-label">{{ item.label }}</span>
+            </NuxtLink>
+          </template>
         </template>
-        <button class="nav-item linkish" type="button" title="Déconnexion" @click="logout">
-          <span class="nav-ico" aria-hidden="true" v-html="icons.logout" />
-          <span class="nav-label">Déconnexion</span>
+        <button class="nav-item linkish" type="button" :title="t('nav.logout')" @click="logout">
+          <span class="nav-ico"><UfIcon name="logout" /></span>
+          <span class="nav-label">{{ t('nav.logout') }}</span>
         </button>
       </nav>
-      <main class="main" :class="{ 'fleet-motif': isFleetView, 'chat-main': isChatView }">
-        <slot />
-      </main>
+      <div class="main-wrap">
+        <main
+          id="main-content"
+          class="main page-enter"
+          :class="{
+            'fleet-motif': isFleetView,
+            'chat-main': isChatView,
+            'full-bleed': isFleetView || isChatView,
+            'content-cap': !isFleetView && !isChatView,
+          }"
+          tabindex="-1"
+        >
+          <slot />
+        </main>
+        <UfContextRail :open="railOpen" :title="railTitle" @close="closeRail">
+          <slot name="rail" />
+          <div v-if="railHost">
+            <p><strong>{{ railHost.name }}</strong></p>
+            <UfHealthBadge :score="railHost.health_score" :quarantined="railHost.quarantined" />
+            <p class="note">heartbeat {{ railHost.heartbeat_at || '—' }}</p>
+            <p v-if="railHost.quarantine_reason" class="note">{{ railHost.quarantine_reason }}</p>
+            <NuxtLink class="btn btn-primary" :to="`/flotte/${railHost.name}`">Ouvrir l’hôte</NuxtLink>
+          </div>
+        </UfContextRail>
+      </div>
     </div>
-    <main v-else class="main alone">
+    <main v-else id="main-content" class="main alone page-enter" tabindex="-1">
       <slot />
     </main>
+    <UfCommandPalette v-model:open="cmdOpen" />
     <ToastHost />
   </div>
 </template>
@@ -78,11 +145,20 @@
 <script setup lang="ts">
 const route = useRoute()
 const { token, api } = useApi()
-const { density, toggleDensity, initDensity } = useDensity()
+const { density, cycleDensity, initDensity, label } = useDensity()
+const { resolved, cycleTheme, initTheme } = useTheme()
+const { ws, setIncidentMode, initWorkspace } = useWorkspace()
+const { t, locale, toggleLocale } = useI18n()
+const { markStale } = useStale()
 const user = useState<string | null>('user', () => null)
 const role = useState<string | null>('role', () => null)
 const env = useState<string | null>('env', () => null)
+const railHost = useState<any>('rail-host', () => null)
+const railTitle = useState('rail-title', () => 'Hôte')
+const railOpen = computed(() => !!railHost.value)
 const navOpen = ref(false)
+const cmdOpen = ref(false)
+const globalQ = ref('')
 
 const showNav = computed(() => !route.path.startsWith('/login') && !!token.value)
 const isChatOnly = computed(() => role.value === 'utilisateur_chat')
@@ -101,45 +177,99 @@ const roleLabel = computed(() => {
   }
 })
 
-const icons = {
-  overview: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="3"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4l1.4-1.4M17 7l1.4-1.4"/></svg>',
-  activity: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 14l4-4 4 5 4-7 4 6"/><path d="M4 19h16"/></svg>',
-  fleet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="7" cy="12" r="3"/><circle cx="17" cy="8" r="3"/><circle cx="17" cy="16" r="3"/><path d="M10 12h4M14.5 9.5l-1 3"/></svg>',
-  models: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="4" y="5" width="16" height="5" rx="1"/><rect x="4" y="14" width="16" height="5" rx="1"/><path d="M8 7.5h.01M8 16.5h.01"/></svg>',
-  mcp: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M8 7h8v3H8zM8 14h8v3H8z"/><path d="M12 10v4M6 8.5H4M6 15.5H4M20 8.5h-2M20 15.5h-2"/></svg>',
-  apps: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M7 7h4v4H7zM13 7h4v4h-4zM7 13h4v4H7zM13 13h4v4h-4z"/></svg>',
-  audit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M8 4h8l2 3v13H6V7l2-3z"/><path d="M9 11h6M9 15h4"/></svg>',
-  chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M5 6h14v9H9l-4 3V6z"/></svg>',
-  presets: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M5 7h9M5 12h14M5 17h11"/><circle cx="17" cy="7" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="14" cy="17" r="2"/></svg>',
-  logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M10 7V5h9v14h-9v-2"/><path d="M13 12H4m0 0l3-3m-3 3l3 3"/></svg>',
-}
-
-const mainLinks = computed(() => [
-  { to: '/vue-ensemble', label: 'Vue d’ensemble', icon: icons.overview },
-  { to: '/activite', label: 'Activité', icon: icons.activity },
-  { to: '/flotte', label: 'Flotte', icon: icons.fleet },
-  { to: '/modeles', label: 'Modèles', icon: icons.models },
-  { to: '/mcp', label: 'Services MCP', icon: icons.mcp },
-  { to: '/applications', label: 'Applications', icon: icons.apps },
-  { to: '/audit', label: 'Audit', icon: icons.audit },
-  { to: '/presets', label: 'Presets IDE', icon: icons.presets },
-  { to: '/chat', label: 'Chat', icon: icons.chat },
+const navGroups = computed(() => [
+  {
+    id: 'pilotage',
+    label: t('nav.group.pilotage'),
+    incident: true,
+    items: [
+      { to: '/vue-ensemble', label: t('nav.overview'), icon: 'overview', incident: true },
+      { to: '/activite', label: t('nav.activity'), icon: 'activity', incident: true },
+      { to: '/flotte', label: t('nav.fleet'), icon: 'fleet', incident: true },
+    ],
+  },
+  {
+    id: 'catalogue',
+    label: t('nav.group.catalogue'),
+    incident: false,
+    items: [
+      { to: '/modeles', label: t('nav.models'), icon: 'models', incident: false },
+      { to: '/mcp', label: t('nav.mcp'), icon: 'mcp', incident: false },
+    ],
+  },
+  {
+    id: 'acces',
+    label: t('nav.group.acces'),
+    incident: false,
+    items: [
+      { to: '/applications', label: t('nav.apps'), icon: 'apps', incident: false },
+      { to: '/presets', label: t('nav.presets'), icon: 'presets', incident: false },
+    ],
+  },
+  {
+    id: 'conformite',
+    label: t('nav.group.conformite'),
+    incident: true,
+    items: [
+      { to: '/audit', label: t('nav.audit'), icon: 'audit', incident: true },
+      { to: '/chat', label: t('nav.chat'), icon: 'chat', incident: false },
+      { to: '/workspace', label: t('nav.workspace'), icon: 'settings', incident: false },
+    ],
+  },
 ])
 
 const chatOnlyLinks = computed(() => [
-  { to: '/chat', label: 'Chat', icon: icons.chat },
+  { to: '/chat', label: t('nav.chat'), icon: 'chat' },
 ])
+
+function pinTo(p: string) {
+  if (p.startsWith('/')) return p
+  return `/flotte/${p}`
+}
+function shortPin(p: string) {
+  const s = p.replace(/^\/flotte\//, '')
+  return s.length > 14 ? s.slice(0, 12) + '…' : s
+}
+function closeRail() {
+  railHost.value = null
+}
+function runGlobalSearch() {
+  const q = globalQ.value.trim()
+  if (!q) {
+    cmdOpen.value = true
+    return
+  }
+  navigateTo(`/flotte?q=${encodeURIComponent(q)}`)
+}
+function retryStale() {
+  window.location.reload()
+}
+
+function onKey(e: KeyboardEvent) {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    cmdOpen.value = true
+  }
+}
 
 watch(() => route.path, () => { navOpen.value = false })
 
 onMounted(() => {
   initDensity()
+  initTheme()
+  initWorkspace()
+  window.addEventListener('keydown', onKey)
+})
+onBeforeUnmount(() => {
+  if (import.meta.client) window.removeEventListener('keydown', onKey)
 })
 
 async function logout() {
   try {
     await api('/api/admin/logout', { method: 'POST' })
-  } catch { /* ignore */ }
+  } catch {
+    markStale('logout')
+  }
   token.value = null
   user.value = null
   role.value = null
@@ -150,18 +280,31 @@ async function logout() {
 <style scoped>
 .shell { min-height: 100vh; display: flex; flex-direction: column; }
 .top {
-  display: flex; align-items: center; gap: var(--space-5);
+  display: flex; align-items: center; gap: var(--space-3);
   padding: var(--space-3) var(--space-5);
   background: var(--surface-raised);
   border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
 }
-.env { color: var(--muted); }
-.user { margin-left: auto; color: var(--muted); }
-.density { margin-left: 0; }
+.top-search {
+  display: flex; align-items: center; gap: 8px;
+  flex: 1; min-width: 140px; max-width: 320px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+}
+.top-search input {
+  border: 0; background: transparent; color: var(--text);
+  width: 100%; font: inherit; outline: none;
+}
+.user { margin-left: auto; color: var(--muted); font-size: 0.9rem; }
+.top-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .nav-toggle { display: none; }
 .body { display: flex; flex: 1; min-height: 0; }
+.shell.incident-mode .top { box-shadow: inset 0 -2px 0 var(--warn); }
 
-/* #27 iconic rail */
 .side.iconic {
   width: 56px;
   flex-shrink: 0;
@@ -171,8 +314,9 @@ async function logout() {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  overflow: visible;
+  overflow: auto;
 }
+.hide-iconic { display: none; }
 .nav-item {
   position: relative;
   display: flex;
@@ -189,16 +333,7 @@ async function logout() {
   cursor: pointer;
   padding: 0;
 }
-.nav-ico {
-  display: inline-flex;
-  width: 22px;
-  height: 22px;
-}
-.nav-ico :deep(svg) {
-  width: 22px;
-  height: 22px;
-  display: block;
-}
+.nav-ico { display: inline-flex; width: 22px; height: 22px; }
 .nav-label {
   position: absolute;
   left: calc(100% + 10px);
@@ -215,7 +350,7 @@ async function logout() {
   opacity: 0;
   pointer-events: none;
   z-index: 40;
-  transition: opacity 0.15s ease, transform 0.15s ease;
+  transition: opacity var(--duration-fast) ease, transform var(--duration-fast) ease;
 }
 .nav-item:hover,
 .nav-item:focus-visible {
@@ -234,34 +369,18 @@ async function logout() {
   box-shadow: inset 3px 0 0 var(--accent-cyan);
   font-weight: 600;
 }
-
-/* #4 — fade-up nav */
-.nav-enter .nav-item {
-  animation: nav-fade-up 0.4s ease-out both;
-}
-.nav-enter .nav-item:nth-child(1) { animation-delay: 0.04s; }
-.nav-enter .nav-item:nth-child(2) { animation-delay: 0.08s; }
-.nav-enter .nav-item:nth-child(3) { animation-delay: 0.12s; }
-.nav-enter .nav-item:nth-child(4) { animation-delay: 0.16s; }
-.nav-enter .nav-item:nth-child(5) { animation-delay: 0.2s; }
-.nav-enter .nav-item:nth-child(6) { animation-delay: 0.24s; }
-.nav-enter .nav-item:nth-child(7) { animation-delay: 0.28s; }
-.nav-enter .nav-item:nth-child(8) { animation-delay: 0.32s; }
-.nav-enter .nav-item:nth-child(9) { animation-delay: 0.36s; }
-.nav-enter .nav-item:nth-child(10) { animation-delay: 0.4s; }
-
-.main { flex: 1; padding: var(--space-5); min-width: 0; }
+.nav-enter .nav-item { animation: nav-fade-up 0.4s ease-out both; }
+.main { flex: 1; padding: var(--space-5); min-width: 0; width: 100%; }
 .main.alone { max-width: 520px; margin: 8vh auto; }
-.main.chat-main {
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-}
+.main.chat-main { padding: 0; display: flex; flex-direction: column; }
+.note { color: var(--muted); font-size: 0.9rem; }
 
-@media (max-width: 768px) {
+@media (max-width: 900px) {
+  .hide-sm { display: none; }
   .user { display: none; }
+}
+@media (max-width: 768px) {
   .nav-toggle { display: inline-flex; }
-  .density { margin-left: auto; }
   .body { flex-direction: column; }
   .side.iconic {
     display: none;
@@ -273,34 +392,16 @@ async function logout() {
     border-right: 0;
     border-bottom: 1px solid var(--border);
     padding: var(--space-3);
-    overflow: visible;
   }
   .side.iconic.open { display: flex; }
+  .hide-iconic { display: block; }
   .side.iconic .nav-item {
-    width: auto;
-    height: auto;
-    margin: 0;
-    padding: 8px 10px;
-    gap: 8px;
-    justify-content: flex-start;
+    width: auto; height: auto; margin: 0; padding: 8px 10px; gap: 8px; justify-content: flex-start;
   }
   .side.iconic .nav-label {
-    position: static;
-    transform: none;
-    opacity: 1;
-    pointer-events: auto;
-    background: transparent;
-    border: 0;
-    color: inherit;
-    padding: 0;
-    font-weight: 500;
+    position: static; transform: none; opacity: 1; pointer-events: auto;
+    background: transparent; border: 0; color: inherit; padding: 0; font-weight: 500;
   }
-  .side.iconic .nav-item.router-link-active {
-    box-shadow: inset 0 -2px 0 var(--accent-cyan);
-  }
-  /* #28 chat full-bleed on mobile */
-  .shell.chat-bleed .main.chat-main {
-    padding: 0;
-  }
+  .side.iconic .nav-item.router-link-active { box-shadow: inset 0 -2px 0 var(--accent-cyan); }
 }
 </style>

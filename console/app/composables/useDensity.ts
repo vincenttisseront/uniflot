@@ -1,4 +1,4 @@
-export type DensityMode = 'comfort' | 'compact'
+export type DensityMode = 'comfort' | 'compact' | 'dense'
 
 const STORAGE_KEY = 'uniflot-density'
 
@@ -20,8 +20,15 @@ export function useDensity() {
     }
   }
 
+  function cycleDensity() {
+    const order: DensityMode[] = ['comfort', 'compact', 'dense']
+    const i = order.indexOf(density.value)
+    setDensity(order[(i + 1) % order.length])
+  }
+
+  /** @deprecated use cycleDensity — kept for older call sites */
   function toggleDensity() {
-    setDensity(density.value === 'compact' ? 'comfort' : 'compact')
+    cycleDensity()
   }
 
   function initDensity() {
@@ -29,10 +36,18 @@ export function useDensity() {
     let next: DensityMode = 'comfort'
     try {
       const stored = localStorage.getItem(STORAGE_KEY)
-      if (stored === 'compact' || stored === 'comfort') next = stored
+      if (stored === 'compact' || stored === 'comfort' || stored === 'dense') next = stored
     } catch { /* ignore */ }
     setDensity(next)
   }
 
-  return { density, setDensity, toggleDensity, initDensity }
+  const label = computed(() => {
+    switch (density.value) {
+      case 'compact': return 'Compact'
+      case 'dense': return 'Dense'
+      default: return 'Confort'
+    }
+  })
+
+  return { density, setDensity, cycleDensity, toggleDensity, initDensity, label }
 }

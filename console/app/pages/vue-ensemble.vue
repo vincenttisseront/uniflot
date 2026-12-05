@@ -3,9 +3,12 @@
     <!-- #2 Hero flotte plein cadre : marque + un CTA, sans strip de stats -->
     <section class="hero" aria-label="Uniflot">
       <BrandLogo size="hero" light stacked />
-      <p class="tagline">Passerelle et console de flotte LLM — une URL, une clé, toute la flotte.</p>
-      <NuxtLink class="btn btn-primary hero-cta" to="/flotte">Ouvrir la flotte</NuxtLink>
-      <p class="meta hero-meta">Dernière actualisation : {{ formatTime(data?.refreshed_at) }}</p>
+      <p class="tagline">{{ fleetStatusLine }}</p>
+      <div class="hero-actions">
+        <NuxtLink class="btn btn-primary hero-cta" to="/flotte">Ouvrir la flotte</NuxtLink>
+        <button class="btn" type="button" :disabled="syncing" @click="syncNow">{{ syncing ? 'Sync…' : 'Sync inventaire' }}</button>
+      </div>
+      <p class="meta hero-meta">Dernière actualisation : {{ formatTime(data?.refreshed_at) }} · Europe/Paris</p>
     </section>
 
     <section v-if="data?.incidents?.length" class="panel incidents" aria-label="Incidents">
@@ -57,10 +60,37 @@
 
 <script setup lang="ts">
 const { api } = useApi()
+const toast = useToast()
 const env = useState<string | null>('env', () => null)
 const fleet = ref<any>(null)
 const data = ref<any>(null)
 const error = ref('')
+const syncing = ref(false)
+
+const fleetStatusLine = computed(() => {
+  const svcs = fleet.value?.services || []
+  if (!svcs.length) return 'Passerelle Uniflot — flotte en attente de nœuds.'
+  const admitting = svcs.filter((s: any) => s.admission === 'admitting').length
+  const drain = svcs.filter((s: any) => s.node_state === 'drain' || s.admission === 'draining').length
+  const q = (fleet.value?.hosts || []).filter((h: any) => h.quarantined).length
+  let line = `${admitting}/${svcs.length} nœuds admitting`
+  if (drain) line += ` · ${drain} en drain`
+  if (q) line += ` · ${q} en quarantaine`
+  return line
+})
+
+async function syncNow() {
+  syncing.value = true
+  try {
+    await api('/api/admin/sync', { method: 'POST' })
+    await refresh()
+    toast.success('Inventaire synchronisé')
+  } catch (e: any) {
+    toast.error('Sync', e.message)
+  } finally {
+    syncing.value = false
+  }
+}
 
 const hostByService = computed(() => {
   const map: Record<string, string> = {}
@@ -133,6 +163,12 @@ onMounted(() => {
   color: var(--hero-muted);
 }
 
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
 .hero-cta {
   align-self: flex-start;
   text-decoration: none;
