@@ -28,6 +28,8 @@ type Proxy struct {
 	OnModelUnavailable func(ctx context.Context, publicModel string)
 	HostNames          func(ctx context.Context, serviceID string) (hostName string, desired store.DesiredState)
 	Cache              *ResponseCache // optional: semantic response cache (lot 14)
+	// MCP optional: fleet MCP catalogue as OpenAI tools (lot 19).
+	MCP MCPToolsBridge
 
 	contextMu        sync.RWMutex
 	contextMode      store.ContextMode
@@ -284,6 +286,18 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	defer p.Selector.Fleet.Release(req.ServiceID, req.ID)
 
 	svc := cand.Service
+	if (path == "/api/chat" || path == "/api/generate") && OllamaBodyHasImages(body) {
+		okVision, vErr := p.ProbeVisionCapability(r.Context(), svc, cand.UpstreamName)
+		if vErr != nil {
+			http.Error(w, `{"error":"vision capability probe failed"}`, http.StatusBadGateway)
+			return
+		}
+		if !okVision {
+			writeVisionRejectOllama(w, meta.Model)
+			return
+		}
+		w.Header().Set("X-Uniflot-Vision", "passthrough")
+	}
 	mode, maxTok := p.contextPolicy()
 	trimmedBody, ctxRes := ApplyContextToOllamaBody(body, mode, maxTok)
 	upstreamBody := rewriteModel(trimmedBody, cand.UpstreamName)

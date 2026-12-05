@@ -24,7 +24,7 @@ services:
     environment:
       FAKE_NAME: ollama-fake-a
       FAKE_TOKEN: fake-token-a
-      FAKE_MODELS: code:latest,redaction:latest
+      FAKE_MODELS: code:latest,redaction:latest,llava:latest
       CHUNK_DELAY_MS: "250"
       CHUNK_COUNT: "20"
       LISTEN_ADDR: ":11434"

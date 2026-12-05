@@ -605,9 +605,9 @@ func (p *Proxy) applyCORS(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Vary", "Origin")
 	}
 	if r.Method == http.MethodOptions {
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Request-Id, traceparent, tracestate")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Uniflot-MCP-Tools, X-Request-Id, traceparent, tracestate")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, traceparent, tracestate, X-Uniflot-MCP-Service, X-Uniflot-MCP-Protocol")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, traceparent, tracestate, X-Uniflot-MCP-Service, X-Uniflot-MCP-Protocol, X-Uniflot-MCP-Tools")
 		w.WriteHeader(http.StatusNoContent)
 		return false
 	}

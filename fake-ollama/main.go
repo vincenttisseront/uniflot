@@ -44,6 +44,7 @@ type server struct {
 	loaded        map[string]loadedModel // warm pool residency
 	lastHeaders   map[string]string      // inbound headers from last generation/embed (lot 18)
 	lastPath      string
+	lastChatBody  map[string]any // last /api/chat JSON (lot 19 vision/tools)
 }
 
 func main() {
@@ -82,6 +83,7 @@ func main() {
 	mux.HandleFunc("/api/version", s.auth(s.handleVersion))
 	mux.HandleFunc("/debug/stats", s.handleStats)
 	mux.HandleFunc("/debug/last-headers", s.handleLastHeaders)
+	mux.HandleFunc("/debug/last-chat", s.handleLastChat)
 	mux.HandleFunc("/debug/loaded", s.handleLoaded)
 	mux.HandleFunc("/debug/add-model", s.handleAddModel)
 	mux.HandleFunc("/debug/set-digest", s.handleSetDigest)
@@ -169,6 +171,16 @@ func (s *server) handleLastHeaders(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+func (s *server) handleLastChat(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastChatBody == nil {
+		writeJSON(w, map[string]any{"body": nil})
+		return
+	}
+	writeJSON(w, map[string]any{"body": s.lastChatBody})
+}
+
 func (s *server) handleTags(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	models := append([]modelInfo{}, s.models...)
@@ -190,17 +202,38 @@ func (s *server) handleShow(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	for _, m := range s.models {
 		if m.Name == name || strings.Split(m.Name, ":")[0] == name {
+			caps := []string{"completion"}
+			family := "fake"
+			families := []string{"fake"}
+			modelInfo := map[string]any{"general.basename": m.Name}
+			if modelLooksVision(m.Name) {
+				caps = append(caps, "vision")
+				family = "llava"
+				families = []string{"llava", "clip"}
+				modelInfo["llava.vision.block_count"] = 1
+			}
 			writeJSON(w, map[string]any{
-				"modelfile":  "# fake",
-				"parameters":  "",
-				"template":   "{{ .Prompt }}",
-				"details":    map[string]any{"family": "fake"},
-				"model_info": map[string]any{"general.basename": m.Name},
+				"modelfile":    "# fake",
+				"parameters":    "",
+				"template":     "{{ .Prompt }}",
+				"details":      map[string]any{"family": family, "families": families},
+				"model_info":   modelInfo,
+				"capabilities": caps,
 			})
 			return
 		}
 	}
 	http.Error(w, `{"error":"model not found"}`, http.StatusNotFound)
+}
+
+func modelLooksVision(name string) bool {
+	n := strings.ToLower(name)
+	for _, hint := range []string{"llava", "bakllava", "vision", "moondream", "minicpm-v", "qwen2-vl"} {
+		if strings.Contains(n, hint) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *server) handleVersion(w http.ResponseWriter, _ *http.Request) {
@@ -315,6 +348,11 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
+		return
+	}
 	var body struct {
 		Model      string          `json:"model"`
 		Stream     *bool           `json:"stream"`
@@ -324,10 +362,16 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		ToolChoice any             `json:"tool_choice"`
 		Format     json.RawMessage `json:"format"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.Unmarshal(rawBody, &body); err != nil {
 		http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
 		return
 	}
+	var asMap map[string]any
+	_ = json.Unmarshal(rawBody, &asMap)
+	s.mu.Lock()
+	s.lastChatBody = asMap
+	s.mu.Unlock()
+
 	s.markLoaded(body.Model, body.KeepAlive)
 	// Warm-pool load: empty messages + keep_alive, no generation needed.
 	if len(body.Messages) == 0 && body.KeepAlive != nil {
@@ -349,15 +393,46 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		stream = *body.Stream
 	}
 	opts := chatOpts{
-		tools:  body.Tools,
-		format: body.Format,
+		tools:           body.Tools,
+		format:          body.Format,
+		hasToolResults:  messagesHaveToolRole(body.Messages),
+		hasImages:       messagesHaveImages(body.Messages),
 	}
 	s.serveGeneration(w, r, body.Model, stream, "chat", opts)
 }
 
 type chatOpts struct {
-	tools  []any
-	format json.RawMessage
+	tools          []any
+	format         json.RawMessage
+	hasToolResults bool
+	hasImages      bool
+}
+
+func messagesHaveToolRole(msgs []any) bool {
+	for _, item := range msgs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		role, _ := m["role"].(string)
+		if strings.EqualFold(role, "tool") {
+			return true
+		}
+	}
+	return false
+}
+
+func messagesHaveImages(msgs []any) bool {
+	for _, item := range msgs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if imgs, ok := m["images"].([]any); ok && len(imgs) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *server) handleEmbed(w http.ResponseWriter, r *http.Request) {
@@ -450,6 +525,12 @@ func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model s
 	w.WriteHeader(http.StatusOK)
 
 	content := fmt.Sprintf("[%s] réponse complète pour %s", s.name, model)
+	if opts.hasImages {
+		content = fmt.Sprintf("[%s] vision ok for %s (images seen)", s.name, model)
+	}
+	if opts.hasToolResults {
+		content = fmt.Sprintf("[%s] after tool results for %s", s.name, model)
+	}
 	if len(bytes.TrimSpace(opts.format)) > 0 && string(opts.format) != "null" {
 		var asStr string
 		if err := json.Unmarshal(opts.format, &asStr); err == nil && asStr == "json" {
@@ -459,8 +540,9 @@ func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model s
 		}
 	}
 
-	// When tools are provided (non-stream), emit a single tool_call like a tool-capable Ollama model.
-	wantTools := kind == "chat" && len(opts.tools) > 0 && !stream
+	// When tools are provided (non-stream) and there are no prior tool results yet,
+	// emit a single tool_call like a tool-capable Ollama model.
+	wantTools := kind == "chat" && len(opts.tools) > 0 && !stream && !opts.hasToolResults
 	toolName := firstToolName(opts.tools)
 
 	if !stream {

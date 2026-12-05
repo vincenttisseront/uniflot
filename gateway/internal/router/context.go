@@ -10,9 +10,11 @@ import (
 
 // ChatMessage is a role/content pair used by truncation.
 // Extra preserves OpenAI tool metadata (tool_calls, tool_call_id, name) through truncation.
+// Images are base64 payloads for Ollama vision (lot 19); preserved across truncation.
 type ChatMessage struct {
 	Role    string         `json:"role"`
 	Content string         `json:"content"`
+	Images  []string       `json:"images,omitempty"`
 	Extra   map[string]any `json:"-"`
 }
 
@@ -39,6 +41,8 @@ func messagesTokens(msgs []ChatMessage) int {
 	total := 0
 	for _, m := range msgs {
 		total += EstimateTokens(m.Role) + EstimateTokens(m.Content) + 4
+		// Rough vision budget so truncation does not ignore image-bearing turns.
+		total += len(m.Images) * 256
 	}
 	return total
 }
@@ -191,12 +195,24 @@ func ApplyContextToOllamaBody(body []byte, mode store.ContextMode, maxTokens int
 				continue
 			}
 			role, _ := m["role"].(string)
-			msgs = append(msgs, ChatMessage{Role: role, Content: stringifyContent(m["content"])})
+			cm := ChatMessage{Role: role, Content: stringifyContent(m["content"])}
+			if imgs, ok := m["images"].([]any); ok && len(imgs) > 0 {
+				for _, img := range imgs {
+					if s, ok := img.(string); ok && s != "" {
+						cm.Images = append(cm.Images, s)
+					}
+				}
+			}
+			msgs = append(msgs, cm)
 		}
 		res = TruncateMessages(msgs, mode, maxTokens)
-		encoded := make([]map[string]string, 0, len(res.Messages))
+		encoded := make([]map[string]any, 0, len(res.Messages))
 		for _, m := range res.Messages {
-			encoded = append(encoded, map[string]string{"role": m.Role, "content": m.Content})
+			row := map[string]any{"role": m.Role, "content": m.Content}
+			if len(m.Images) > 0 {
+				row["images"] = m.Images
+			}
+			encoded = append(encoded, row)
 		}
 		raw["messages"] = encoded
 		b, err := json.Marshal(raw)

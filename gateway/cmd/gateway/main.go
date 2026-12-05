@@ -237,6 +237,7 @@ func main() {
 	}
 
 	mcpProxy := mcp.NewProxy(st, cfg.CORSOrigin)
+	proxy.MCP = mcpProxy
 
 	api := &admin.API{
 		Store:        st,
@@ -323,6 +324,7 @@ func main() {
 	mux.HandleFunc("/v1/models", protect(proxy.HandleOpenAIModels))
 	mux.HandleFunc("/v1/chat/completions", protect(wrapFleetRefusal(proxy.HandleOpenAIChatCompletions, st, fleet)))
 	mux.HandleFunc("/v1/embeddings", protect(wrapFleetRefusal(proxy.HandleOpenAIEmbeddings, st, fleet)))
+	mux.HandleFunc("/v1/mcp/tools", protect(mcpProxy.HandleOpenAIToolsList))
 
 	mux.HandleFunc("/mcp", protect(mcpProxy.Handle))
 	mux.HandleFunc("/mcp/", protect(mcpProxy.Handle))
@@ -403,9 +405,9 @@ func withCORS(origin string, next http.Handler) http.Handler {
 		if o != "" {
 			w.Header().Set("Access-Control-Allow-Origin", o)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Uniflot-Session, X-Uniflot-Priority, X-Request-Id, traceparent, tracestate")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Uniflot-Session, X-Uniflot-Priority, X-Uniflot-MCP-Tools, X-Request-Id, traceparent, tracestate")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary, X-Uniflot-Session, X-Uniflot-Sticky, X-Uniflot-Context, X-Uniflot-Stream, X-Uniflot-Embed-Batch, X-Uniflot-Cache, X-Uniflot-Priority, X-Uniflot-Quota, X-Uniflot-OpenAI-Compat, X-Request-Id, traceparent, tracestate")
+			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary, X-Uniflot-Session, X-Uniflot-Sticky, X-Uniflot-Context, X-Uniflot-Stream, X-Uniflot-Embed-Batch, X-Uniflot-Cache, X-Uniflot-Priority, X-Uniflot-Quota, X-Uniflot-OpenAI-Compat, X-Uniflot-Vision, X-Uniflot-MCP-Tools, X-Request-Id, traceparent, tracestate")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

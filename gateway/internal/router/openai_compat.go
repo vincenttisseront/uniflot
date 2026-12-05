@@ -8,10 +8,11 @@ import (
 	"strings"
 )
 
-// OpenAI → Ollama relay matrix (lot 16). Keep docs/compatibility.md in sync.
+// OpenAI → Ollama relay matrix (lots 16 + 19). Keep docs/compatibility.md in sync.
 //
 // Relayed:
-//   - messages[].role/content (string; multimodal array → JSON string)
+//   - messages[].role/content (string; multimodal array → text + images[])
+//   - messages[].image_url / image parts → Ollama messages[].images (base64)
 //   - messages[].tool_calls (OpenAI id/type/function.arguments string → Ollama function.arguments object)
 //   - messages[].tool_call_id / name (tool role → Ollama tool message)
 //   - tools[] (OpenAI function tools → Ollama tools; same shape)
@@ -19,12 +20,12 @@ import (
 //   - response_format.type=json_object → format:"json"
 //   - response_format.type=json_schema → format:<schema object>
 //   - stream, model (public name remapped to upstream)
+//   - MCP fleet catalogue as OpenAI tools when X-Uniflot-MCP-Tools is set (lot 19)
 //
 // Not relayed / stripped:
 //   - temperature, top_p, presence_penalty, frequency_penalty, n, logit_bias, user, seed, stop, max_tokens
 //   - response_format.type=text (no Ollama format field)
 //   - parallel_tool_calls, functions (legacy), function_call (legacy)
-//   - multimodal image_url parts (stringified only; vision is lot 19)
 
 // OpenAIChatRequest is the subset of chat.completions we parse for relay.
 type OpenAIChatRequest struct {
@@ -78,10 +79,28 @@ func bytesTrimSpace(b []byte) []byte {
 }
 
 // ToChatMessages converts OpenAI messages for context truncation, preserving tool metadata in Extra.
-func (req OpenAIChatRequest) ToChatMessages() []ChatMessage {
+// Multimodal image parts are resolved into Images (base64). On resolve error, err is returned.
+func (req OpenAIChatRequest) ToChatMessages() ([]ChatMessage, bool, error) {
 	out := make([]ChatMessage, 0, len(req.Messages))
+	hasVision := false
 	for _, m := range req.Messages {
-		cm := ChatMessage{Role: m.Role, Content: m.ContentString()}
+		parsed, imgs, err := ExtractOpenAIImages(m.Content)
+		if err != nil {
+			return nil, imgs, err
+		}
+		cm := ChatMessage{Role: m.Role, Content: parsed.Text}
+		if len(parsed.Images) > 0 {
+			hasVision = true
+			cm.Images = make([]string, 0, len(parsed.Images))
+			for _, img := range parsed.Images {
+				cm.Images = append(cm.Images, img.Base64)
+			}
+		} else if !imgs {
+			// Non-multimodal / unknown content: keep string form.
+			if cm.Content == "" {
+				cm.Content = m.ContentString()
+			}
+		}
 		extra := map[string]any{}
 		if m.Name != "" {
 			extra["name"] = m.Name
@@ -100,7 +119,7 @@ func (req OpenAIChatRequest) ToChatMessages() []ChatMessage {
 		}
 		out = append(out, cm)
 	}
-	return out
+	return out, hasVision, nil
 }
 
 // MapResponseFormat converts OpenAI response_format into an Ollama `format` value.
@@ -183,6 +202,9 @@ func chatMessageToOllama(m ChatMessage) map[string]any {
 	out := map[string]any{
 		"role":    m.Role,
 		"content": m.Content,
+	}
+	if len(m.Images) > 0 {
+		out["images"] = append([]string(nil), m.Images...)
 	}
 	if m.Extra == nil {
 		return out
@@ -355,6 +377,8 @@ type CompatFlags struct {
 	ToolChoice     bool
 	ResponseFormat bool
 	HasToolMsgs    bool
+	Vision         bool
+	MCPTools       bool
 }
 
 // DetectCompatFlags inspects a parsed OpenAI chat request.
@@ -370,14 +394,16 @@ func DetectCompatFlags(req OpenAIChatRequest) CompatFlags {
 	for _, m := range req.Messages {
 		if strings.EqualFold(m.Role, "tool") || (len(m.ToolCalls) > 0 && string(m.ToolCalls) != "null") {
 			f.HasToolMsgs = true
-			break
+		}
+		if _, has, _ := ExtractOpenAIImages(m.Content); has {
+			f.Vision = true
 		}
 	}
 	return f
 }
 
 func compatHeaderValue(f CompatFlags) string {
-	parts := make([]string, 0, 4)
+	parts := make([]string, 0, 6)
 	if f.Tools || f.HasToolMsgs {
 		parts = append(parts, "tools")
 	}
@@ -386,6 +412,12 @@ func compatHeaderValue(f CompatFlags) string {
 	}
 	if f.ToolChoice {
 		parts = append(parts, "tool_choice")
+	}
+	if f.Vision {
+		parts = append(parts, "vision")
+	}
+	if f.MCPTools {
+		parts = append(parts, "mcp_tools")
 	}
 	if len(parts) == 0 {
 		return "basic"
