@@ -41,20 +41,24 @@ type groupRuntime struct {
 }
 
 type FleetOptions struct {
-	Policy      store.RoutingPolicy
-	QueueWait   time.Duration
-	QueueMax    int
-	Rand        *rand.Rand
+	Policy               store.RoutingPolicy
+	QueueWait            time.Duration
+	QueueMax             int
+	PriorityQueueEnabled bool
+	QueueWaitVIP         time.Duration // 0 → QueueWait
+	QueueWaitBatch       time.Duration // 0 → QueueWait
+	Rand                 *rand.Rand
 }
 
 // Fleet holds in-process seats and admission (single gateway instance V1).
 type Fleet struct {
-	mu       sync.Mutex
-	services map[string]*serviceRuntime
-	groups   map[string]*groupRuntime
-	opts     FleetOptions
-	waiters  int
-	cond     *sync.Cond
+	mu          sync.Mutex
+	services    map[string]*serviceRuntime
+	groups      map[string]*groupRuntime
+	opts        FleetOptions
+	vipWaiters  int
+	batchWaiters int
+	cond        *sync.Cond
 }
 
 func NewFleet() *Fleet {
@@ -244,7 +248,14 @@ func (f *Fleet) groupActiveLocked(groupID string) int {
 func (f *Fleet) QueueDepth() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.waiters
+	return f.vipWaiters + f.batchWaiters
+}
+
+// QueueDepthByClass returns VIP and batch waiter counts (lot 14).
+func (f *Fleet) QueueDepthByClass() (vip, batch int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.vipWaiters, f.batchWaiters
 }
 
 func (f *Fleet) ActiveRequests(serviceID string) []store.ActiveRequest {
@@ -322,27 +333,53 @@ func (f *Fleet) AcquireWait(ctx context.Context, publicModel string, candidates 
 	return f.AcquireWaitPrefer(ctx, publicModel, candidates, policy, "")
 }
 
-// AcquireWaitPrefer is AcquireWait with an optional sticky/preferred service id.
+// AcquireWaitPrefer is AcquireWait with an optional sticky/preferred service id (VIP default).
 func (f *Fleet) AcquireWaitPrefer(ctx context.Context, publicModel string, candidates []Candidate, policy store.RoutingPolicy, preferServiceID string) (*LiveRequest, error) {
+	return f.AcquireWaitPreferClass(ctx, publicModel, candidates, policy, preferServiceID, PriorityVIP)
+}
+
+// AcquireWaitPreferClass is AcquireWaitPrefer with VIP/batch priority (lot 14 #8).
+func (f *Fleet) AcquireWaitPreferClass(ctx context.Context, publicModel string, candidates []Candidate, policy store.RoutingPolicy, preferServiceID string, class PriorityClass) (*LiveRequest, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if policy == "" {
 		policy = f.opts.Policy
 	}
+	if class != PriorityBatch {
+		class = PriorityVIP
+	}
 
 	req, err := f.acquireLocked(publicModel, candidates, policy, preferServiceID)
-	if err == nil || !errors.Is(err, ErrSaturated) || f.opts.QueueWait <= 0 {
+	if err == nil || !errors.Is(err, ErrSaturated) {
 		return req, err
 	}
-	if f.opts.QueueMax > 0 && f.waiters >= f.opts.QueueMax {
+	waitBudget := f.queueWaitForClassLocked(class)
+	if waitBudget <= 0 {
+		return nil, err
+	}
+	if f.opts.QueueMax > 0 && (f.vipWaiters+f.batchWaiters) >= f.opts.QueueMax {
 		return nil, ErrQueueFull
 	}
 
-	f.waiters++
-	defer func() { f.waiters-- }()
+	f.incWaiterLocked(class)
+	defer f.decWaiterLocked(class)
 
-	deadline := time.Now().Add(f.opts.QueueWait)
+	deadline := time.Now().Add(waitBudget)
 	for {
+		if time.Now().After(deadline) {
+			return nil, ErrSaturated
+		}
+		// Soft priority: batch yields the next free seat while VIP waiters remain.
+		yieldToVIP := f.opts.PriorityQueueEnabled && class == PriorityBatch && f.vipWaiters > 0
+		if !yieldToVIP {
+			req, err := f.acquireLocked(publicModel, candidates, policy, preferServiceID)
+			if err == nil {
+				return req, nil
+			}
+			if !errors.Is(err, ErrSaturated) {
+				return nil, err
+			}
+		}
 		wait := time.Until(deadline)
 		if wait <= 0 {
 			return nil, ErrSaturated
@@ -357,16 +394,40 @@ func (f *Fleet) AcquireWaitPrefer(ctx context.Context, publicModel string, candi
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		req, err := f.acquireLocked(publicModel, candidates, policy, preferServiceID)
-		if err == nil {
-			return req, nil
+	}
+}
+
+func (f *Fleet) queueWaitForClassLocked(class PriorityClass) time.Duration {
+	switch class {
+	case PriorityBatch:
+		if f.opts.QueueWaitBatch > 0 {
+			return f.opts.QueueWaitBatch
 		}
-		if !errors.Is(err, ErrSaturated) {
-			return nil, err
+	default:
+		if f.opts.QueueWaitVIP > 0 {
+			return f.opts.QueueWaitVIP
 		}
-		if time.Now().After(deadline) {
-			return nil, ErrSaturated
+	}
+	return f.opts.QueueWait
+}
+
+func (f *Fleet) incWaiterLocked(class PriorityClass) {
+	if class == PriorityBatch {
+		f.batchWaiters++
+		return
+	}
+	f.vipWaiters++
+}
+
+func (f *Fleet) decWaiterLocked(class PriorityClass) {
+	if class == PriorityBatch {
+		if f.batchWaiters > 0 {
+			f.batchWaiters--
 		}
+		return
+	}
+	if f.vipWaiters > 0 {
+		f.vipWaiters--
 	}
 }
 

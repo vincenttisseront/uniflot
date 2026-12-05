@@ -47,9 +47,12 @@ func main() {
 
 	settings, _ := st.GetFleetSettings(ctx)
 	fleet := router.NewFleetWithOptions(router.FleetOptions{
-		Policy:    settings.RoutingPolicy,
-		QueueWait: time.Duration(settings.QueueWaitMs) * time.Millisecond,
-		QueueMax:  settings.QueueMax,
+		Policy:               settings.RoutingPolicy,
+		QueueWait:            time.Duration(settings.QueueWaitMs) * time.Millisecond,
+		QueueMax:             settings.QueueMax,
+		PriorityQueueEnabled: settings.PriorityQueueEnabled,
+		QueueWaitVIP:         time.Duration(settings.QueueWaitVIPMs) * time.Millisecond,
+		QueueWaitBatch:       time.Duration(settings.QueueWaitBatchMs) * time.Millisecond,
 	})
 	stickyTTL := time.Duration(settings.StickyTTLSeconds) * time.Second
 	if stickyTTL <= 0 {
@@ -67,6 +70,20 @@ func main() {
 	proxy.SetEmbedPolicy(router.EmbedPolicy{
 		BatchMax:         settings.EmbedBatchMax,
 		BatchConcurrency: settings.EmbedBatchConcurrency,
+	})
+	proxy.SetCachePolicy(router.CachePolicy{
+		Enabled:    settings.ResponseCacheEnabled,
+		TTLSeconds: settings.ResponseCacheTTLSeconds,
+		MaxEntries: settings.ResponseCacheMaxEntries,
+	})
+	softQuota := &auth.SoftQuotaHolder{}
+	softWait := time.Duration(settings.SoftRPMWaitMs) * time.Millisecond
+	if softWait <= 0 {
+		softWait = 60 * time.Second
+	}
+	softQuota.Set(auth.SoftQuotaPolicy{
+		Enabled: settings.SoftLimitsEnabled,
+		MaxWait: softWait,
 	})
 	recordFleet := func(ev store.AuditEvent) {
 		_, _ = st.AddAuditEvent(context.Background(), ev)
@@ -215,6 +232,7 @@ func main() {
 		PublicBase:   cfg.PublicBase,
 		OIDC:         oidcClient,
 		Limiter:      limiter,
+		SoftQuota:    softQuota,
 		OnKeys:       refreshKeys,
 		SyncNow: func() error {
 			err := sync.RunOnce(context.Background())
@@ -237,7 +255,7 @@ func main() {
 	}
 
 	protect := func(h http.HandlerFunc) http.HandlerFunc {
-		return gatewayAuth.RequireClientKeyQuota(limiter, recordRefusal, h)
+		return gatewayAuth.RequireClientKeyQuotaSoft(limiter, softQuota.Get, recordRefusal, h)
 	}
 
 	mux := http.NewServeMux()
@@ -339,9 +357,9 @@ func withCORS(origin string, next http.Handler) http.Handler {
 		if o != "" {
 			w.Header().Set("Access-Control-Allow-Origin", o)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Uniflot-Session")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Uniflot-Session, X-Uniflot-Priority")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary, X-Uniflot-Session, X-Uniflot-Sticky, X-Uniflot-Context, X-Uniflot-Stream, X-Uniflot-Embed-Batch")
+			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary, X-Uniflot-Session, X-Uniflot-Sticky, X-Uniflot-Context, X-Uniflot-Stream, X-Uniflot-Embed-Batch, X-Uniflot-Cache, X-Uniflot-Priority, X-Uniflot-Quota")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

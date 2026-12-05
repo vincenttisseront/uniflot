@@ -1,6 +1,7 @@
 package quota
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -44,6 +45,47 @@ func (l *Limiter) Allow(keyID string, rpm int) (allowed bool, retryAfterSec int)
 	}
 	w.count++
 	return true, 0
+}
+
+// SoftAllow waits (up to maxWait) for the RPM window instead of hard-rejecting immediately.
+// Returns waited=true when the caller was delayed; allowed=false only after the soft wait expires.
+func (l *Limiter) SoftAllow(ctx context.Context, keyID string, rpm int, maxWait time.Duration) (allowed bool, waited bool, retryAfterSec int) {
+	if rpm <= 0 || keyID == "" {
+		return true, false, 0
+	}
+	if maxWait <= 0 {
+		ok, retry := l.Allow(keyID, rpm)
+		return ok, false, retry
+	}
+	deadline := time.Now().Add(maxWait)
+	for {
+		ok, retry := l.Allow(keyID, rpm)
+		if ok {
+			return true, waited, 0
+		}
+		waited = true
+		remain := time.Until(deadline)
+		if remain <= 0 {
+			return false, true, retry
+		}
+		sleep := time.Duration(retry) * time.Second
+		if sleep > remain {
+			sleep = remain
+		}
+		if sleep > 250*time.Millisecond {
+			sleep = 250 * time.Millisecond
+		}
+		if sleep < 20*time.Millisecond {
+			sleep = 20 * time.Millisecond
+		}
+		timer := time.NewTimer(sleep)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false, true, retry
+		case <-timer.C:
+		}
+	}
 }
 
 // Reset clears counters (tests).

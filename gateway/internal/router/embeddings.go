@@ -88,8 +88,14 @@ func (p *Proxy) HandleOpenAIEmbeddings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rights := rightsFromRequest(r)
-	// Embeddings are typically batch/index traffic — skip sticky KV affinity.
-	live, cand, err := p.Selector.AcquireForModelRights(r.Context(), req.Model, rights)
+	// Embeddings default to batch/index priority; header can promote to VIP.
+	priority := PriorityBatch
+	if strings.TrimSpace(r.Header.Get("X-Uniflot-Priority")) != "" {
+		priority = ParsePriorityClass(r)
+	}
+	w.Header().Set("X-Uniflot-Priority", priority.HeaderValue())
+	// Embeddings skip sticky KV affinity.
+	live, cand, _, err := p.Selector.AcquireForModelRightsStickyClass(r.Context(), req.Model, rights, "", priority)
 	if err != nil {
 		writeOpenAIRouteError(w, err)
 		return

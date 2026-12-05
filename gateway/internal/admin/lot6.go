@@ -30,6 +30,9 @@ func fleetActionLabel(action string) string {
 	if label := fleetActionLabelLot13(action); label != "" {
 		return label
 	}
+	if label := fleetActionLabelLot14(action); label != "" {
+		return label
+	}
 	switch action {
 	case FleetActionDrain:
 		return "Drainage"

@@ -33,6 +33,12 @@
       <div>Embeddings batch : max <strong class="tabular">{{ data?.embed_batch_max ?? '—' }}</strong>
         <span v-if="data?.embed_batch_concurrency"> · concurrency <span class="tabular">{{ data.embed_batch_concurrency }}</span></span>
       </div>
+      <div>Cache sémantique : <strong>{{ data?.response_cache_enabled ? 'oui' : 'non' }}</strong>
+        <span v-if="data?.response_cache_ttl_seconds"> · TTL <span class="tabular">{{ data.response_cache_ttl_seconds }}</span> s</span>
+      </div>
+      <div>Limites soft / VIP : <strong>{{ data?.soft_limits_enabled ? 'soft RPM' : 'RPM dur' }}</strong>
+        <span> · file <strong>{{ data?.priority_queue_enabled === false ? 'FIFO' : 'VIP/batch' }}</strong></span>
+      </div>
       <div>TTL inventaire : <strong class="tabular">{{ data?.inventory_ttl_seconds ?? '—' }}</strong> s</div>
       <div>GPU : {{ data?.gpu || 'non disponible' }}</div>
     </section>
