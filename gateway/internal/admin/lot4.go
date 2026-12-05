@@ -28,6 +28,7 @@ func (a *API) mountLot4(mux *http.ServeMux) {
 	chatOK := []store.Role{store.RoleAdmin, store.RoleOperator, store.RoleChat}
 
 	mux.HandleFunc("/api/admin/auth/options", a.handleAuthOptions)
+	mux.HandleFunc("/api/admin/auth/bootstrap", a.handleBootstrapAdmin)
 	mux.HandleFunc("/api/admin/oidc/start", a.handleOIDCStart)
 	mux.HandleFunc("/api/admin/oidc/callback", a.handleOIDCCallback)
 	mux.HandleFunc("/api/admin/oidc/mappings", a.Auth.RequireRoles(a.handleOIDCRoleMappings, adminOnly...))
@@ -52,14 +53,73 @@ func (a *API) mountLot4(mux *http.ServeMux) {
 
 func (a *API) handleAuthOptions(w http.ResponseWriter, r *http.Request) {
 	oidcEnabled := a.OIDC != nil && a.OIDC.Cfg.Enabled
+	bootstrap := a.Auth != nil && a.Auth.NeedsBootstrapAdmin(r.Context())
 	writeJSON(w, map[string]any{
-		"local_enabled":      a.Auth.LocalAuthEnabled,
+		"local_enabled":      a.Auth != nil && a.Auth.LocalAuthEnabled,
 		"oidc_enabled":       oidcEnabled,
 		"oidc_mock":          oidcEnabled && a.OIDC.Cfg.Mock,
+		"bootstrap_admin":    bootstrap,
 		"oidc_mapping_note":  "Les groupes OIDC peuvent être mappés vers administrateur / operateur / utilisateur_chat dans Applications.",
 		"emergency_hint":     "Si la connexion locale est désactivée, utilisez le SSO ou le compte de secours EMERGENCY_ADMIN_* configuré hors Git.",
+		"bootstrap_hint":     "Aucun compte local : créez le premier administrateur (stocké en base, mot de passe haché).",
 		"environment":        a.EnvLabel,
 		"no_default_prod":    true,
+	})
+}
+
+func (a *API) handleBootstrapAdmin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if a.Auth == nil {
+		http.Error(w, `{"error":"auth indisponible"}`, http.StatusServiceUnavailable)
+		return
+	}
+	var body struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
+		return
+	}
+	token, sess, errMsg, ok := a.Auth.BootstrapFirstAdmin(r.Context(), body.Username, body.Password)
+	if !ok {
+		msg := errMsg
+		if msg == "" {
+			msg = "création administrateur impossible"
+		}
+		status := http.StatusBadRequest
+		if strings.Contains(msg, "existe déjà") || strings.Contains(msg, "désactivée") {
+			status = http.StatusConflict
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+		return
+	}
+	if a.Store != nil {
+		_, _ = a.Store.AddAuditEvent(r.Context(), store.AuditEvent{
+			Actor: sess.User, Role: string(sess.Role), Action: "bootstrap_admin", Result: "ok",
+		})
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     "uniflot_session",
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int((12 * time.Hour).Seconds()),
+	})
+	writeJSON(w, map[string]any{
+		"token":       token,
+		"user":        sess.User,
+		"role":        sess.Role,
+		"via":         sess.Via,
+		"environment": a.EnvLabel,
+		"home":        homeForRole(sess.Role),
+		"bootstrapped": true,
 	})
 }
 

@@ -32,6 +32,7 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 | Quota RPM par clé | `rpm_limit` ; 429 `kind=client_quota` avant amont | Oui (unit) |
 | Suspendre / révoquer | Statuts `suspended` / `revoked` | Oui (unit) |
 | Session locale | Comptes DB ; désactivable `LOCAL_AUTH_ENABLED` | Oui |
+| Bootstrap 1er admin | `POST /api/admin/auth/bootstrap` si aucun compte local non-emergency | Oui (unit) |
 | Compte de secours | `EMERGENCY_ADMIN_*` + flag `emergency` | Documenté + seed |
 | OIDC code flow | Env `OIDC_*` ; mock `OIDC_MOCK=true` | Oui (mock unit) |
 | Jetons TTL (CI) | JWT HS256 `POST /v1/auth/token` / admin mint ; héritage ACL clé parente ; `X-Uniflot-Auth: ttl` | Oui (lot 20) |

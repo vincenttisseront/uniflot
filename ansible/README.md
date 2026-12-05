@@ -286,7 +286,8 @@ Every variable is overridable. Types: `string`, `bool`, `int`, `list`.
 | `uniflot_postgres_sslmode` | string | `disable` | no | SSL mode in `DATABASE_URL` |
 | `uniflot_database_url` | string | `""` | no | Full URL; if empty, built from postgres_* |
 | `uniflot_session_secret` | string | `""` | **yes** | Console/session HMAC (secret) |
-| `uniflot_local_auth_enabled` | bool | `false` | no | Local login accounts |
+| `uniflot_local_auth_enabled` | bool | `false`* | no | Local login accounts (*auto `true` when OIDC off) |
+| `uniflot_local_auth_auto` | bool | `true` | no | Auto-enable local auth when `uniflot_oidc_enabled=false` |
 | `uniflot_admin_user` | string | `admin` | no | Demo/local admin user |
 | `uniflot_admin_password` | string | `""` | conditional | Admin password (secret) |
 | `uniflot_operator_user` | string | `operateur` | no | Operator user |
@@ -357,5 +358,6 @@ Every variable is overridable. Types: `string`, `bool`, `int`, `list`.
 ## Security notes
 
 - Never commit real passwords, API keys, or OIDC secrets. Root `.env.example` and demo compose values are **placeholders only**.
-- Production: `uniflot_demo_mode=false`, `uniflot_oidc_mock=false`, prefer SSO (`uniflot_oidc_enabled=true`) and keep `uniflot_local_auth_enabled=false` unless break-glass is required.
+- Production SSO: `uniflot_demo_mode=false`, `uniflot_oidc_mock=false`, `uniflot_oidc_enabled=true` (local auth stays off unless break-glass).
+- Local-only (no IdP): set `uniflot_oidc_enabled=false` — the role auto-enables `LOCAL_AUTH_ENABLED`; the console offers **Créer le compte administrateur** on first visit (no default credentials in Git).
 - `.env` on the host is mode `0600`.

@@ -72,7 +72,10 @@ uniflot_database_url: ""             # if empty, built from postgres_* vars
 
 # Auth / session (secrets)
 uniflot_session_secret: ""           # REQUIRED secret
+# When OIDC is off, configure.yml auto-sets this to true (first-login admin creation)
+# unless uniflot_local_auth_auto=false.
 uniflot_local_auth_enabled: false
+uniflot_local_auth_auto: true        # auto-enable LOCAL_AUTH when OIDC_ENABLED=false
 uniflot_admin_user: admin
 uniflot_admin_password: ""           # secret when local auth / demo seed used
 uniflot_operator_user: operateur
@@ -89,7 +92,7 @@ uniflot_quota_api_key: ""
 uniflot_quota_rpm: "2"
 uniflot_demo_capacity: "4"
 
-# OIDC (production SSO)
+# OIDC (production SSO). Set false for local-only; local auth auto-enables.
 uniflot_oidc_enabled: true
 uniflot_oidc_mock: false
 uniflot_oidc_issuer: ""
