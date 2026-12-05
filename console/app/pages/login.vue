@@ -1,5 +1,6 @@
 <template>
-  <div>
+  <div class="login">
+    <BrandLogo class="login-brand" size="lg" stacked />
     <h1>Connexion</h1>
     <p class="hint">
       Distinguez le <strong>SSO OpenID Connect</strong> et la <strong>connexion locale</strong>.
@@ -166,6 +167,8 @@ async function startOIDC(demoRole: string) {
 </script>
 
 <style scoped>
+.login { max-width: 28rem; }
+.login-brand { margin-bottom: var(--space-5); }
 h1 { margin: 0 0 8px; font-size: 1.5rem; }
 h2 { margin: 0 0 12px; font-size: 1.05rem; }
 .hint { color: var(--muted); margin-bottom: 20px; }

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Uniflot">
+  <rect width="32" height="32" rx="7" fill="#071a24"/>
+  <defs>
+    <linearGradient id="f" x1="5" y1="22" x2="27" y2="10" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0e8f8a"/>
+      <stop offset="100%" stop-color="#0891b2"/>
+    </linearGradient>
+  </defs>
+  <path d="M7 22 C9 10, 23 7, 25 14" fill="none" stroke="url(#f)" stroke-width="1.75" stroke-linecap="round"/>
+  <circle cx="7" cy="22" r="4.2" fill="#071a24" stroke="#0e8f8a" stroke-width="1.5"/>
+  <circle cx="16" cy="8.5" r="4.2" fill="#071a24" stroke="#0891b2" stroke-width="1.5"/>
+  <circle cx="16" cy="8.5" r="1.5" fill="#d97706"/>
+  <circle cx="25" cy="14" r="4.2" fill="#071a24" stroke="#0891b2" stroke-width="1.5"/>
+</svg>
