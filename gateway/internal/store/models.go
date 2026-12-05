@@ -129,6 +129,7 @@ type Service struct {
 	AuthHeaderName      string       `json:"auth_header_name"`
 	AuthHeaderType      string       `json:"auth_header_type"`
 	UpstreamToken       string       `json:"-"`
+	TLSSkipVerify       bool         `json:"tls_skip_verify,omitempty"`
 	Capacity            int          `json:"capacity"`
 	CapacityGroupID     *string      `json:"capacity_group_id,omitempty"`
 	Weight              int          `json:"weight"`

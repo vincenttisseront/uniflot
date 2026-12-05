@@ -6,6 +6,7 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 
 | Interface | Route | Paramètres / notes | Version / statut |
 |---|---|---|---|
+| Ollama | TLS amont self-signed | `services.tls_skip_verify` (console fiche service) + `DEMO_MODE` ou `ALLOW_INSECURE_UPSTREAM_TLS=true` — équivalent `curl -k` | Lab uniquement |
 | Ollama | `GET /api/tags` | Catalogue fédéré filtrée par droits clé | Testé lots 2–4 |
 | Ollama | `POST /api/show` | `model` | Testé lot 2 |
 | Ollama | `POST /api/chat`, `/api/generate` | `model`, stream NDJSON / JSON | Testé lots 1–2 |

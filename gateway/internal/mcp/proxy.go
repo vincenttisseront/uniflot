@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
+	"github.com/vincenttisseront/uniflot/gateway/internal/httputil"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 	"github.com/vincenttisseront/uniflot/gateway/internal/trace"
 )
@@ -363,7 +364,12 @@ func (p *Proxy) proxyToService(w http.ResponseWriter, r *http.Request, svc store
 	trace.ApplyUpstreamFromContext(r.Context(), upReq.Header)
 
 	started := time.Now()
-	resp, err := p.httpClient().Do(upReq)
+	httpClient, err := p.httpClientFor(svc)
+	if err != nil {
+		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadGateway)
+		return
+	}
+	resp, err := httpClient.Do(upReq)
 	if err != nil {
 		p.markServiceResult(r.Context(), svc, 0, err)
 		if call != nil {
@@ -490,6 +496,10 @@ func ListTools(ctx context.Context, client *http.Client, svc store.Service) (pro
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
+	httpClient, err := httputil.ClientForService(client, svc.TLSSkipVerify)
+	if err != nil {
+		return "", nil, err
+	}
 	payload, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -505,7 +515,7 @@ func ListTools(ctx context.Context, client *http.Client, svc store.Service) (pro
 	if svc.UpstreamToken != "" {
 		req.Header.Set(svc.AuthHeaderName, authHeaderValue(svc))
 	}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", nil, err
 	}
@@ -543,6 +553,10 @@ func ProbeMCP(ctx context.Context, client *http.Client, svc store.Service) (stor
 	if client == nil {
 		client = &http.Client{Timeout: 8 * time.Second}
 	}
+	httpClient, err := httputil.ClientForService(client, svc.TLSSkipVerify)
+	if err != nil {
+		return store.HealthUnhealthy, err.Error(), ""
+	}
 	payload, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -563,7 +577,7 @@ func ProbeMCP(ctx context.Context, client *http.Client, svc store.Service) (stor
 	if svc.UpstreamToken != "" {
 		req.Header.Set(svc.AuthHeaderName, authHeaderValue(svc))
 	}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return store.HealthUnhealthy, err.Error(), ""
 	}
@@ -637,6 +651,10 @@ func (p *Proxy) httpClient() *http.Client {
 		return p.HTTP
 	}
 	return &http.Client{Timeout: 0}
+}
+
+func (p *Proxy) httpClientFor(svc store.Service) (*http.Client, error) {
+	return httputil.ClientForService(p.httpClient(), svc.TLSSkipVerify)
 }
 
 func upstreamURL(svc store.Service) string {

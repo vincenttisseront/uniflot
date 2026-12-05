@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vincenttisseront/uniflot/gateway/internal/httputil"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 	"github.com/vincenttisseront/uniflot/gateway/internal/trace"
 )
@@ -260,9 +261,13 @@ func (p *Proxy) ProbeVisionCapability(ctx context.Context, svc store.Service, up
 	if p == nil {
 		return modelNameSuggestsVision(upstreamModel), nil
 	}
-	client := p.HTTP
-	if client == nil {
-		client = http.DefaultClient
+	base := p.HTTP
+	if base == nil {
+		base = http.DefaultClient
+	}
+	client, err := httputil.ClientForService(base, svc.TLSSkipVerify)
+	if err != nil {
+		return false, err
 	}
 	payload, _ := json.Marshal(map[string]string{"name": upstreamModel, "model": upstreamModel})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+"/api/show", bytes.NewReader(payload))

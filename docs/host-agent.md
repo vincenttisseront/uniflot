@@ -105,6 +105,13 @@ Admin → configurer l’hôte :
 ```http
 PUT /api/admin/hosts/{host}/agent
 {"agent_base_url":"https://ubuntu-a:9100","agent_token":"…","agent_tls_skip_verify":false}
+
+## TLS amont Ollama (hors agent)
+
+L’inférence utilise `services.base_url` (API native `/api/*`), indépendante de l’agent.
+Pour un HTTPS auto-signé (ex. OllamaBuntu `:11443`) : toggle **Ignorer la vérification TLS amont**
+sur la fiche service (`POST …/services/{name}/tls` avec `tls_skip_verify`), autorisé seulement si
+`DEMO_MODE=true` ou `ALLOW_INSECURE_UPSTREAM_TLS=true` sur le gateway.
 ```
 
 TLS : vérification des certificats **par défaut**. Fournir une CA via `HOST_AGENT_CA_FILE` (ou `DEMO_HOST_AGENT_CA_FILE`).  

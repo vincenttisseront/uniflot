@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vincenttisseront/uniflot/gateway/internal/httputil"
 	"github.com/vincenttisseront/uniflot/gateway/internal/trace"
 )
 
@@ -193,9 +194,13 @@ func (p *Proxy) callOllamaEmbed(ctx context.Context, cand Candidate, inputs []st
 		upReq.Header.Set(svc.AuthHeaderName, authValue(svc))
 	}
 	trace.ApplyUpstreamFromContext(ctx, upReq.Header)
-	client := p.HTTP
-	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
+	base := p.HTTP
+	if base == nil {
+		base = &http.Client{Timeout: 60 * time.Second}
+	}
+	client, err := httputil.ClientForService(base, svc.TLSSkipVerify)
+	if err != nil {
+		return nil, err
 	}
 	resp, err := client.Do(upReq)
 	if err != nil {

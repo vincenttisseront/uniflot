@@ -50,6 +50,8 @@ type Config struct {
 	HostAgentCAFile string
 	// AllowInsecureHostAgentTLS gates per-host agent_tls_skip_verify (lab/demo only).
 	AllowInsecureHostAgentTLS bool
+	// AllowInsecureUpstreamTLS gates per-service tls_skip_verify for Ollama/MCP (lab/demo only, curl -k).
+	AllowInsecureUpstreamTLS bool
 }
 
 func Load() Config {
@@ -96,6 +98,7 @@ func Load() Config {
 		HostAgentCAFile:      envOr("HOST_AGENT_CA_FILE", envOr("DEMO_HOST_AGENT_CA_FILE", "")),
 		// Skip-verify only when DEMO_MODE or explicit ALLOW_INSECURE_HOST_AGENT_TLS — never silent default.
 		AllowInsecureHostAgentTLS: envOr("ALLOW_INSECURE_HOST_AGENT_TLS", "") == "true" || demoMode,
+		AllowInsecureUpstreamTLS:  envOr("ALLOW_INSECURE_UPSTREAM_TLS", "") == "true" || demoMode,
 	}
 }
 

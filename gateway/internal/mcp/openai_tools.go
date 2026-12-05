@@ -154,7 +154,10 @@ func (p *Proxy) CallFleetTool(ctx context.Context, info *auth.ClientKeyInfo, nam
 	env.Params, _ = json.Marshal(toolCallParams{Name: selected.BackendTool, Arguments: args})
 	body, _ := json.Marshal(env)
 
-	client := p.httpClient()
+	client, err := p.httpClientFor(svc)
+	if err != nil {
+		return empty, err
+	}
 	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, upstreamURL(svc), bytes.NewReader(body))
 	if err != nil {
 		return empty, err
