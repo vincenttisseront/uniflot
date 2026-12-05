@@ -10,7 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
+	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
 	"github.com/vincenttisseront/uniflot/gateway/internal/metrics"
+	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 	"github.com/vincenttisseront/uniflot/gateway/internal/trace"
 )
 
@@ -52,6 +55,7 @@ func (p *Proxy) HandleOpenAIModels(w http.ResponseWriter, r *http.Request) {
 
 // HandleOpenAIChatCompletions implements POST /v1/chat/completions (± SSE).
 // Lot 16: relays tools / tool_choice / response_format JSON to Ollama when present.
+// Lot 19: vision passthrough + optional MCP fleet tools injection/execution.
 func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -64,6 +68,10 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	flags := DetectCompatFlags(req)
+	wantMCP := WantMCPTools(r)
+	if wantMCP {
+		flags.MCPTools = true
+	}
 
 	priority := ParsePriorityClass(r)
 	w.Header().Set("X-Uniflot-Priority", priority.HeaderValue())
@@ -71,8 +79,9 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 
 	cachePol := p.cachePolicySnapshot()
 	cacheKey := ""
+	bypassCache := req.Stream || wantMCP
 	if cachePol.Enabled {
-		if req.Stream {
+		if bypassCache {
 			w.Header().Set("X-Uniflot-Cache", CacheBypass)
 		} else {
 			cacheKey = PromptCacheKey(req.Model, body)
@@ -98,40 +107,68 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	}
 	defer p.Selector.Fleet.Release(live.ServiceID, live.ID)
 
-	msgs := req.ToChatMessages()
+	msgs, hasVision, err := req.ToChatMessages()
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"error":{"message":%q,"type":"invalid_request_error","code":"invalid_image","param":"messages"}}`, err.Error())))
+		return
+	}
+	if hasVision {
+		flags.Vision = true
+		w.Header().Set("X-Uniflot-OpenAI-Compat", compatHeaderValue(flags))
+		okVision, vErr := p.ProbeVisionCapability(r.Context(), cand.Service, cand.UpstreamName)
+		if vErr != nil {
+			http.Error(w, `{"error":{"message":"vision capability probe failed","type":"server_error"}}`, http.StatusBadGateway)
+			return
+		}
+		if !okVision {
+			writeVisionRejectOpenAI(w, req.Model)
+			return
+		}
+		w.Header().Set("X-Uniflot-Vision", "passthrough")
+	}
+
+	tools := req.Tools
+	var mcpNames map[string]struct{}
+	mcpInjected := 0
+	if wantMCP && p.MCP != nil {
+		info := auth.ClientKeyFromContext(r.Context())
+		cat, _, catErr := p.MCP.FleetCatalogue(r.Context(), info)
+		if catErr != nil {
+			http.Error(w, `{"error":{"message":"mcp catalogue unavailable","type":"server_error"}}`, http.StatusBadGateway)
+			return
+		}
+		mcpTools := mcp.ToOpenAITools(cat)
+		mcpNames = mcp.ToolNameSet(cat)
+		mcpInjected = len(mcpTools)
+		tools = mergeOpenAITools(tools, mcpTools)
+		w.Header().Set("X-Uniflot-MCP-Tools", fmt.Sprintf("injected=%d", mcpInjected))
+	} else if wantMCP && p.MCP == nil {
+		w.Header().Set("X-Uniflot-MCP-Tools", "injected=0")
+	}
+
 	mode, maxTok := p.contextPolicy()
 	ctxRes := TruncateMessages(msgs, mode, maxTok)
 	stream := req.Stream
-	upstreamPayload, _ := json.Marshal(BuildOllamaChatPayload(
-		cand.UpstreamName, ctxRes.Messages, stream, req.Tools, req.ToolChoice, req.ResponseFormat,
-	))
+	svc := cand.Service
+
 	shadowPayload, _ := json.Marshal(BuildOllamaChatPayload(
-		req.Model, ctxRes.Messages, stream, req.Tools, req.ToolChoice, req.ResponseFormat,
+		req.Model, ctxRes.Messages, stream, tools, req.ToolChoice, req.ResponseFormat,
 	))
 
-	svc := cand.Service
 	upCtx, cancelUp := context.WithCancel(r.Context())
 	defer cancelUp()
-	upReq, err := http.NewRequestWithContext(upCtx, http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+"/api/chat", bytes.NewReader(upstreamPayload))
-	if err != nil {
-		http.Error(w, `{"error":{"message":"upstream request failed","type":"server_error"}}`, http.StatusBadGateway)
-		return
-	}
-	upReq.Header.Set("Content-Type", "application/json")
-	if svc.UpstreamToken != "" {
-		upReq.Header.Set(svc.AuthHeaderName, authValue(svc))
-	}
-	trace.ApplyUpstreamFromContext(r.Context(), upReq.Header)
 	corrID := trace.CorrelationID(r.Context(), live.ID)
-	started := time.Now()
-	resp, err := p.HTTP.Do(upReq)
+
+	resp, latencyMs, err := p.doOllamaChat(upCtx, r, svc, cand.UpstreamName, ctxRes.Messages, stream, tools, req.ToolChoice, req.ResponseFormat)
 	if err != nil {
-		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, corrID, 0, int(time.Since(started).Milliseconds()), err.Error())
+		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, corrID, 0, latencyMs, err.Error())
 		http.Error(w, `{"error":{"message":"upstream unreachable","type":"server_error"}}`, http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
-	latencyMs := int(time.Since(started).Milliseconds())
+
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(resp.Body)
 		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, corrID, resp.StatusCode, latencyMs, strings.TrimSpace(string(b)))
@@ -162,12 +199,14 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 
 	if !stream {
 		raw, _ := io.ReadAll(observed)
-		var ollama struct {
-			Message  OllamaMessage `json:"message"`
-			Response string        `json:"response"`
+		msg, finish, executed := p.runMCPToolLoop(r, upCtx, svc, cand.UpstreamName, ctxRes.Messages, raw, tools, req, mcpNames, wantMCP)
+		if wantMCP {
+			w.Header().Set("X-Uniflot-MCP-Tools", fmt.Sprintf("injected=%d,executed=%d", mcpInjected, executed))
 		}
-		_ = json.Unmarshal(raw, &ollama)
-		msg, finish := MapOllamaAssistantToOpenAI(ollama.Message, ollama.Response)
+		mapped, mappedFinish := MapOllamaAssistantToOpenAI(msg, "")
+		if mappedFinish != "" {
+			finish = mappedFinish
+		}
 		payload, _ := json.Marshal(map[string]any{
 			"id":      id,
 			"object":  "chat.completion",
@@ -175,11 +214,11 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 			"model":   req.Model,
 			"choices": []map[string]any{{
 				"index":         0,
-				"message":       msg,
+				"message":       mapped,
 				"finish_reason": finish,
 			}},
 		})
-		if cacheKey != "" {
+		if cacheKey != "" && executed == 0 {
 			p.Cache.Put(cacheKey, CachedResponse{
 				StatusCode:  http.StatusOK,
 				ContentType: "application/json",
@@ -203,6 +242,119 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		Model:   req.Model,
 	})
 	p.observePerf(r.Context(), req.Model, true, observed, 0)
+}
+
+func (p *Proxy) doOllamaChat(
+	ctx context.Context,
+	r *http.Request,
+	svc store.Service,
+	upstreamModel string,
+	messages []ChatMessage,
+	stream bool,
+	tools []json.RawMessage,
+	toolChoice json.RawMessage,
+	responseFormat json.RawMessage,
+) (*http.Response, int, error) {
+	upstreamPayload, _ := json.Marshal(BuildOllamaChatPayload(
+		upstreamModel, messages, stream, tools, toolChoice, responseFormat,
+	))
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+"/api/chat", bytes.NewReader(upstreamPayload))
+	if err != nil {
+		return nil, 0, err
+	}
+	upReq.Header.Set("Content-Type", "application/json")
+	if svc.UpstreamToken != "" {
+		upReq.Header.Set(svc.AuthHeaderName, authValue(svc))
+	}
+	trace.ApplyUpstreamFromContext(r.Context(), upReq.Header)
+	started := time.Now()
+	resp, err := p.HTTP.Do(upReq)
+	latencyMs := int(time.Since(started).Milliseconds())
+	if err != nil {
+		return nil, latencyMs, err
+	}
+	return resp, latencyMs, nil
+}
+
+func parseOllamaAssistant(raw []byte) OllamaMessage {
+	var ollama struct {
+		Message  OllamaMessage `json:"message"`
+		Response string        `json:"response"`
+	}
+	_ = json.Unmarshal(raw, &ollama)
+	msg := ollama.Message
+	if msg.Content == "" && ollama.Response != "" {
+		msg.Content = ollama.Response
+	}
+	return msg
+}
+
+func (p *Proxy) runMCPToolLoop(
+	r *http.Request,
+	upCtx context.Context,
+	svc store.Service,
+	upstreamModel string,
+	msgs []ChatMessage,
+	firstRaw []byte,
+	tools []json.RawMessage,
+	req OpenAIChatRequest,
+	mcpNames map[string]struct{},
+	wantMCP bool,
+) (OllamaMessage, string, int) {
+	msg := parseOllamaAssistant(firstRaw)
+	finish := "stop"
+	if len(msg.ToolCalls) > 0 {
+		finish = "tool_calls"
+	}
+	if !wantMCP || p.MCP == nil || len(mcpNames) == 0 || len(msg.ToolCalls) == 0 {
+		return msg, finish, 0
+	}
+	if !allToolCallsAreMCP(msg.ToolCalls, mcpNames) {
+		return msg, finish, 0
+	}
+
+	info := auth.ClientKeyFromContext(r.Context())
+	currentMsgs := msgs
+	executed := 0
+	for round := 0; round < mcpToolMaxRounds; round++ {
+		if len(msg.ToolCalls) == 0 || !allToolCallsAreMCP(msg.ToolCalls, mcpNames) {
+			break
+		}
+		results := make([]mcp.CallToolResult, 0, len(msg.ToolCalls))
+		for _, tc := range msg.ToolCalls {
+			res, err := p.MCP.CallFleetTool(r.Context(), info, tc.Function.Name, parseToolCallArgsMap(tc.Function.Arguments))
+			if err != nil {
+				res.Text = err.Error()
+				res.IsError = true
+			}
+			results = append(results, res)
+			executed++
+		}
+		currentMsgs = appendMCPToolResults(currentMsgs, msg.ToolCalls, results)
+
+		resp, _, err := p.doOllamaChat(upCtx, r, svc, upstreamModel, currentMsgs, false, tools, req.ToolChoice, req.ResponseFormat)
+		if err != nil {
+			msg = OllamaMessage{Role: "assistant", Content: "MCP tool follow-up failed: " + err.Error()}
+			return msg, "stop", executed
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			msg = OllamaMessage{Role: "assistant", Content: fmt.Sprintf("upstream error after MCP tools: %s", strings.TrimSpace(string(raw)))}
+			return msg, "stop", executed
+		}
+		msg = parseOllamaAssistant(raw)
+		if len(msg.ToolCalls) == 0 {
+			return msg, "stop", executed
+		}
+		if !allToolCallsAreMCP(msg.ToolCalls, mcpNames) {
+			return msg, "tool_calls", executed
+		}
+	}
+	if len(msg.ToolCalls) > 0 {
+		return msg, "tool_calls", executed
+	}
+	return msg, "stop", executed
 }
 
 func writeOpenAIRouteError(w http.ResponseWriter, err error) {

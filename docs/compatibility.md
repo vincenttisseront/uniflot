@@ -12,7 +12,8 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 | Ollama | `POST /api/embed` | si modèle embeddings | Présent |
 | Ollama | `pull` / `delete` / `create` / `push` | **non exposés** → 405 | Testé |
 | OpenAI | `GET /v1/models` | Même registre | Testé lot 2 |
-| OpenAI | `POST /v1/chat/completions` | ± SSE ; tools / `response_format` → Ollama (voir matrice lot 16) | Testé lots 2–3, 13, **16** |
+| OpenAI | `POST /v1/chat/completions` | ± SSE ; tools / `response_format` → Ollama ; vision + MCP-as-tools (lots 16, **19**) | Testé lots 2–3, 13, 16, **19** |
+| OpenAI | `GET /v1/mcp/tools` | Catalogue MCP flotte au format `tools[]` OpenAI | Testé lot **19** |
 | OpenAI | `POST /v1/embeddings` | `input` string ou `string[]` ; batch gateway | Testé lot 13 |
 | SDK Python | `sdk/python` (`uniflot.Uniflot`) | Drop-in OpenAI SDK ; retries ; `last_headers` `X-Uniflot-*` | Testé lot 16 |
 | SDK TypeScript | `sdk/typescript` (`@uniflot/sdk`) | Drop-in OpenAI SDK ; retries ; `lastHeaders` | Testé lot 16 |
@@ -86,14 +87,14 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 
 ## SDK & compat OpenAI étendue (lot 16)
 
-Header de diagnostic : `X-Uniflot-OpenAI-Compat` = `basic` | `tools` | `json` | `tool_choice` (combinables).
+Header de diagnostic : `X-Uniflot-OpenAI-Compat` = `basic` | `tools` | `json` | `tool_choice` | `vision` | `mcp_tools` (combinables).
 
 ### Matrice de relay OpenAI → Ollama (`POST /v1/chat/completions`)
 
 | Champ OpenAI | Relais Ollama `/api/chat` | Notes |
 |---|---|---|
 | `model` | `model` (nom upstream) | Mapping catalogue public → upstream |
-| `messages[].role` / `content` | idem | Contenu tableau multimodal → JSON stringifié (vision = lot 19) |
+| `messages[].role` / `content` | `content` + `images[]` | Multimodal : `image_url` data URL / http(s) → base64 Ollama (lot 19) |
 | `messages[].tool_calls` | `tool_calls` | `function.arguments` string JSON → objet Ollama |
 | `messages[].tool_call_id` / `name` | conservés | Rôle `tool` |
 | `tools[]` | `tools` | Schéma function OpenAI (même forme) |
@@ -110,6 +111,26 @@ Réponse : `message.tool_calls` Ollama → OpenAI (`arguments` re-sérialisés e
 
 Embeddings : déjà `POST /v1/embeddings` → Ollama `/api/embed` (lot 13) ; SDKs exposent `client.embeddings.create`.
 
+## Vision multimodal (lot 19)
+
+| Surface | Comportement |
+|---|---|
+| OpenAI `image_url` | `data:image/...;base64,...` ou URL `http(s)` (fetch gateway ≤15s / 20 MiB) → `messages[].images` Ollama |
+| Capacité nœud | Probe `/api/show` : `capabilities` contient `vision` (fallback familles `clip` / nom `llava`…) |
+| Refus | HTTP **400** `code=vision_unsupported` + header `X-Uniflot-Vision: unsupported` |
+| OK | Header `X-Uniflot-Vision: passthrough` ; Ollama natif `/api/chat` idem si `images` présents |
+| Fake | `fake-ollama` expose `capabilities` vision pour modèles `llava`/`vision`/… ; `/debug/last-chat` |
+
+## MCP-as-tools OpenAI (lot 19)
+
+| Surface | Comportement |
+|---|---|
+| `GET /v1/mcp/tools` | Catalogue MCP flotte (ACL clé) au format OpenAI `tools[]` |
+| Header `X-Uniflot-MCP-Tools: 1` | Injecte le catalogue dans `tools` de `/v1/chat/completions` |
+| Exécution | Si tous les `tool_calls` sont MCP : exécution server-side (`tools/call`) + re-prompt Ollama (max 3 tours, non-stream) |
+| Headers | `X-Uniflot-MCP-Tools: injected=N,executed=M` ; compat `mcp_tools` |
+| Stream | Injection OK ; pas de boucle d’exécution (le client reçoit les `tool_calls`) |
+
 ## Codes d’erreur routage
 
 | Situation | HTTP | `kind` / corps |
@@ -118,6 +139,7 @@ Embeddings : déjà `POST /v1/embeddings` → Ollama `/api/embed` (lot 13) ; SDK
 | Flotte saturée / file | 429 | `fleet saturated` (+ journal `fleet_saturated`) ; VIP prioritaire si file activée |
 | Modèle sans réplique | 503 | no healthy replica |
 | Modèle inconnu / interdit | 404 | model not found |
+| Vision non supportée | 400 | `vision_unsupported` (`X-Uniflot-Vision: unsupported`) |
 | Clé suspendue | 403 | `suspended_key` |
 | Clé révoquée / invalide | 401 | — |
 

@@ -20,6 +20,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 16** : SDK clients officiels Python/TypeScript (drop-in OpenAI) + compat OpenAI étendue (`tools`, `response_format` JSON, embeddings).
 - **Lot 17** : webhooks flotte (`node_drain`, `model_unavailable`, `quota_soft`) + presets IDE Cursor/Continue/OpenWebUI (`OPENAI_BASE_URL`).
 - **Lot 18** : discovery machine-readable `/.well-known/uniflot.json` + passthrough `X-Request-Id` / `traceparent` (Ollama + audit MCP).
+- **Lot 19** : vision multimodal (images base64/URL, refus si pas de capacité) + MCP flotte exposé comme `tools` OpenAI (`X-Uniflot-MCP-Tools`, `GET /v1/mcp/tools`).
 
 ## Démarrage démo (sans GPU)
 
@@ -178,6 +179,14 @@ bash scripts/demo-lot18.sh
 ```
 
 Vérifie `GET /.well-known/uniflot.json` (modèles, caps MCP, limites, protocoles), l’écho `X-Request-Id` / `traceparent` sur chat + OpenAI, et le passthrough amont (`fake-ollama /debug/last-headers`). L’audit MCP stocke `correlation_id` = `X-Request-Id`.
+
+Lot 19 (vision + MCP-as-tools) :
+
+```bash
+bash scripts/demo-lot19.sh
+```
+
+Vérifie le refus vision sur un modèle text-only, `GET /v1/mcp/tools`, et l’injection/exécution MCP via `X-Uniflot-MCP-Tools` sur `/v1/chat/completions`.
 
 ## Tests automatisés
 

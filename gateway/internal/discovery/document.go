@@ -78,6 +78,9 @@ func Build(ctx context.Context, opt Options) Document {
 				"models":     "/v1/models",
 				"chat":       "/v1/chat/completions",
 				"embeddings": "/v1/embeddings",
+				"mcp_tools":  "/v1/mcp/tools",
+				"vision":     "image_url / data URL / http(s) → Ollama images[]; reject if model lacks vision",
+				"mcp_as_tools": "header X-Uniflot-MCP-Tools injects fleet MCP catalogue into chat.completions tools",
 			},
 			"ollama_compatible": map[string]any{
 				"tags":     "/api/tags",
@@ -109,7 +112,9 @@ func Build(ctx context.Context, opt Options) Document {
 			"fleet":             "/mcp/fleet",
 			"protocol_versions": []string{mcp.ProtocolVersion},
 			"transport":         "streamable-http",
-			"capabilities":      map[string]any{"tools": true},
+			"capabilities":      map[string]any{"tools": true, "openai_tools": true},
+			"openai_tools_list": "/v1/mcp/tools",
+			"openai_inject_header": "X-Uniflot-MCP-Tools",
 			"auth":              "client_api_key",
 		},
 		Limits: map[string]any{
@@ -129,6 +134,7 @@ func Build(ctx context.Context, opt Options) Document {
 			"gateway_ops": []string{
 				"X-Uniflot-Request", "X-Uniflot-Service", "X-Uniflot-Host",
 				"X-Uniflot-Session", "X-Uniflot-Priority", "X-Uniflot-OpenAI-Compat",
+				"X-Uniflot-Vision", "X-Uniflot-MCP-Tools",
 			},
 			"correlation": "X-Request-Id is stored as audit/MCP correlation_id; X-Uniflot-Request is the gateway seat id",
 		},
