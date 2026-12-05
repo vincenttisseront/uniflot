@@ -1,64 +1,71 @@
 <template>
-  <div class="chat-page">
-    <h1>Chat</h1>
-    <p class="meta">
-      Espace distinct de l’exploitation. Même routeur et droits que l’API.
-      Aucun appel automatique aux outils MCP. Conversations non conservées côté serveur.
-    </p>
-
+  <div class="chat-shell">
+    <!-- #15 — bandeau maintenance plein largeur (nœud + drain), sans overlay sticker -->
     <div
       v-if="opsBanner.visible"
-      class="ops-banner"
+      class="ops-banner ops-banner-full"
       :class="{ warn: opsBanner.warn }"
       role="status"
       aria-live="polite"
     >
-      <div class="ops-line">
-        <span v-if="opsBanner.node">Nœud : <strong>{{ opsBanner.node }}</strong></span>
-        <span v-if="opsBanner.admission"> · Admission : {{ opsBanner.admission }}</span>
-        <span v-if="opsBanner.desired"> · État désiré : {{ opsBanner.desired }}</span>
-        <span v-if="opsBanner.sticky"> · Sticky : {{ opsBanner.sticky }}</span>
+      <div class="ops-banner-inner">
+        <div class="ops-line">
+          <span v-if="opsBanner.node">Nœud : <strong>{{ opsBanner.node }}</strong></span>
+          <span v-if="opsBanner.admission"> · Admission : {{ opsBanner.admission }}</span>
+          <span v-if="opsBanner.desired"> · État désiré : {{ opsBanner.desired }}</span>
+          <span v-if="opsBanner.sticky"> · Sticky : {{ opsBanner.sticky }}</span>
+        </div>
+        <div v-if="opsBanner.hint" class="ops-hint">{{ opsBanner.hint }}</div>
+        <ul v-if="opsBanner.maintenance.length" class="ops-maint">
+          <li v-for="m in opsBanner.maintenance" :key="m.service_id">
+            <span class="ops-node mono">{{ m.host_name }} / {{ m.service_name }}</span>
+            <span v-if="m.draining" class="ops-drain"> · drain</span>
+            <span v-if="m.maintenance"> · maintenance</span>
+            <span class="muted"> — {{ m.admission_label }}</span>
+          </li>
+        </ul>
       </div>
-      <div v-if="opsBanner.hint" class="ops-hint">{{ opsBanner.hint }}</div>
-      <ul v-if="opsBanner.maintenance.length" class="ops-maint">
-        <li v-for="m in opsBanner.maintenance" :key="m.service_id">
-          {{ m.host_name }} / {{ m.service_name }} — {{ m.admission_label }}
-          <span v-if="m.maintenance"> (maintenance)</span>
-        </li>
-      </ul>
     </div>
 
-    <div class="panel composer">
-      <label class="field">
-        Modèle autorisé (compatible chat)
-        <select v-model="model" :disabled="streaming || !models.length">
-          <option disabled value="">Choisir un modèle</option>
-          <option v-for="m in models" :key="m.id" :value="m.id">{{ m.name }}</option>
-        </select>
-      </label>
-      <label class="field">
-        Message
-        <textarea
-          v-model="input"
-          rows="3"
-          placeholder="Écrire un message…"
-          :disabled="streaming"
-          @keydown.enter.exact.prevent="send"
-        />
-      </label>
-      <div class="actions">
-        <button class="btn btn-primary" type="button" :disabled="!canSend" @click="send">Envoyer</button>
-        <button class="btn" type="button" :disabled="!streaming" @click="interrupt">Interrompre</button>
-      </div>
-      <p v-if="error" class="error-box">{{ error }}</p>
-    </div>
+    <div class="chat-page">
+      <h1>Chat</h1>
+      <p class="meta">
+        Espace distinct de l’exploitation. Même routeur et droits que l’API.
+        Aucun appel automatique aux outils MCP. Conversations non conservées côté serveur.
+      </p>
 
-    <div class="panel thread" aria-live="polite">
-      <div v-for="(msg, i) in messages" :key="i" class="msg" :class="msg.role">
-        <div class="role">{{ msg.role === 'user' ? 'Vous' : 'Assistant' }}</div>
-        <div class="content">{{ msg.content }}<span v-if="streaming && i === messages.length - 1 && msg.role === 'assistant'" class="caret">▍</span></div>
+      <div class="panel composer">
+        <label class="field">
+          Modèle autorisé (compatible chat)
+          <select v-model="model" :disabled="streaming || !models.length">
+            <option disabled value="">Choisir un modèle</option>
+            <option v-for="m in models" :key="m.id" :value="m.id">{{ m.name }}</option>
+          </select>
+        </label>
+        <label class="field">
+          Message
+          <textarea
+            v-model="input"
+            rows="3"
+            placeholder="Écrire un message…"
+            :disabled="streaming"
+            @keydown.enter.exact.prevent="send"
+          />
+        </label>
+        <div class="actions">
+          <button class="btn btn-primary" type="button" :disabled="!canSend" @click="send">Envoyer</button>
+          <button class="btn" type="button" :disabled="!streaming" @click="interrupt">Interrompre</button>
+        </div>
+        <p v-if="error" class="error-box">{{ error }}</p>
       </div>
-      <p v-if="!messages.length" class="empty">Aucun message pour l’instant.</p>
+
+      <div class="panel thread" aria-live="polite">
+        <div v-for="(msg, i) in messages" :key="i" class="msg" :class="msg.role">
+          <div class="role">{{ msg.role === 'user' ? 'Vous' : 'Assistant' }}</div>
+          <div class="content">{{ msg.content }}<span v-if="streaming && i === messages.length - 1 && msg.role === 'assistant'" class="caret">▍</span></div>
+        </div>
+        <p v-if="!messages.length" class="empty">Aucun message pour l’instant.</p>
+      </div>
     </div>
   </div>
 </template>
@@ -292,25 +299,47 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.chat-page { max-width: 820px; }
-.meta { color: var(--muted); margin-top: -8px; }
-.ops-banner {
-  margin: var(--space-4) 0;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: #f6f7f9;
+.chat-shell {
+  margin: calc(var(--space-5) * -1);
+  width: calc(100% + 2 * var(--space-5));
 }
-.ops-banner.warn {
-  border-color: #e0b44b;
-  background: #fff8e8;
+.ops-banner-full {
+  width: 100%;
+  margin: 0;
+  padding: var(--space-3) var(--space-5);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--accent-cyan) 8%, var(--surface));
 }
+.ops-banner-full.warn {
+  border-bottom-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent-amber) 12%, var(--surface-raised));
+}
+.ops-banner-inner { max-width: none; }
 .ops-line { font-size: 0.95rem; }
 .ops-hint { margin-top: 6px; color: var(--muted); }
-.ops-maint { margin: 8px 0 0; padding-left: 1.2rem; color: var(--muted); font-size: 0.9rem; }
+.ops-maint {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.9rem;
+}
+.ops-node { color: var(--text); }
+.ops-drain { color: var(--node-drain); font-weight: 600; }
+.muted { color: var(--muted); }
+
+.chat-page {
+  max-width: 820px;
+  padding: var(--space-5);
+}
+.meta { color: var(--muted); margin-top: -8px; }
 .composer { margin: var(--space-4) 0; }
 .composer textarea, .composer select {
-  padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: #fff;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-raised);
 }
 .actions { display: flex; gap: var(--space-2); }
 .thread { min-height: 240px; }
@@ -319,7 +348,7 @@ onMounted(() => {
 .msg.user .content { white-space: pre-wrap; }
 .msg.assistant .content {
   white-space: pre-wrap; font-family: var(--mono); font-size: 0.92em;
-  padding: var(--space-3); background: #f6f7f9; border: 1px solid var(--border); border-radius: var(--radius);
+  padding: var(--space-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
 }
 .caret { animation: blink 1s step-end infinite; }
 @keyframes blink { 50% { opacity: 0; } }

@@ -52,8 +52,20 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="r in activity.active_requests" :key="r.id">
-              <td class="mono">{{ r.id }}</td>
+            <tr
+              v-for="r in activity.active_requests"
+              :key="r.id"
+              :class="{ 'corr-hit': isCorrHit(r.id) }"
+            >
+              <td class="mono">
+                <button
+                  v-if="r.id"
+                  type="button"
+                  class="corr-link mono"
+                  @click="toggleCorr(r.id)"
+                >{{ r.id }}</button>
+                <span v-else>—</span>
+              </td>
               <td class="mono">{{ r.service_id }}</td>
               <td>{{ r.public_model }}</td>
               <td>{{ r.phase }}</td>
@@ -65,35 +77,149 @@
       </div>
     </section>
 
-    <section class="panel" aria-labelledby="tl-title">
-      <h2 id="tl-title">Timeline flotte</h2>
-      <p class="muted">Drain, bascule, shadow, canary, enrôlement et erreurs — fil unique (Europe/Paris).</p>
-      <div class="table-wrap">
-        <table class="table" v-if="timeline?.events?.length">
-          <thead>
-            <tr>
-              <th>Quand</th>
-              <th>Événement</th>
-              <th>Cible</th>
-              <th>Résultat</th>
-              <th>Détail</th>
-              <th>Acteur</th>
-            </tr>
-          </thead>
-          <tbody class="timeline-slide">
-            <tr v-for="e in timeline.events" :key="e.id" :class="eventRowClass(e.action)">
-              <td>{{ formatDateTime(e.created_at) }}</td>
-              <td>
-                <span class="badge" :class="eventBadgeClass(e.action)">{{ e.action_label || e.action }}</span>
-              </td>
-              <td class="mono">{{ e.target_type }} {{ e.target_id }}</td>
-              <td>{{ e.result }}</td>
-              <td>{{ e.detail || '—' }}</td>
-              <td>{{ e.actor }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-else class="muted">Aucun événement flotte pour l’instant (drain / bascule / enroll / erreur).</p>
+    <section class="panel timeline-panel" aria-labelledby="tl-title">
+      <div class="tl-head">
+        <div>
+          <h2 id="tl-title">Timeline flotte</h2>
+          <p class="muted">Drain, bascule, shadow, canary, enrôlement et erreurs — fil unique (Europe/Paris).</p>
+        </div>
+        <button
+          v-if="selectedCorr"
+          type="button"
+          class="btn corr-clear"
+          @click="clearCorr"
+        >
+          Corrélation : <span class="mono">{{ shortCorr(selectedCorr) }}</span> · effacer
+        </button>
+      </div>
+
+      <!-- #12 — filtres chips type + gravité, une seule rangée -->
+      <div class="event-filters" role="toolbar" aria-label="Filtres événements">
+        <div class="chip-group" role="group" aria-label="Type">
+          <button
+            v-for="t in typeChips"
+            :key="t.id"
+            type="button"
+            class="chip"
+            :class="{ active: filterType === t.id }"
+            :aria-pressed="filterType === t.id ? 'true' : 'false'"
+            @click="filterType = t.id"
+          >{{ t.label }}</button>
+        </div>
+        <span class="chip-sep" aria-hidden="true" />
+        <div class="chip-group" role="group" aria-label="Gravité">
+          <button
+            v-for="s in severityChips"
+            :key="s.id"
+            type="button"
+            class="chip"
+            :class="{ active: filterSeverity === s.id, [`sev-${s.id}`]: s.id !== 'all' }"
+            :aria-pressed="filterSeverity === s.id ? 'true' : 'false'"
+            @click="filterSeverity = s.id"
+          >{{ s.label }}</button>
+        </div>
+      </div>
+
+      <!-- #11 — fil timeline vertical -->
+      <ol v-if="filteredEvents.length" class="timeline-feed timeline-slide">
+        <li
+          v-for="e in filteredEvents"
+          :key="e.id"
+          class="tl-item"
+          :class="[
+            `kind-${eventKind(e.action)}`,
+            `sev-${eventSeverity(e.action)}`,
+            { 'corr-hit': isCorrHit(e.correlation_id), 'corr-active': selectedCorr && e.correlation_id === selectedCorr },
+          ]"
+        >
+          <div class="tl-rail" aria-hidden="true">
+            <span class="tl-icon" :title="e.action_label || e.action">
+              <!-- drain -->
+              <svg v-if="eventKind(e.action) === 'drain'" viewBox="0 0 24 24" fill="none">
+                <path d="M12 3c0 0-6 7.2-6 11a6 6 0 0 0 12 0c0-3.8-6-11-6-11z" stroke="currentColor" stroke-width="1.6" />
+                <path d="M12 14v5M9.5 17.5H14.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
+              <!-- failover -->
+              <svg v-else-if="eventKind(e.action) === 'failover'" viewBox="0 0 24 24" fill="none">
+                <path d="M7 8h11l-3-3M17 16H6l3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <!-- enroll -->
+              <svg v-else-if="eventKind(e.action) === 'enroll'" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="7" stroke="currentColor" stroke-width="1.6" />
+                <path d="M12 8v8M8 12h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
+              <!-- error -->
+              <svg v-else-if="eventKind(e.action) === 'error'" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="7" stroke="currentColor" stroke-width="1.6" />
+                <path d="M9 9l6 6M15 9l-6 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
+              <!-- other -->
+              <svg v-else viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="1.6" />
+                <circle cx="12" cy="12" r="7.5" stroke="currentColor" stroke-width="1.2" opacity="0.45" />
+              </svg>
+            </span>
+          </div>
+          <button
+            type="button"
+            class="tl-body"
+            :aria-pressed="selectedCorr && e.correlation_id === selectedCorr ? 'true' : 'false'"
+            :title="e.correlation_id ? `Corréler request-id ${e.correlation_id}` : 'Pas de request-id'"
+            @click="onEventClick(e)"
+          >
+            <div class="tl-meta">
+              <time class="tl-when tabular">{{ formatDateTime(e.created_at) }}</time>
+              <span class="badge" :class="eventBadgeClass(e.action)">{{ e.action_label || e.action }}</span>
+              <span class="sev-pill" :class="`sev-${eventSeverity(e.action)}`">{{ severityLabel(eventSeverity(e.action)) }}</span>
+            </div>
+            <div class="tl-target mono">{{ e.target_type }} {{ e.target_id }}</div>
+            <div class="tl-detail">
+              <span>{{ e.result }}</span>
+              <span v-if="e.detail" class="muted"> · {{ e.detail }}</span>
+            </div>
+            <div class="tl-foot">
+              <span class="muted">{{ e.actor }}</span>
+              <span v-if="e.correlation_id" class="mono corr-id">{{ e.correlation_id }}</span>
+            </div>
+          </button>
+        </li>
+      </ol>
+
+      <!-- #14 — empty state illustré flotte au repos -->
+      <div v-else class="fleet-empty" role="status">
+        <svg class="fleet-empty-art" viewBox="0 0 320 140" aria-hidden="true">
+          <defs>
+            <linearGradient id="rest-sea" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--accent-cyan)" stop-opacity="0.18" />
+              <stop offset="100%" stop-color="var(--bg-depth-1)" stop-opacity="0.06" />
+            </linearGradient>
+          </defs>
+          <rect x="0" y="0" width="320" height="140" fill="url(#rest-sea)" rx="2" />
+          <path
+            d="M20 98 Q80 88 160 98 T300 98"
+            fill="none"
+            stroke="var(--accent-cyan)"
+            stroke-opacity="0.35"
+            stroke-width="1.2"
+          />
+          <line x1="96" y1="62" x2="224" y2="62" stroke="var(--border)" stroke-width="2" stroke-dasharray="4 5" />
+          <g class="rest-node a">
+            <circle cx="96" cy="62" r="18" fill="var(--surface-raised)" stroke="var(--node-healthy)" stroke-width="2.2" />
+            <circle cx="96" cy="62" r="5" fill="var(--node-healthy)" class="rest-pulse" />
+            <text x="96" y="100" text-anchor="middle" fill="var(--muted)" font-size="11" font-family="var(--font)">A</text>
+          </g>
+          <g class="rest-node b">
+            <circle cx="224" cy="62" r="18" fill="var(--surface-raised)" stroke="var(--node-healthy)" stroke-width="2.2" />
+            <circle cx="224" cy="62" r="5" fill="var(--node-healthy)" class="rest-pulse" />
+            <text x="224" y="100" text-anchor="middle" fill="var(--muted)" font-size="11" font-family="var(--font)">B</text>
+          </g>
+        </svg>
+        <p class="fleet-empty-title display">Flotte au repos</p>
+        <p class="muted">
+          {{ hasRawEvents
+            ? 'Aucun événement pour ces filtres.'
+            : 'Pas encore de drain, bascule ou enrôlement — la flotte attend le prochain mouvement.' }}
+        </p>
       </div>
     </section>
 
@@ -150,14 +276,59 @@
 </template>
 
 <script setup lang="ts">
+type FleetEvent = {
+  id: string
+  created_at: string
+  actor: string
+  action: string
+  action_label?: string
+  target_type: string
+  target_id: string
+  result: string
+  detail?: string
+  correlation_id?: string
+}
+
 const { api, apiBase, token } = useApi()
 const env = useState<string | null>('env', () => null)
 const activity = ref<any>(null)
-const timeline = ref<any>(null)
+const timeline = ref<{ events?: FleetEvent[] } | null>(null)
 const refusals = ref<any>(null)
 const error = ref('')
 const kind = ref('')
 const model = ref('')
+
+const filterType = ref<'all' | 'drain' | 'failover' | 'enroll' | 'error'>('all')
+const filterSeverity = ref<'all' | 'info' | 'warn' | 'err'>('all')
+const selectedCorr = ref('')
+
+const typeChips = [
+  { id: 'all' as const, label: 'Tous' },
+  { id: 'drain' as const, label: 'Drainage' },
+  { id: 'failover' as const, label: 'Bascule' },
+  { id: 'enroll' as const, label: 'Enrôlement' },
+  { id: 'error' as const, label: 'Erreur' },
+]
+
+const severityChips = [
+  { id: 'all' as const, label: 'Toutes' },
+  { id: 'info' as const, label: 'Info' },
+  { id: 'warn' as const, label: 'Attention' },
+  { id: 'err' as const, label: 'Critique' },
+]
+
+const rawEvents = computed(() => timeline.value?.events || [])
+const hasRawEvents = computed(() => rawEvents.value.length > 0)
+
+const filteredEvents = computed(() => {
+  return rawEvents.value.filter((e) => {
+    const k = eventKind(e.action)
+    const s = eventSeverity(e.action)
+    if (filterType.value !== 'all' && k !== filterType.value) return false
+    if (filterSeverity.value !== 'all' && s !== filterSeverity.value) return false
+    return true
+  })
+})
 
 function formatTime(v?: string) {
   if (!v) return '—'
@@ -178,15 +349,39 @@ function formatDateTime(v?: string) {
   }).format(new Date(v))
 }
 
-function eventBadgeClass(action: string) {
-  if (action === 'fleet_drain' || action === 'fleet_error') return 'badge-warn'
-  if (action === 'fleet_failover' || action === 'fleet_shadow' || action === 'fleet_canary' || action === 'fleet_canary_perf' || action === 'fleet_sticky_failover' || action === 'fleet_metrics') return 'badge-warn'
-  if (action === 'fleet_admit' || action === 'fleet_enroll') return 'badge-ok'
-  return ''
+function eventKind(action: string): 'drain' | 'failover' | 'enroll' | 'error' | 'other' {
+  if (action === 'fleet_drain') return 'drain'
+  if (action === 'fleet_failover' || action === 'fleet_sticky_failover') return 'failover'
+  if (action === 'fleet_enroll' || action === 'fleet_admit' || action === 'fleet_agent_online') return 'enroll'
+  if (action === 'fleet_error' || action === 'fleet_agent_offline') return 'error'
+  return 'other'
 }
 
-function eventRowClass(action: string) {
-  if (action === 'fleet_drain' || action === 'fleet_error') return 'row-warn'
+function eventSeverity(action: string): 'info' | 'warn' | 'err' {
+  if (action === 'fleet_error' || action === 'fleet_agent_offline') return 'err'
+  if (
+    action === 'fleet_drain'
+    || action === 'fleet_failover'
+    || action === 'fleet_sticky_failover'
+    || action === 'fleet_shadow'
+    || action === 'fleet_canary'
+    || action === 'fleet_canary_perf'
+    || action === 'fleet_metrics'
+  ) return 'warn'
+  return 'info'
+}
+
+function severityLabel(s: string) {
+  if (s === 'err') return 'Critique'
+  if (s === 'warn') return 'Attention'
+  return 'Info'
+}
+
+function eventBadgeClass(action: string) {
+  const sev = eventSeverity(action)
+  if (sev === 'err') return 'badge-err'
+  if (sev === 'warn') return 'badge-warn'
+  if (action === 'fleet_admit' || action === 'fleet_enroll' || action === 'fleet_agent_online') return 'badge-ok'
   return ''
 }
 
@@ -199,6 +394,29 @@ function kindLabel(k: string) {
     revoked_key: 'Clé révoquée',
   }
   return map[k] || k
+}
+
+function shortCorr(id: string) {
+  if (!id) return ''
+  return id.length > 18 ? `${id.slice(0, 8)}…${id.slice(-6)}` : id
+}
+
+function isCorrHit(id?: string) {
+  return !!(selectedCorr.value && id && id === selectedCorr.value)
+}
+
+function toggleCorr(id: string) {
+  if (!id) return
+  selectedCorr.value = selectedCorr.value === id ? '' : id
+}
+
+function clearCorr() {
+  selectedCorr.value = ''
+}
+
+function onEventClick(e: FleetEvent) {
+  if (!e.correlation_id) return
+  toggleCorr(e.correlation_id)
 }
 
 async function refreshActivity() {
@@ -229,9 +447,9 @@ async function exportAgg() {
   const blob = await res.blob()
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
-    a.href = url
-    a.download = 'uniflot-refusals.json'
-    a.click()
+  a.href = url
+  a.download = 'uniflot-refusals.json'
+  a.click()
   URL.revokeObjectURL(url)
 }
 
@@ -258,7 +476,7 @@ onMounted(() => {
 
 <style scoped>
 h1 { margin: 0 0 4px; font-size: 1.4rem; }
-h2 { margin: 0 0 12px; font-size: 1.05rem; }
+h2 { margin: 0 0 8px; font-size: 1.05rem; }
 h3 { margin: 16px 0 8px; font-size: 0.95rem; }
 .meta { color: var(--muted); margin-bottom: var(--space-4); }
 .stats { display: grid; gap: 8px; margin-bottom: var(--space-4); }
@@ -268,5 +486,205 @@ h3 { margin: 16px 0 8px; font-size: 0.95rem; }
 .field.inline { margin: 0; min-width: 160px; }
 .muted { color: var(--muted); }
 select { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); }
-.row-warn td { background: color-mix(in srgb, var(--accent-amber) 12%, var(--surface-raised)); }
+
+.tl-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: var(--space-3);
+}
+.corr-clear { font-size: 0.85em; }
+
+.event-filters {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--space-2);
+  overflow-x: auto;
+  padding-bottom: 4px;
+  margin-bottom: var(--space-4);
+  scrollbar-width: thin;
+}
+.chip-group {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+.chip-sep {
+  width: 1px;
+  align-self: stretch;
+  background: var(--border);
+  margin: 0 4px;
+  flex-shrink: 0;
+}
+.chip {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  padding: 5px 10px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+.chip.active {
+  background: color-mix(in srgb, var(--accent-cyan) 16%, var(--surface-raised));
+  border-color: var(--accent-cyan);
+  color: var(--bg-depth-1);
+  font-weight: 600;
+}
+.chip.sev-warn.active {
+  background: color-mix(in srgb, var(--warn) 14%, var(--surface-raised));
+  border-color: var(--warn);
+}
+.chip.sev-err.active {
+  background: color-mix(in srgb, var(--err) 12%, var(--surface-raised));
+  border-color: var(--err);
+}
+.chip.sev-info.active {
+  background: color-mix(in srgb, var(--ok) 12%, var(--surface-raised));
+  border-color: var(--ok);
+}
+
+.timeline-feed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.tl-item {
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  gap: var(--space-3);
+  position: relative;
+}
+.tl-item:not(:last-child) .tl-rail::after {
+  content: "";
+  position: absolute;
+  left: 19px;
+  top: 36px;
+  bottom: -2px;
+  width: 2px;
+  background: color-mix(in srgb, var(--accent-cyan) 28%, var(--border));
+}
+.tl-rail {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  padding-top: 6px;
+}
+.tl-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--muted);
+  z-index: 1;
+}
+.tl-icon svg { width: 18px; height: 18px; }
+.kind-drain .tl-icon { color: var(--node-drain); border-color: color-mix(in srgb, var(--node-drain) 45%, var(--border)); }
+.kind-failover .tl-icon { color: var(--accent-amber); border-color: color-mix(in srgb, var(--accent-amber) 45%, var(--border)); }
+.kind-enroll .tl-icon { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
+.kind-error .tl-icon { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, var(--border)); }
+
+.tl-body {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  margin-bottom: 4px;
+}
+.tl-body:hover {
+  background: color-mix(in srgb, var(--accent-cyan) 6%, var(--surface));
+  border-color: var(--border);
+}
+.tl-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.tl-when { color: var(--muted); font-size: 0.85em; }
+.sev-pill {
+  font-size: 0.75em;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+.sev-pill.sev-warn { color: var(--warn); }
+.sev-pill.sev-err { color: var(--err); }
+.sev-pill.sev-info { color: var(--ok); }
+.tl-target { margin-bottom: 2px; }
+.tl-detail { font-size: 0.95em; }
+.tl-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+  font-size: 0.85em;
+}
+.corr-id { color: var(--accent-cyan); }
+.corr-link {
+  border: 0;
+  background: transparent;
+  color: var(--accent-cyan);
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.corr-hit,
+.tl-item.corr-hit .tl-body {
+  background: color-mix(in srgb, var(--accent-amber) 14%, var(--surface-raised));
+  outline: 1px solid color-mix(in srgb, var(--accent-amber) 55%, transparent);
+}
+.tl-item.corr-active .tl-body {
+  border-color: var(--accent-amber);
+  box-shadow: inset 3px 0 0 var(--accent-amber);
+}
+tr.corr-hit td {
+  background: color-mix(in srgb, var(--accent-amber) 14%, transparent);
+}
+
+.fleet-empty {
+  text-align: center;
+  padding: var(--space-5) var(--space-4);
+}
+.fleet-empty-art {
+  width: min(100%, 320px);
+  height: auto;
+  margin: 0 auto var(--space-4);
+  display: block;
+}
+.fleet-empty-title {
+  margin: 0 0 6px;
+  font-size: 1.25rem;
+  color: var(--bg-depth-1);
+}
+.rest-pulse {
+  animation: node-pulse 2.8s ease-in-out infinite;
+}
+
+@media (max-width: 640px) {
+  .tl-item { grid-template-columns: 28px 1fr; gap: var(--space-2); }
+  .tl-icon { width: 26px; height: 26px; }
+  .tl-icon svg { width: 14px; height: 14px; }
+  .tl-item:not(:last-child) .tl-rail::after { left: 13px; top: 30px; }
+}
 </style>

@@ -268,7 +268,7 @@ button, input, select {
   mask-image: linear-gradient(180deg, #000 0%, #000 75%, transparent 100%);
 }
 
-/* #4 — slide timeline */
+/* #4 / lot 23 #11 — slide timeline */
 .timeline-slide > * {
   animation: timeline-slide 0.45s ease-out both;
 }
@@ -281,6 +281,15 @@ button, input, select {
 .timeline-slide > *:nth-child(6) { animation-delay: 0.17s; }
 .timeline-slide > *:nth-child(7) { animation-delay: 0.2s; }
 .timeline-slide > *:nth-child(8) { animation-delay: 0.23s; }
+.timeline-slide > *:nth-child(9) { animation-delay: 0.26s; }
+.timeline-slide > *:nth-child(10) { animation-delay: 0.29s; }
+.timeline-slide > *:nth-child(11) { animation-delay: 0.32s; }
+.timeline-slide > *:nth-child(12) { animation-delay: 0.35s; }
+
+/* Lot 23 #13 — highlight corrélation request-id */
+.corr-hit {
+  transition: background 0.2s ease, outline-color 0.2s ease;
+}
 
 @keyframes timeline-slide {
   from {
