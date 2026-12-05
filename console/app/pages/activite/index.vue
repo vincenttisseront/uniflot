@@ -80,7 +80,7 @@
               <th>Acteur</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody class="timeline-slide">
             <tr v-for="e in timeline.events" :key="e.id" :class="eventRowClass(e.action)">
               <td>{{ formatDateTime(e.created_at) }}</td>
               <td>
@@ -268,5 +268,5 @@ h3 { margin: 16px 0 8px; font-size: 0.95rem; }
 .field.inline { margin: 0; min-width: 160px; }
 .muted { color: var(--muted); }
 select { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); }
-.row-warn td { background: #fff8e8; }
+.row-warn td { background: color-mix(in srgb, var(--accent-amber) 12%, var(--surface-raised)); }
 </style>

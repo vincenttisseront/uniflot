@@ -1,7 +1,12 @@
 <template>
-  <div>
-    <h1>Vue d’ensemble</h1>
-    <p class="meta">Dernière actualisation : {{ formatTime(data?.refreshed_at) }}</p>
+  <div class="overview">
+    <!-- #2 Hero flotte plein cadre : marque + un CTA, sans strip de stats -->
+    <section class="hero" aria-label="Uniflot">
+      <p class="brand display">Uniflot</p>
+      <p class="tagline">Passerelle et console de flotte LLM — une URL, une clé, toute la flotte.</p>
+      <NuxtLink class="btn btn-primary hero-cta" to="/flotte">Ouvrir la flotte</NuxtLink>
+      <p class="meta hero-meta">Dernière actualisation : {{ formatTime(data?.refreshed_at) }}</p>
+    </section>
 
     <section v-if="data?.incidents?.length" class="panel incidents" aria-label="Incidents">
       <h2>Incidents nécessitant une action</h2>
@@ -13,7 +18,7 @@
     </section>
     <p v-else class="ok-line">Aucun incident nécessitant une action.</p>
 
-    <section class="stats panel">
+    <section class="stats panel" aria-label="Capacité et politiques">
       <div>Capacité flotte : <strong class="tabular">{{ data?.capacity_used ?? '—' }} / {{ data?.capacity_total ?? '—' }}</strong> places occupées</div>
       <div>Requêtes en cours : <strong class="tabular">{{ data?.active_requests ?? '—' }}</strong></div>
       <div>File d’attente : <strong class="tabular">{{ data?.queue_depth ?? 0 }}</strong></div>
@@ -103,12 +108,86 @@ onMounted(() => {
 </script>
 
 <style scoped>
-h1 { margin: 0 0 4px; font-size: 1.4rem; }
-.meta { color: var(--muted); margin-bottom: var(--space-5); }
-.incidents { margin-bottom: var(--space-4); border-color: #f0c36d; }
+.overview {
+  margin: calc(var(--space-5) * -1);
+  min-height: calc(100vh - 56px);
+}
+
+.hero {
+  min-height: min(100vh - 56px, 720px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: clamp(32px, 8vw, 72px) clamp(20px, 6vw, 64px);
+  background:
+    radial-gradient(ellipse 80% 55% at 70% 20%, color-mix(in srgb, var(--accent-cyan) 28%, transparent), transparent 60%),
+    radial-gradient(ellipse 50% 40% at 15% 80%, color-mix(in srgb, var(--accent-amber) 18%, transparent), transparent 55%),
+    linear-gradient(160deg, var(--bg-depth-0), var(--bg-depth-1) 45%, var(--bg-depth-2));
+  color: var(--hero-fg);
+}
+
+.brand {
+  margin: 0;
+  font-size: clamp(3rem, 10vw, 5.5rem);
+  color: var(--hero-fg);
+}
+
+.tagline {
+  margin: var(--space-4) 0 var(--space-5);
+  max-width: 28rem;
+  font-size: 1.05rem;
+  color: var(--hero-muted);
+}
+
+.hero-cta {
+  align-self: flex-start;
+  text-decoration: none;
+  padding: 12px 18px;
+  font-weight: 600;
+}
+
+.hero-cta:hover {
+  text-decoration: none;
+}
+
+.hero-meta {
+  margin-top: var(--space-5);
+  color: var(--hero-muted);
+  font-size: 0.9em;
+}
+
+.incidents,
+.ok-line,
+.stats,
+.error-box {
+  margin-left: var(--space-5);
+  margin-right: var(--space-5);
+}
+
+.incidents {
+  margin-top: var(--space-5);
+  margin-bottom: var(--space-4);
+  border-color: color-mix(in srgb, var(--accent-amber) 55%, var(--border));
+}
+
 .incidents h2 { margin: 0 0 12px; font-size: 1rem; }
 .incident { margin-bottom: 8px; }
 .open { margin-left: 12px; }
-.ok-line { color: var(--ok); }
-.stats { display: grid; gap: 8px; }
+.ok-line {
+  margin-top: var(--space-5);
+  margin-bottom: var(--space-4);
+  color: var(--ok);
+}
+.stats {
+  display: grid;
+  gap: var(--space-2);
+  margin-bottom: var(--space-5);
+}
+
+@media (max-width: 768px) {
+  .hero {
+    min-height: min(100vh - 56px, 560px);
+    padding: 40px 20px;
+  }
+}
 </style>

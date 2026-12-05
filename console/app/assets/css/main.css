@@ -1,24 +1,52 @@
-:root {
-  --bg: #e8eaed;
-  --surface: #ffffff;
-  --text: #1f2328;
-  --muted: #5b6570;
-  --border: #d0d5db;
-  --accent: #0b57d0;
-  --accent-hover: #0842a0;
+/* Lot 21 — direction artistique ops-marine */
+:root,
+[data-density="comfort"] {
+  --bg-depth-0: #071a24;
+  --bg-depth-1: #0c2c3a;
+  --bg-depth-2: #134556;
+  --bg: #d9e6ec;
+  --bg-soft: #e8f1f5;
+  --surface: #f3f8fa;
+  --surface-raised: #ffffff;
+  --text: #102530;
+  --muted: #4a6674;
+  --border: #b7c9d3;
+  --accent: #0e8f8a;
+  --accent-hover: #0b726e;
+  --accent-cyan: #0891b2;
+  --accent-amber: #d97706;
   --ok: #0f7b3a;
-  --warn: #9a6700;
+  --warn: #b45309;
   --err: #b42318;
-  --focus: #0b57d0;
+  --focus: var(--accent-cyan);
+  --nav-active-bg: color-mix(in srgb, var(--accent-cyan) 14%, var(--surface));
+  --hero-fg: #eef7fa;
+  --hero-muted: #a8c5d0;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 24px;
   --space-6: 32px;
-  --font: "Segoe UI", "Helvetica Neue", "Liberation Sans", sans-serif;
-  --mono: "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-size: 15px;
+  --line: 1.45;
+  --font-display: "Syne", "Avenir Next Condensed", "Segoe UI", sans-serif;
+  --font: "IBM Plex Sans", "Segoe UI", "Helvetica Neue", sans-serif;
+  --mono: "IBM Plex Mono", "SFMono-Regular", Menlo, Consolas, monospace;
   --radius: 4px;
+  --radar-line: color-mix(in srgb, var(--accent-cyan) 22%, transparent);
+  --radar-dot: color-mix(in srgb, var(--accent-amber) 28%, transparent);
+}
+
+[data-density="compact"] {
+  --space-1: 3px;
+  --space-2: 6px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 22px;
+  --font-size: 13px;
+  --line: 1.35;
 }
 
 * { box-sizing: border-box; }
@@ -29,11 +57,11 @@ html, body, #__nuxt {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font);
-  font-size: 15px;
-  line-height: 1.45;
+  font-size: var(--font-size);
+  line-height: var(--line);
 }
 
-a { color: var(--accent); text-decoration: none; }
+a { color: var(--accent-cyan); text-decoration: none; }
 a:hover { text-decoration: underline; }
 
 button, input, select {
@@ -48,14 +76,21 @@ button, input, select {
 .tabular { font-variant-numeric: tabular-nums; }
 .mono { font-family: var(--mono); font-size: 0.92em; }
 
+.display {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--surface-raised);
   color: var(--text);
-  padding: 8px 12px;
+  padding: calc(var(--space-2) + 2px) var(--space-3);
   border-radius: var(--radius);
   cursor: pointer;
 }
@@ -83,24 +118,37 @@ button, input, select {
   padding: 2px 8px;
   border-radius: var(--radius);
   border: 1px solid var(--border);
-  background: var(--surface);
-  font-size: 0.85rem;
+  background: var(--surface-raised);
+  font-size: 0.85em;
 }
 
 .badge::before {
   content: "";
+  display: inline-block;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--muted);
+  flex-shrink: 0;
 }
 
 .badge-ok::before { background: var(--ok); }
 .badge-warn::before { background: var(--warn); }
 .badge-err::before { background: var(--err); }
 
+/* #4 — pulse nœud sain */
+.badge-ok.node-pulse::before,
+.badge-ok.pulse-healthy::before {
+  animation: node-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes node-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.55; }
+}
+
 .panel {
-  background: var(--surface);
+  background: var(--surface-raised);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: var(--space-4);
@@ -121,7 +169,7 @@ button, input, select {
 .table th {
   color: var(--muted);
   font-weight: 600;
-  font-size: 0.85rem;
+  font-size: 0.85em;
 }
 
 .table td.num, .table th.num {
@@ -140,7 +188,7 @@ button, input, select {
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: #fff;
+  background: var(--surface-raised);
 }
 
 .error-box {
@@ -150,4 +198,85 @@ button, input, select {
   padding: var(--space-3);
   border-radius: var(--radius);
   margin-bottom: var(--space-4);
+}
+
+/* #3 — motif radar / mesh derrière les vues flotte */
+.fleet-motif {
+  position: relative;
+  isolation: isolate;
+}
+
+.fleet-motif::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 18% 22%, var(--radar-dot) 0 1px, transparent 2px),
+    radial-gradient(circle at 72% 38%, var(--radar-dot) 0 1px, transparent 2px),
+    radial-gradient(circle at 44% 78%, var(--radar-dot) 0 1px, transparent 2px),
+    radial-gradient(ellipse 90% 70% at 50% -10%, color-mix(in srgb, var(--accent-cyan) 10%, transparent), transparent 55%),
+    repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 27px,
+      var(--radar-line) 27px,
+      var(--radar-line) 28px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      transparent,
+      transparent 27px,
+      var(--radar-line) 27px,
+      var(--radar-line) 28px
+    ),
+    linear-gradient(165deg, var(--bg-soft), var(--bg) 55%, color-mix(in srgb, var(--accent-cyan) 8%, var(--bg)));
+  opacity: 0.95;
+  mask-image: linear-gradient(180deg, #000 0%, #000 75%, transparent 100%);
+}
+
+/* #4 — slide timeline */
+.timeline-slide > * {
+  animation: timeline-slide 0.45s ease-out both;
+}
+
+.timeline-slide > *:nth-child(1) { animation-delay: 0.02s; }
+.timeline-slide > *:nth-child(2) { animation-delay: 0.05s; }
+.timeline-slide > *:nth-child(3) { animation-delay: 0.08s; }
+.timeline-slide > *:nth-child(4) { animation-delay: 0.11s; }
+.timeline-slide > *:nth-child(5) { animation-delay: 0.14s; }
+.timeline-slide > *:nth-child(6) { animation-delay: 0.17s; }
+.timeline-slide > *:nth-child(7) { animation-delay: 0.2s; }
+.timeline-slide > *:nth-child(8) { animation-delay: 0.23s; }
+
+@keyframes timeline-slide {
+  from {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes nav-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }
