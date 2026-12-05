@@ -98,7 +98,36 @@
       changed_when: false
       failed_when: false
 
+    - name: Detect Postgres password mismatch (SQLSTATE 28P01)
+      ansible.builtin.set_fact:
+        uniflot_pg_auth_failed: >-
+          {{ ('28P01' in (uniflot_gateway_logs.stdout | default('') + uniflot_gateway_logs.stderr | default('')))
+             or ('password authentication failed' in (uniflot_gateway_logs.stdout | default('') + uniflot_gateway_logs.stderr | default(''))) }}
+
+    - name: Fail with Postgres password-mismatch instructions
+      when: uniflot_pg_auth_failed | bool
+      ansible.builtin.fail:
+        msg: |
+          GATEWAY UNHEALTHY — Postgres password mismatch (SQLSTATE 28P01).
+
+          Recreate/up without wiping the volume does NOT change the DB password.
+          Postgres keeps the password from the FIRST volume init.
+
+          Do ONE of the following, then re-run AWX:
+
+          A) On the host:
+             cd {{ uniflot_deploy_root }} && docker compose -p {{ uniflot_compose_project_name }} -f {{ uniflot_compose_file }} down -v
+
+          B) AWX Extra Vars for a single run (then set back to false):
+             uniflot_reset_data: true
+
+          Keep the same uniflot_postgres_password afterwards.
+          --- docker logs (tail) ---
+          {{ uniflot_gateway_logs.stderr | default('') }}
+          {{ uniflot_gateway_logs.stdout | default('') }}
+
     - name: Fail with gateway diagnostics
+      when: not (uniflot_pg_auth_failed | bool)
       ansible.builtin.fail:
         msg: |
           Uniflot stack failed (gateway unhealthy).
@@ -108,6 +137,6 @@
           {{ uniflot_gateway_logs.stdout | default('') }}
           ---
           On the host: docker logs {{ uniflot_compose_project_name }}-gateway-1
-          If you changed DB password after a previous attempt, reset volume once:
-            cd /opt/uniflot && docker compose -p uniflot -f compose.deploy.yaml down -v
-          Then re-run the AWX job (after syncing this playbook fix).
+          If logs show 28P01 / password authentication failed, wipe the volume once:
+            cd {{ uniflot_deploy_root }} && docker compose -p {{ uniflot_compose_project_name }} -f {{ uniflot_compose_file }} down -v
+          Or set AWX Extra Var uniflot_reset_data: true for one run.

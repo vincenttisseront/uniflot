@@ -70,16 +70,15 @@ Crash in a few seconds (not a long health timeout) usually means the gateway pro
 
 1. On the host **right now**:
    ```bash
-   docker logs uniflot-gateway-1
-   docker inspect uniflot-gateway-1 --format '{{.State.Status}} {{.State.ExitCode}}'
+   docker logs uniflot-gateway-1 --since 10m
    ```
-2. If you see password / authentication failed: wipe the volume **once**.
-   - On the host:
-     ```bash
-     cd /opt/uniflot && docker compose -p uniflot -f compose.deploy.yaml down -v
-     ```
-   - Or in AWX Extra Vars for **one** run: `uniflot_reset_data: true` (then set it back to `false`).
-3. Sync AWX project to latest `main` and re-run.
+   If timestamps are old (from a previous crash) and you only recreated containers, the **volume was not wiped**.
+2. `28P01` / `password authentication failed` → wipe the volume **once** (required; recreate alone is not enough):
+   ```bash
+   cd /opt/uniflot && docker compose -p uniflot -f compose.deploy.yaml down -v
+   ```
+   Or AWX Extra Vars for **one** run: `uniflot_reset_data: true` (then set back to `false`).
+3. Sync AWX project to latest `main` and re-run with the **same** `uniflot_postgres_password`.
 
 ### Minimal Extra Variables (Job Template)
 
