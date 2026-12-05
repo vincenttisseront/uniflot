@@ -39,7 +39,7 @@ func (a *Auth) RequireClientKeyQuotaSoft(limiter *quota.Limiter, soft SoftQuotaS
 func (a *Auth) RequireClientKeyQuotaSoftNotify(limiter *quota.Limiter, soft SoftQuotaSource, record RefusalRecorder, notify SoftQuotaNotifier, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		key := extractClientKey(r)
-		info, ok := a.LookupKey(key)
+		info, ok := a.ResolveClientCredential(key)
 		if !ok {
 			http.Error(w, `{"error":"clé cliente invalide"}`, http.StatusUnauthorized)
 			return
@@ -68,6 +68,11 @@ func (a *Auth) RequireClientKeyQuotaSoftNotify(limiter *quota.Limiter, soft Soft
 			w.WriteHeader(denied.Status)
 			_, _ = w.Write([]byte(`{"error":"` + denied.Err + `","kind":"` + denied.Kind + `"}`))
 			return
+		}
+		if LooksLikeJWT(key) {
+			w.Header().Set("X-Uniflot-Auth", "ttl")
+		} else {
+			w.Header().Set("X-Uniflot-Auth", "api_key")
 		}
 		if limiter != nil {
 			policy := SoftQuotaPolicy{}

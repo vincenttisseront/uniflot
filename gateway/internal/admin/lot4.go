@@ -308,6 +308,8 @@ func (a *API) handleKeyRoutes(w http.ResponseWriter, r *http.Request) {
 		a.setKeyStatus(w, r, id, store.KeyActive, "key_resume")
 	case action == "revoke" && r.Method == http.MethodPost:
 		a.setKeyStatus(w, r, id, store.KeyRevoked, "key_revoke")
+	case action == "tokens" && r.Method == http.MethodPost:
+		a.mintKeyToken(w, r, id)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}

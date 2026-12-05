@@ -3,7 +3,7 @@ name: uniflot
 services:
   postgres:
     image: postgres:16-alpine
-    profiles: ["demo"]
+    profiles: ["demo", "contracts"]
     environment:
       POSTGRES_USER: uniflot
       POSTGRES_PASSWORD: uniflot
@@ -20,7 +20,7 @@ services:
 
   ollama-fake-a:
     build: ./fake-ollama
-    profiles: ["demo"]
+    profiles: ["demo", "contracts"]
     environment:
       FAKE_NAME: ollama-fake-a
       FAKE_TOKEN: fake-token-a
@@ -38,7 +38,7 @@ services:
 
   ollama-fake-b:
     build: ./fake-ollama
-    profiles: ["demo"]
+    profiles: ["demo", "contracts"]
     environment:
       FAKE_NAME: ollama-fake-b
       FAKE_TOKEN: fake-token-b
@@ -56,7 +56,7 @@ services:
 
   fake-mcp:
     build: ./fake-mcp
-    profiles: ["demo"]
+    profiles: ["demo", "contracts"]
     environment:
       FAKE_MCP_NAME: demo-readonly
       FAKE_MCP_TOKEN: fake-mcp-token
@@ -72,7 +72,7 @@ services:
 
   gateway:
     build: ./gateway
-    profiles: ["demo"]
+    profiles: ["demo", "contracts"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -144,6 +144,19 @@ services:
       PORT: "3000"
     ports:
       - "3000:3000"
+
+  # Lot 20 #20 — public integrator contract suite (no console required).
+  contracts:
+    build: ./contracts
+    profiles: ["contracts"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      UNIFLOT_BASE_URL: http://gateway:8080
+      UNIFLOT_API_KEY: demo-client-key
+      UNIFLOT_MODEL: code
+      UNIFLOT_EMBED_MODEL: code
 
 volumes:
   uniflot_pg:

@@ -34,6 +34,7 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 | Session locale | Comptes DB ; désactivable `LOCAL_AUTH_ENABLED` | Oui |
 | Compte de secours | `EMERGENCY_ADMIN_*` + flag `emergency` | Documenté + seed |
 | OIDC code flow | Env `OIDC_*` ; mock `OIDC_MOCK=true` | Oui (mock unit) |
+| Jetons TTL (CI) | JWT HS256 `POST /v1/auth/token` / admin mint ; héritage ACL clé parente ; `X-Uniflot-Auth: ttl` | Oui (lot 20) |
 
 ## Rôles serveur
 
@@ -169,3 +170,16 @@ One-liner : `OPENAI_BASE_URL=<gateway>/v1` — voir `docs/ide-presets.md` et `pr
 | `X-Uniflot-Request` | Siège gateway (`req_<uuid>`) — distinct du request id client | Inchangé |
 | Audit MCP | `mcp_tool_calls.correlation_id` = `X-Request-Id` | Testé lot 18 |
 | Refus | `refusal_events.correlation_id` renseigné depuis le même header | Testé lot 18 |
+
+## Jetons TTL & contract tests (lot 20)
+
+| Surface | Détail | Statut |
+|---|---|---|
+| `POST /v1/auth/token` | Mint JWT depuis clé parente ; `ttl_seconds` (défaut 900, max 86400) | Testé lot 20 |
+| `POST /api/admin/tokens` | Mint admin `{key_id,ttl_seconds}` | Testé lot 20 |
+| `POST /api/admin/keys/{id}/tokens` | Idem sous la clé | Testé lot 20 |
+| Auth Bearer JWT | Résolution `key_id` + statut parent ; header `X-Uniflot-Auth: ttl` | Testé lot 20 |
+| Discovery | `protocols.uniflot.ttl_tokens` + `openai_compatible.auth_token` | Testé lot 20 |
+| Contract suite | `contracts/` + Compose profile `contracts` | Testé lot 20 |
+
+Docs : `docs/ci-tokens.md`, `docs/contract-tests.md`.

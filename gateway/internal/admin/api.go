@@ -47,6 +47,7 @@ type API struct {
 
 func (a *API) Mount(mux *http.ServeMux) {
 	ops := []store.Role{store.RoleAdmin, store.RoleOperator}
+	adminOnly := []store.Role{store.RoleAdmin}
 	anyUser := []store.Role{store.RoleAdmin, store.RoleOperator, store.RoleChat}
 
 	mux.HandleFunc("/api/admin/login", a.handleLogin)
@@ -71,6 +72,7 @@ func (a *API) Mount(mux *http.ServeMux) {
 	a.mountLot14(mux, ops)
 	a.mountLot15(mux, ops)
 	a.mountLot17(mux, ops)
+	a.mountLot20(mux, adminOnly)
 }
 
 func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
