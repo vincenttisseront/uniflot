@@ -62,6 +62,7 @@ func (a *API) Mount(mux *http.ServeMux) {
 	a.mountLot6(mux, ops, anyUser)
 	a.mountLot7(mux, ops)
 	a.mountLot12(mux, ops)
+	a.mountLot13(mux, ops)
 }
 
 func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -238,11 +239,15 @@ func (a *API) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"routing_policy":        settings.RoutingPolicy,
 		"sticky_enabled":        settings.StickyEnabled,
 		"sticky_ttl_seconds":    settings.StickyTTLSeconds,
-		"warm_pool_enabled":     settings.WarmPoolEnabled,
-		"warm_pool_size":        settings.WarmPoolSize,
-		"context_mode":          settings.ContextMode,
-		"context_max_tokens":    settings.ContextMaxTokens,
-		"inventory_ttl_seconds": settings.InventoryTTLSeconds,
+		"warm_pool_enabled":         settings.WarmPoolEnabled,
+		"warm_pool_size":            settings.WarmPoolSize,
+		"context_mode":              settings.ContextMode,
+		"context_max_tokens":        settings.ContextMaxTokens,
+		"stream_coalesce_ms":        settings.StreamCoalesceMs,
+		"stream_write_timeout_ms":   settings.StreamWriteTimeoutMs,
+		"embed_batch_max":           settings.EmbedBatchMax,
+		"embed_batch_concurrency":   settings.EmbedBatchConcurrency,
+		"inventory_ttl_seconds":     settings.InventoryTTLSeconds,
 	})
 }
 
@@ -1169,15 +1174,20 @@ func (a *API) handleModels(w http.ResponseWriter, r *http.Request) {
 		"global_policy":         settings.RoutingPolicy,
 		"inventory_ttl_seconds": settings.InventoryTTLSeconds,
 		"inventory_ttl_note":    "En cas d’échec de synchronisation partiel, le dernier inventaire connu est conservé pendant ce TTL (secondes), sans vider les autres serveurs.",
-		"sticky_enabled":        settings.StickyEnabled,
-		"sticky_ttl_seconds":    settings.StickyTTLSeconds,
-		"warm_pool_enabled":     settings.WarmPoolEnabled,
-		"warm_pool_size":        settings.WarmPoolSize,
-		"warm_keep_alive":       settings.WarmKeepAlive,
-		"context_mode":          settings.ContextMode,
-		"context_max_tokens":    settings.ContextMaxTokens,
-		"models":                out,
-		"overrides":             overrides,
+		"sticky_enabled":            settings.StickyEnabled,
+		"sticky_ttl_seconds":        settings.StickyTTLSeconds,
+		"warm_pool_enabled":         settings.WarmPoolEnabled,
+		"warm_pool_size":            settings.WarmPoolSize,
+		"warm_keep_alive":           settings.WarmKeepAlive,
+		"context_mode":              settings.ContextMode,
+		"context_max_tokens":        settings.ContextMaxTokens,
+		"stream_coalesce_ms":        settings.StreamCoalesceMs,
+		"stream_coalesce_max_bytes": settings.StreamCoalesceMaxBytes,
+		"stream_write_timeout_ms":   settings.StreamWriteTimeoutMs,
+		"embed_batch_max":           settings.EmbedBatchMax,
+		"embed_batch_concurrency":   settings.EmbedBatchConcurrency,
+		"models":                    out,
+		"overrides":                 overrides,
 	})
 }
 
@@ -1247,11 +1257,16 @@ func (a *API) handleRouting(w http.ResponseWriter, r *http.Request) {
 			QueueMax            int     `json:"queue_max"`
 			StickyEnabled       *bool   `json:"sticky_enabled"`
 			StickyTTLSeconds    *int    `json:"sticky_ttl_seconds"`
-			WarmPoolEnabled     *bool   `json:"warm_pool_enabled"`
-			WarmPoolSize        *int    `json:"warm_pool_size"`
-			WarmKeepAlive       *string `json:"warm_keep_alive"`
-			ContextMode         *string `json:"context_mode"`
-			ContextMaxTokens    *int    `json:"context_max_tokens"`
+			WarmPoolEnabled        *bool   `json:"warm_pool_enabled"`
+			WarmPoolSize           *int    `json:"warm_pool_size"`
+			WarmKeepAlive          *string `json:"warm_keep_alive"`
+			ContextMode            *string `json:"context_mode"`
+			ContextMaxTokens       *int    `json:"context_max_tokens"`
+			StreamCoalesceMs       *int    `json:"stream_coalesce_ms"`
+			StreamCoalesceMaxBytes *int    `json:"stream_coalesce_max_bytes"`
+			StreamWriteTimeoutMs   *int    `json:"stream_write_timeout_ms"`
+			EmbedBatchMax          *int    `json:"embed_batch_max"`
+			EmbedBatchConcurrency  *int    `json:"embed_batch_concurrency"`
 		}
 		if err := json.Unmarshal(body, &patch); err != nil {
 			http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
@@ -1298,6 +1313,21 @@ func (a *API) handleRouting(w http.ResponseWriter, r *http.Request) {
 		if patch.ContextMaxTokens != nil && *patch.ContextMaxTokens > 0 {
 			cur.ContextMaxTokens = *patch.ContextMaxTokens
 		}
+		if patch.StreamCoalesceMs != nil && *patch.StreamCoalesceMs >= 0 {
+			cur.StreamCoalesceMs = *patch.StreamCoalesceMs
+		}
+		if patch.StreamCoalesceMaxBytes != nil && *patch.StreamCoalesceMaxBytes > 0 {
+			cur.StreamCoalesceMaxBytes = *patch.StreamCoalesceMaxBytes
+		}
+		if patch.StreamWriteTimeoutMs != nil && *patch.StreamWriteTimeoutMs >= 0 {
+			cur.StreamWriteTimeoutMs = *patch.StreamWriteTimeoutMs
+		}
+		if patch.EmbedBatchMax != nil && *patch.EmbedBatchMax > 0 {
+			cur.EmbedBatchMax = *patch.EmbedBatchMax
+		}
+		if patch.EmbedBatchConcurrency != nil && *patch.EmbedBatchConcurrency > 0 {
+			cur.EmbedBatchConcurrency = *patch.EmbedBatchConcurrency
+		}
 		updated, err := a.Store.UpdateFleetSettings(r.Context(), cur)
 		if err != nil {
 			http.Error(w, `{"error":"échec mise à jour"}`, http.StatusInternalServerError)
@@ -1312,6 +1342,7 @@ func (a *API) handleRouting(w http.ResponseWriter, r *http.Request) {
 			a.Proxy.Selector.Sticky.Configure(updated.StickyEnabled, time.Duration(updated.StickyTTLSeconds)*time.Second)
 		}
 		a.applyContextSettings(updated)
+		a.applyLot13Settings(updated)
 		writeJSON(w, updated)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

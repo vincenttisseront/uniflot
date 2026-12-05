@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -99,7 +100,9 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	})
 
 	svc := cand.Service
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+"/api/chat", bytes.NewReader(upstreamPayload))
+	upCtx, cancelUp := context.WithCancel(r.Context())
+	defer cancelUp()
+	upReq, err := http.NewRequestWithContext(upCtx, http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+"/api/chat", bytes.NewReader(upstreamPayload))
 	if err != nil {
 		http.Error(w, `{"error":{"message":"upstream request failed","type":"server_error"}}`, http.StatusBadGateway)
 		return
@@ -132,9 +135,11 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, live.ID)
 	}
 
+	streamPol := p.streamPolicySnapshot()
 	p.RecordFailoverIfNeeded(r.Context(), req.Model, svc.ID, live.ID)
 	p.WriteOpsHeadersSticky(w, r.Context(), svc, live.ID, sticky)
 	w.Header().Set("X-Uniflot-Context", contextHeaderValue(ctxRes))
+	w.Header().Set("X-Uniflot-Stream", streamModeHeader(streamPol))
 	if canaryHit {
 		w.Header().Set("X-Uniflot-Canary", "1")
 	}
@@ -175,62 +180,11 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
-	flusher, _ := w.(http.Flusher)
-
-	dec := json.NewDecoder(resp.Body)
-	for {
-		var chunk struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-			Response string `json:"response"`
-			Done     bool   `json:"done"`
-		}
-		if err := dec.Decode(&chunk); err != nil {
-			if err != io.EOF {
-				return
-			}
-			break
-		}
-		piece := chunk.Message.Content
-		if piece == "" {
-			piece = chunk.Response
-		}
-		finish := any(nil)
-		if chunk.Done {
-			finish = "stop"
-		}
-		event := map[string]any{
-			"id":      id,
-			"object":  "chat.completion.chunk",
-			"created": created,
-			"model":   req.Model,
-			"choices": []map[string]any{{
-				"index": 0,
-				"delta": map[string]any{
-					"role":    "assistant",
-					"content": piece,
-				},
-				"finish_reason": finish,
-			}},
-		}
-		b, _ := json.Marshal(event)
-		_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
-		if flusher != nil {
-			flusher.Flush()
-		}
-		if chunk.Done {
-			_, _ = fmt.Fprintf(w, "data: [DONE]\n\n")
-			if flusher != nil {
-				flusher.Flush()
-			}
-			return
-		}
-	}
-	_, _ = fmt.Fprintf(w, "data: [DONE]\n\n")
-	if flusher != nil {
-		flusher.Flush()
-	}
+	_ = PipeOpenAISSE(w, resp.Body, cancelUp, streamPol, OpenAISSEMeta{
+		ID:      id,
+		Created: created,
+		Model:   req.Model,
+	})
 }
 
 func writeOpenAIRouteError(w http.ResponseWriter, err error) {

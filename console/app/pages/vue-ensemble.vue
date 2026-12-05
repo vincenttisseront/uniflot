@@ -27,6 +27,12 @@
       <div>Contexte : <strong class="mono">{{ data?.context_mode || 'off' }}</strong>
         <span v-if="data?.context_max_tokens"> · max <span class="tabular">{{ data.context_max_tokens }}</span> tok</span>
       </div>
+      <div>Stream coalesce : <strong class="tabular">{{ data?.stream_coalesce_ms ?? '—' }}</strong> ms
+        <span v-if="data?.stream_write_timeout_ms != null"> · write timeout <span class="tabular">{{ data.stream_write_timeout_ms }}</span> ms</span>
+      </div>
+      <div>Embeddings batch : max <strong class="tabular">{{ data?.embed_batch_max ?? '—' }}</strong>
+        <span v-if="data?.embed_batch_concurrency"> · concurrency <span class="tabular">{{ data.embed_batch_concurrency }}</span></span>
+      </div>
       <div>TTL inventaire : <strong class="tabular">{{ data?.inventory_ttl_seconds ?? '—' }}</strong> s</div>
       <div>GPU : {{ data?.gpu || 'non disponible' }}</div>
     </section>

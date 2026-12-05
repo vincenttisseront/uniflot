@@ -14,6 +14,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 10** : restrictions fines sur clés clientes (modèles, services/tools MCP, IPs, fenêtres UTC) + mapping groupes OIDC vers rôles console.
 - **Lot 11** : sticky KV-cache (`X-Uniflot-Session`) + routage `vram_load` (score charge + VRAM libre).
 - **Lot 12** : warm pool (pin/unpin, N modèles chauds / nœud) + truncation contexte (`sliding` / `summary`).
+- **Lot 13** : streaming backpressure / chunk coalescing + `POST /v1/embeddings` batché.
 
 ## Démarrage démo (sans GPU)
 
@@ -123,6 +124,14 @@ bash scripts/demo-lot12.sh
 
 Active le warm pool + pin, réconcilie (`keep_alive`), et vérifie `X-Uniflot-Context: sliding…` sous plafond tokens.
 
+Lot 13 (stream coalesce + batch embeddings) :
+
+```bash
+bash scripts/demo-lot13.sh
+```
+
+Configure coalesce / timeout / `embed_batch_max`, vérifie `X-Uniflot-Stream: coalesce` sur le SSE et `X-Uniflot-Embed-Batch: 3/2` sur `/v1/embeddings`.
+
 ## Tests automatisés
 
 ```bash
@@ -139,6 +148,6 @@ Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/host-agent.md`, `docs/lot
 - `host-agent/` — binaire `uniflot-host-agent` (API restreinte sur l’hôte)
 - `console/` — Nuxt 4.6.4
 - `fake-ollama/`, `fake-mcp/`
-- Migrations `001`…`012_lot12`
+- Migrations `001`…`013_lot13`
 
 Limite V1 : une instance gateway ; compteurs / quotas / drainage en mémoire processus.

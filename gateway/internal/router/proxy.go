@@ -26,6 +26,12 @@ type Proxy struct {
 	contextMu        sync.RWMutex
 	contextMode      store.ContextMode
 	contextMaxTokens int
+
+	streamMu     sync.RWMutex
+	streamPolicy StreamPolicy
+
+	embedMu     sync.RWMutex
+	embedPolicy EmbedPolicy
 }
 
 func NewProxy(sel *Selector) *Proxy {
@@ -33,6 +39,15 @@ func NewProxy(sel *Selector) *Proxy {
 		Selector:         sel,
 		contextMode:      store.ContextOff,
 		contextMaxTokens: 8192,
+		streamPolicy: StreamPolicy{
+			CoalesceMs:       25,
+			CoalesceMaxBytes: 4096,
+			WriteTimeoutMs:   5000,
+		},
+		embedPolicy: EmbedPolicy{
+			BatchMax:         32,
+			BatchConcurrency: 4,
+		},
 		HTTP: &http.Client{
 			Timeout: 0, // streaming
 		},
@@ -70,6 +85,38 @@ func (p *Proxy) contextPolicy() (store.ContextMode, int) {
 		mode = store.ContextOff
 	}
 	return mode, max
+}
+
+// SetStreamPolicy configures SSE/NDJSON coalescing and slow-client abort (lot 13).
+func (p *Proxy) SetStreamPolicy(policy StreamPolicy) {
+	if p == nil {
+		return
+	}
+	p.streamMu.Lock()
+	p.streamPolicy = normalizeStreamPolicy(policy)
+	p.streamMu.Unlock()
+}
+
+func (p *Proxy) streamPolicySnapshot() StreamPolicy {
+	p.streamMu.RLock()
+	defer p.streamMu.RUnlock()
+	return normalizeStreamPolicy(p.streamPolicy)
+}
+
+// SetEmbedPolicy configures /v1/embeddings gateway batching (lot 13).
+func (p *Proxy) SetEmbedPolicy(policy EmbedPolicy) {
+	if p == nil {
+		return
+	}
+	p.embedMu.Lock()
+	p.embedPolicy = normalizeEmbedPolicy(policy)
+	p.embedMu.Unlock()
+}
+
+func (p *Proxy) embedPolicySnapshot() EmbedPolicy {
+	p.embedMu.RLock()
+	defer p.embedMu.RUnlock()
+	return normalizeEmbedPolicy(p.embedPolicy)
 }
 
 // WriteOpsHeaders exposes routing + admission for console chat banner (CORS must expose them).
@@ -187,7 +234,9 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	mode, maxTok := p.contextPolicy()
 	trimmedBody, ctxRes := ApplyContextToOllamaBody(body, mode, maxTok)
 	upstreamBody := rewriteModel(trimmedBody, cand.UpstreamName)
-	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+path, bytes.NewReader(upstreamBody))
+	upCtx, cancelUp := context.WithCancel(r.Context())
+	defer cancelUp()
+	upReq, err := http.NewRequestWithContext(upCtx, http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+path, bytes.NewReader(upstreamBody))
 	if err != nil {
 		http.Error(w, `{"error":"upstream request failed"}`, http.StatusBadGateway)
 		return
@@ -223,31 +272,21 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 			w.Header().Add(k, v)
 		}
 	}
+	streamPol := p.streamPolicySnapshot()
 	p.RecordFailoverIfNeeded(r.Context(), meta.Model, svc.ID, req.ID)
 	p.WriteOpsHeadersSticky(w, r.Context(), svc, req.ID, sticky)
 	w.Header().Set("X-Uniflot-Context", contextHeaderValue(ctxRes))
+	w.Header().Set("X-Uniflot-Stream", streamModeHeader(streamPol))
 	if canaryHit {
 		w.Header().Set("X-Uniflot-Canary", "1")
 	}
 	w.WriteHeader(resp.StatusCode)
 
-	flusher, _ := w.(http.Flusher)
-	buf := make([]byte, 4096)
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
-				return
-			}
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
-		if readErr != nil {
-			if readErr != io.EOF {
-				log.Printf("stream end err request=%s after=%s: %v", req.ID, time.Since(started), readErr)
-			}
-			return
+	if err := PipeUpstreamStream(w, resp.Body, cancelUp, streamPol); err != nil && err != io.EOF {
+		if err != ErrSlowClient && err != ErrStreamBufferFull {
+			log.Printf("stream end err request=%s after=%s: %v", req.ID, time.Since(started), err)
+		} else {
+			log.Printf("stream abort slow client request=%s after=%s: %v", req.ID, time.Since(started), err)
 		}
 	}
 }

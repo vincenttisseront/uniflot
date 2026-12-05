@@ -12,7 +12,8 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 | Ollama | `POST /api/embed` | si modèle embeddings | Présent |
 | Ollama | `pull` / `delete` / `create` / `push` | **non exposés** → 405 | Testé |
 | OpenAI | `GET /v1/models` | Même registre | Testé lot 2 |
-| OpenAI | `POST /v1/chat/completions` | ± SSE | Testé lots 2–3 |
+| OpenAI | `POST /v1/chat/completions` | ± SSE | Testé lots 2–3 ; coalesce lot 13 |
+| OpenAI | `POST /v1/embeddings` | `input` string ou `string[]` ; batch gateway | Testé lot 13 |
 | MCP | `/mcp/{service}` | Streamable HTTP, `tools/list`, `tools/call` | **2025-03-26** lot 3 |
 | Admin | `/api/admin/*` | Cookie / Bearer session ; RBAC rôles | Lot 4 |
 | Admin pilotage | `POST .../services/{svc}/start\|stop\|restart` | `confirm=true` ; drain+timeout sans force ; phases opération | Lot 5 |
@@ -62,6 +63,15 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 |---|---|---|
 | Warm pool | `fleet_settings.warm_pool_*` ; pins `POST /api/admin/warm-pool/pin` ; reconcile charge via Ollama `keep_alive` ; timeline `fleet_warm_pool` | Testé lot 12 |
 | Truncation contexte | Modes `off` / `sliding` / `summary` ; plafond `context_max_tokens` ; header `X-Uniflot-Context` | Testé lot 12 |
+
+## Streaming & embeddings (lot 13)
+
+| Mécanisme | Détail | Statut |
+|---|---|---|
+| Chunk coalescing | `stream_coalesce_ms` / `stream_coalesce_max_bytes` ; header `X-Uniflot-Stream` = `coalesce`/`passthrough`/`backpressure` | Testé lot 13 |
+| Slow-client abort | `stream_write_timeout_ms` : annule l’amont si l’écriture client bloque (libère le worker Ollama + siège) | Testé lot 13 |
+| Batch embeddings | `POST /v1/embeddings` ; découpe `embed_batch_max` + parallélisme `embed_batch_concurrency` vers `/api/embed` ; header `X-Uniflot-Embed-Batch: inputs/batches` | Testé lot 13 |
+| Admin | `GET\|PUT /api/admin/stream-embed` (+ champs sur `/api/admin/routing`) | Testé lot 13 |
 
 ## Codes d’erreur routage
 
