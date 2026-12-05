@@ -75,7 +75,7 @@
               <div class="svc">└ {{ s.service_name }}</div>
             </td>
             <td>
-              <span class="badge" :class="healthClass(s.health)">{{ s.health_label }}</span>
+              <span class="badge" :class="[healthClass(s.health), s.health === 'healthy' ? 'node-pulse' : '']">{{ s.health_label }}</span>
             </td>
             <td>
               <span class="badge" :class="admClass(s.admission)">{{ s.admission_label }}</span>
@@ -191,7 +191,7 @@ h2 { margin: 0 0 12px; font-size: 1.05rem; }
 }
 .filters label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; color: var(--muted); }
 .filters input, .filters select {
-  padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: #fff; color: var(--text);
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-raised); color: var(--text);
 }
 .table-wrap { overflow-x: auto; padding: 0; }
 .table { margin: 0; }
