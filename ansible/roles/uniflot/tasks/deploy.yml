@@ -1,0 +1,65 @@
+---
+- name: Flush handlers so compose/env changes apply before up
+  ansible.builtin.meta: flush_handlers
+
+- name: Build Uniflot images from source
+  ansible.builtin.command:
+    argv: "{{ _uniflot_compose_base + ['build'] + (['--pull'] if uniflot_pull_images | bool else []) }}"
+    chdir: "{{ uniflot_deploy_root }}"
+  when: uniflot_build_images | bool
+  register: uniflot_compose_build
+  changed_when: true
+  vars:
+    _uniflot_compose_base:
+      - "{{ uniflot_compose_bin }}"
+      - "{{ uniflot_compose_args }}"
+      - "--project-name"
+      - "{{ uniflot_compose_project_name }}"
+      - "--env-file"
+      - "{{ uniflot_deploy_root }}/{{ uniflot_env_file }}"
+      - "-f"
+      - "{{ uniflot_deploy_root }}/{{ uniflot_compose_file }}"
+
+- name: Pull pre-built images
+  ansible.builtin.command:
+    argv: "{{ _uniflot_compose_base + ['pull'] }}"
+    chdir: "{{ uniflot_deploy_root }}"
+  when:
+    - not (uniflot_build_images | bool)
+    - uniflot_pull_images | bool
+  register: uniflot_compose_pull
+  changed_when: true
+  vars:
+    _uniflot_compose_base:
+      - "{{ uniflot_compose_bin }}"
+      - "{{ uniflot_compose_args }}"
+      - "--project-name"
+      - "{{ uniflot_compose_project_name }}"
+      - "--env-file"
+      - "{{ uniflot_deploy_root }}/{{ uniflot_env_file }}"
+      - "-f"
+      - "{{ uniflot_deploy_root }}/{{ uniflot_compose_file }}"
+
+- name: Start Uniflot stack (idempotent up -d)
+  ansible.builtin.command:
+    argv: >-
+      {{ _uniflot_compose_base
+         + ['up', '-d', '--remove-orphans']
+         + (['--force-recreate'] if uniflot_force_recreate | bool else []) }}
+    chdir: "{{ uniflot_deploy_root }}"
+  register: uniflot_compose_up
+  changed_when: >-
+    ('Started' in (uniflot_compose_up.stderr | default('')))
+    or ('Recreate' in (uniflot_compose_up.stderr | default('')))
+    or ('Creating' in (uniflot_compose_up.stderr | default('')))
+    or uniflot_force_recreate | bool
+  vars:
+    _uniflot_compose_base:
+      - "{{ uniflot_compose_bin }}"
+      - "{{ uniflot_compose_args }}"
+      - "--project-name"
+      - "{{ uniflot_compose_project_name }}"
+      - "--env-file"
+      - "{{ uniflot_deploy_root }}/{{ uniflot_env_file }}"
+      - "-f"
+      - "{{ uniflot_deploy_root }}/{{ uniflot_compose_file }}"

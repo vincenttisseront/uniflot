@@ -1,0 +1,16 @@
+---
+# Example Ansible Vault payload (encrypt with: ansible-vault encrypt ...).
+# In AWX, map these from a Custom Credential or Machine/Vault credential instead.
+
+uniflot_postgres_password: "change-me-db"
+uniflot_session_secret: "change-me-long-random-session-secret"
+uniflot_admin_password: "change-me-admin"
+uniflot_operator_password: "change-me-operator"
+uniflot_chat_password: "change-me-chat"
+uniflot_emergency_admin_user: secours
+uniflot_emergency_admin_password: "change-me-emergency"
+uniflot_client_api_key: "change-me-client-key"
+uniflot_redaction_api_key: "change-me-redaction-key"
+uniflot_quota_api_key: "change-me-quota-key"
+uniflot_oidc_client_secret: "change-me-oidc-client-secret"
+uniflot_host_agent_token: ""

@@ -1,0 +1,297 @@
+{# Deploy Compose mirroring root compose.yaml services, with Traefik labels. #}
+{# Traefik is external: attach to uniflot_traefik_network only; never start Traefik. #}
+{% set src = uniflot_repo_dest if (uniflot_sync_repo | bool) else uniflot_deploy_root %}
+{% set rp = uniflot_traefik_router_prefix %}
+{% set ep_http = uniflot_traefik_entrypoint_http %}
+{% set ep_https = uniflot_traefik_entrypoint_https %}
+{% set cert = uniflot_traefik_cert_resolver %}
+{% set prio = uniflot_traefik_priority %}
+{% set ep_main = ep_https if (uniflot_traefik_tls | bool) else ep_http %}
+{% macro host_rule(hostname, path_prefix) -%}
+{%- if path_prefix | length > 0 -%}
+Host(`{{ hostname }}`) && PathPrefix(`{{ path_prefix }}`)
+{%- else -%}
+Host(`{{ hostname }}`)
+{%- endif -%}
+{%- endmacro %}
+{% set _compress = [rp ~ '-compress'] if (uniflot_traefik_compress | bool) else [] %}
+{% set _headers = [rp ~ '-headers'] if (uniflot_traefik_headers_sts | bool or uniflot_traefik_headers_framdeny | bool or uniflot_traefik_headers_content_type_nosniff | bool) else [] %}
+{% set shared_mw = _compress + _headers %}
+{% set console_extra = uniflot_traefik_middleware_console.split(',') | map('trim') | reject('equalto', '') | list %}
+{% set gateway_extra = uniflot_traefik_middleware_gateway.split(',') | map('trim') | reject('equalto', '') | list %}
+{% set mcp_extra = uniflot_traefik_middleware_mcp.split(',') | map('trim') | reject('equalto', '') | list %}
+{% set console_mw = (shared_mw + console_extra) | join(',') %}
+{% set gateway_mw = (shared_mw + gateway_extra) | join(',') %}
+{% set mcp_mw = (shared_mw + mcp_extra) | join(',') %}
+name: {{ uniflot_compose_project_name }}
+
+services:
+  postgres:
+    image: {{ uniflot_postgres_image }}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+{% if uniflot_publish_host_ports | bool %}
+    ports:
+      - "5432:5432"
+{% endif %}
+    volumes:
+      - uniflot_pg:/var/lib/postgresql/data
+    networks:
+      - uniflot_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+{% if uniflot_demo_stack | bool %}
+  ollama-fake-a:
+{% if uniflot_build_images | bool %}
+    build: {{ src }}/fake-ollama
+{% endif %}
+    image: {{ uniflot_fake_ollama_image }}
+    restart: unless-stopped
+    environment:
+      FAKE_NAME: ollama-fake-a
+      FAKE_TOKEN: ${DEMO_OLLAMA_A_TOKEN}
+      FAKE_MODELS: code:latest,redaction:latest,llava:latest
+      CHUNK_DELAY_MS: "250"
+      CHUNK_COUNT: "20"
+      LISTEN_ADDR: ":11434"
+{% if uniflot_publish_host_ports | bool %}
+    ports:
+      - "11434:11434"
+{% endif %}
+    networks:
+      - uniflot_internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:11434/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  ollama-fake-b:
+{% if uniflot_build_images | bool %}
+    build: {{ src }}/fake-ollama
+{% endif %}
+    image: {{ uniflot_fake_ollama_image }}
+    restart: unless-stopped
+    environment:
+      FAKE_NAME: ollama-fake-b
+      FAKE_TOKEN: ${DEMO_OLLAMA_B_TOKEN}
+      FAKE_MODELS: code:latest,traduction:latest
+      CHUNK_DELAY_MS: "250"
+      CHUNK_COUNT: "20"
+      LISTEN_ADDR: ":11434"
+{% if uniflot_publish_host_ports | bool %}
+    ports:
+      - "11435:11434"
+{% endif %}
+    networks:
+      - uniflot_internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:11434/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  fake-mcp:
+{% if uniflot_build_images | bool %}
+    build: {{ src }}/fake-mcp
+{% endif %}
+    image: {{ uniflot_fake_mcp_image }}
+    restart: unless-stopped
+    environment:
+      FAKE_MCP_NAME: ${DEMO_MCP_NAME}
+      FAKE_MCP_TOKEN: ${DEMO_MCP_TOKEN}
+      FAKE_MCP_STREAM: "true"
+      LISTEN_ADDR: ":8090"
+{% if uniflot_publish_host_ports | bool %}
+    ports:
+      - "8090:8090"
+{% endif %}
+    networks:
+      - uniflot_internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8090/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+{% endif %}
+
+  gateway:
+{% if uniflot_build_images | bool %}
+    build: {{ src }}/gateway
+{% endif %}
+    image: {{ uniflot_gateway_image }}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+{% if uniflot_demo_stack | bool %}
+      ollama-fake-a:
+        condition: service_healthy
+      ollama-fake-b:
+        condition: service_healthy
+      fake-mcp:
+        condition: service_healthy
+{% endif %}
+    env_file:
+      - {{ uniflot_deploy_root }}/{{ uniflot_env_file }}
+    environment:
+      GATEWAY_LISTEN: ${GATEWAY_LISTEN}
+      DATABASE_URL: ${DATABASE_URL}
+      DEMO_MODE: ${DEMO_MODE}
+      ENVIRONMENT_LABEL: ${ENVIRONMENT_LABEL}
+      PUBLIC_GATEWAY_URL: ${PUBLIC_GATEWAY_URL}
+      CORS_ORIGIN: ${CORS_ORIGIN}
+      HEALTH_INTERVAL: ${HEALTH_INTERVAL}
+      SYNC_INTERVAL: ${SYNC_INTERVAL}
+      MIGRATIONS_PATH: ${MIGRATIONS_PATH}
+      SESSION_SECRET: ${SESSION_SECRET}
+      LOCAL_AUTH_ENABLED: ${LOCAL_AUTH_ENABLED}
+      OIDC_ENABLED: ${OIDC_ENABLED}
+      OIDC_MOCK: ${OIDC_MOCK}
+      OIDC_ISSUER: ${OIDC_ISSUER}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI}
+      OIDC_SCOPES: ${OIDC_SCOPES}
+{% if uniflot_publish_host_ports | bool %}
+    ports:
+      - "8080:8080"
+{% endif %}
+    networks:
+      - uniflot_internal
+{% if uniflot_traefik_enabled | bool %}
+      - traefik
+{% endif %}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+{% if uniflot_traefik_enabled | bool %}
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network={{ uniflot_traefik_network }}
+{% if uniflot_traefik_compress | bool %}
+      - traefik.http.middlewares.{{ rp }}-compress.compress=true
+{% endif %}
+{% if uniflot_traefik_headers_sts | bool or uniflot_traefik_headers_framdeny | bool or uniflot_traefik_headers_content_type_nosniff | bool %}
+      - traefik.http.middlewares.{{ rp }}-headers.headers.stsSeconds=31536000
+      - traefik.http.middlewares.{{ rp }}-headers.headers.stsIncludeSubdomains=true
+      - traefik.http.middlewares.{{ rp }}-headers.headers.stsPreload=true
+{% if uniflot_traefik_headers_framdeny | bool %}
+      - traefik.http.middlewares.{{ rp }}-headers.headers.frameDeny=true
+{% endif %}
+{% if uniflot_traefik_headers_content_type_nosniff | bool %}
+      - traefik.http.middlewares.{{ rp }}-headers.headers.contentTypeNosniff=true
+{% endif %}
+{% endif %}
+{% if uniflot_traefik_redirect_https | bool and uniflot_traefik_tls | bool %}
+      - traefik.http.middlewares.{{ rp }}-https-redirect.redirectscheme.scheme=https
+      - traefik.http.middlewares.{{ rp }}-https-redirect.redirectscheme.permanent=true
+{% endif %}
+      - traefik.http.routers.{{ rp }}-gateway.rule={{ host_rule(uniflot_gateway_host, uniflot_gateway_path_prefix) }}
+      - traefik.http.routers.{{ rp }}-gateway.entrypoints={{ ep_main }}
+      - traefik.http.routers.{{ rp }}-gateway.priority={{ prio }}
+      - traefik.http.services.{{ rp }}-gateway.loadbalancer.server.port=8080
+{% if uniflot_traefik_tls | bool %}
+      - traefik.http.routers.{{ rp }}-gateway.tls=true
+{% if cert | length > 0 %}
+      - traefik.http.routers.{{ rp }}-gateway.tls.certresolver={{ cert }}
+{% endif %}
+{% if uniflot_traefik_redirect_https | bool %}
+      - traefik.http.routers.{{ rp }}-gateway-http.rule={{ host_rule(uniflot_gateway_host, uniflot_gateway_path_prefix) }}
+      - traefik.http.routers.{{ rp }}-gateway-http.entrypoints={{ ep_http }}
+      - traefik.http.routers.{{ rp }}-gateway-http.middlewares={{ rp }}-https-redirect
+      - traefik.http.routers.{{ rp }}-gateway-http.service={{ rp }}-gateway
+{% endif %}
+{% endif %}
+{% if gateway_mw | length > 0 %}
+      - traefik.http.routers.{{ rp }}-gateway.middlewares={{ gateway_mw }}
+{% endif %}
+{% if uniflot_mcp_expose | bool %}
+{% set mcp_host = uniflot_mcp_host if (uniflot_mcp_host | length > 0) else uniflot_gateway_host %}
+      # MCP exposed via gateway (/mcp) — optional dedicated Host / PathPrefix router
+      - traefik.http.routers.{{ rp }}-mcp.rule={{ host_rule(mcp_host, uniflot_mcp_path_prefix) }}
+      - traefik.http.routers.{{ rp }}-mcp.entrypoints={{ ep_main }}
+      - traefik.http.routers.{{ rp }}-mcp.priority={{ (prio | int) + 5 }}
+      - traefik.http.routers.{{ rp }}-mcp.service={{ rp }}-gateway
+{% if uniflot_traefik_tls | bool %}
+      - traefik.http.routers.{{ rp }}-mcp.tls=true
+{% if cert | length > 0 %}
+      - traefik.http.routers.{{ rp }}-mcp.tls.certresolver={{ cert }}
+{% endif %}
+{% endif %}
+{% if mcp_mw | length > 0 %}
+      - traefik.http.routers.{{ rp }}-mcp.middlewares={{ mcp_mw }}
+{% endif %}
+{% endif %}
+{% endif %}
+
+  console:
+{% if uniflot_build_images | bool %}
+    build:
+      context: {{ src }}/console
+      args:
+        NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE}
+{% endif %}
+    image: {{ uniflot_console_image }}
+    restart: unless-stopped
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE}
+      HOST: 0.0.0.0
+      PORT: "{{ uniflot_console_port }}"
+{% if uniflot_publish_host_ports | bool %}
+    ports:
+      - "{{ uniflot_console_port }}:{{ uniflot_console_port }}"
+{% endif %}
+    networks:
+      - uniflot_internal
+{% if uniflot_traefik_enabled | bool %}
+      - traefik
+{% endif %}
+{% if uniflot_traefik_enabled | bool %}
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network={{ uniflot_traefik_network }}
+      - traefik.http.routers.{{ rp }}-console.rule={{ host_rule(uniflot_console_host, uniflot_console_path_prefix) }}
+      - traefik.http.routers.{{ rp }}-console.entrypoints={{ ep_main }}
+      - traefik.http.routers.{{ rp }}-console.priority={{ prio }}
+      - traefik.http.services.{{ rp }}-console.loadbalancer.server.port={{ uniflot_console_port }}
+{% if uniflot_traefik_tls | bool %}
+      - traefik.http.routers.{{ rp }}-console.tls=true
+{% if cert | length > 0 %}
+      - traefik.http.routers.{{ rp }}-console.tls.certresolver={{ cert }}
+{% endif %}
+{% if uniflot_traefik_redirect_https | bool %}
+      - traefik.http.routers.{{ rp }}-console-http.rule={{ host_rule(uniflot_console_host, uniflot_console_path_prefix) }}
+      - traefik.http.routers.{{ rp }}-console-http.entrypoints={{ ep_http }}
+      - traefik.http.routers.{{ rp }}-console-http.middlewares={{ rp }}-https-redirect
+      - traefik.http.routers.{{ rp }}-console-http.service={{ rp }}-console
+{% endif %}
+{% endif %}
+{% if console_mw | length > 0 %}
+      - traefik.http.routers.{{ rp }}-console.middlewares={{ console_mw }}
+{% endif %}
+{% endif %}
+
+networks:
+  uniflot_internal:
+    driver: bridge
+{% if uniflot_traefik_enabled | bool %}
+  traefik:
+    name: {{ uniflot_traefik_network }}
+    external: {{ uniflot_traefik_network_external | bool | ternary('true', 'false') }}
+{% endif %}
+
+volumes:
+  uniflot_pg:

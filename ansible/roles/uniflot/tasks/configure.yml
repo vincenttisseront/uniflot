@@ -1,0 +1,29 @@
+---
+- name: Build DATABASE_URL when not provided
+  ansible.builtin.set_fact:
+    uniflot_database_url_effective: >-
+      {{ uniflot_database_url
+         if (uniflot_database_url | length > 0)
+         else ('postgres://'
+               + uniflot_postgres_user + ':'
+               + uniflot_postgres_password + '@postgres:5432/'
+               + uniflot_postgres_db
+               + '?sslmode=' + uniflot_postgres_sslmode) }}
+
+- name: Render Uniflot environment file
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ uniflot_deploy_root }}/{{ uniflot_env_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  notify: Restart Uniflot stack
+
+- name: Render deploy Compose file (Traefik labels + services)
+  ansible.builtin.template:
+    src: compose.deploy.yaml.j2
+    dest: "{{ uniflot_deploy_root }}/{{ uniflot_compose_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart Uniflot stack

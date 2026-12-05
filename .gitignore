@@ -1,5 +1,7 @@
 .env
 .secrets/
+ansible/inventory/**/*.vault.yml
+!ansible/inventory/**/*.vault.yml.example
 *.exe
 bin/
 dist/

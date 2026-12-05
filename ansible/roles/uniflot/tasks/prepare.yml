@@ -1,0 +1,47 @@
+---
+- name: Ensure deploy root exists
+  ansible.builtin.file:
+    path: "{{ uniflot_deploy_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Sync Uniflot repository to deploy host
+  when: uniflot_sync_repo | bool
+  block:
+    - name: Ensure git is installed
+      ansible.builtin.apt:
+        name: git
+        state: present
+
+    - name: Clone or update Uniflot source
+      ansible.builtin.git:
+        repo: "{{ uniflot_repo_url }}"
+        dest: "{{ uniflot_repo_dest }}"
+        version: "{{ uniflot_repo_version }}"
+        force: false
+        update: true
+      register: uniflot_git_sync
+
+- name: Ensure Traefik Docker network exists (external attach only)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - network
+      - inspect
+      - "{{ uniflot_traefik_network }}"
+  register: uniflot_traefik_net
+  changed_when: false
+  failed_when: false
+  when: uniflot_traefik_enabled | bool
+
+- name: Fail if Traefik network is missing
+  ansible.builtin.fail:
+    msg: >-
+      Docker network '{{ uniflot_traefik_network }}' not found.
+      Create it (or attach Traefik to that network) before deploying Uniflot.
+      This playbook does not install or manage Traefik.
+  when:
+    - uniflot_traefik_enabled | bool
+    - uniflot_traefik_net.rc != 0
