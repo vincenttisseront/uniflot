@@ -19,7 +19,7 @@
 
     <form v-if="showCreate && !readOnly" class="panel" @submit.prevent="createKey">
       <h2>Créer une clé</h2>
-      <KeyFields v-model="form" />
+      <KeyFields v-model="form" :catalog="scopeCatalog" />
       <button class="btn btn-primary" type="submit" :disabled="busy">Créer</button>
       <p v-if="createdOnce" class="warn">Valeur secrète (affichée une seule fois) : <code class="mono">{{ createdOnce }}</code></p>
     </form>
@@ -77,7 +77,7 @@
       <form method="dialog" class="dlg" @submit.prevent="saveEdit">
         <h2 id="edit-title">Modifier la clé</h2>
         <p v-if="editing" class="muted">{{ editing.label }} · empreinte <code class="mono">{{ editing.fingerprint }}</code></p>
-        <KeyFields v-model="editForm" />
+        <KeyFields v-model="editForm" :catalog="scopeCatalog" />
         <div class="dlg-actions">
           <button class="btn" type="button" @click="closeEdit">Annuler</button>
           <button class="btn btn-primary" type="submit" :disabled="busy">Enregistrer</button>
@@ -137,14 +137,41 @@
 <script setup lang="ts">
 const KeyFields = defineComponent({
   name: 'KeyFields',
-  props: { modelValue: { type: Object, required: true } },
+  props: {
+    modelValue: { type: Object, required: true },
+    catalog: { type: Object, required: true },
+  },
   emits: ['update:modelValue'],
   setup(props, { emit }) {
     const model = computed({
       get: () => props.modelValue as any,
       set: (value) => emit('update:modelValue', value),
     })
-    return { model }
+    const customIp = ref('')
+    const customModel = ref('')
+    const customTool = ref('')
+
+    function selectedSet(csv: string) {
+      return new Set(String(csv || '').split(',').map((x) => x.trim()).filter(Boolean))
+    }
+    function toggleCsv(field: string, value: string) {
+      const set = selectedSet(model.value[field])
+      if (set.has(value)) set.delete(value)
+      else set.add(value)
+      model.value[field] = [...set].join(', ')
+    }
+    function isOn(field: string, value: string) {
+      return selectedSet(model.value[field]).has(value)
+    }
+    function addCustom(field: 'models' | 'tools' | 'cidrs', raw: string, clear: () => void) {
+      const v = raw.trim()
+      if (!v) return
+      const set = selectedSet(model.value[field])
+      set.add(v)
+      model.value[field] = [...set].join(', ')
+      clear()
+    }
+    return { model, customIp, customModel, customTool, toggleCsv, isOn, addCustom }
   },
   template: `
     <div class="form-grid">
@@ -158,12 +185,54 @@ const KeyFields = defineComponent({
         </select>
       </label>
       <label class="field"><span>Quota RPM (0 = illimité)</span><input v-model.number="model.rpm_limit" type="number" min="0" /></label>
-      <label class="field"><span>Modèles autorisés (virgules)</span><input v-model="model.models" placeholder="ex: code, redaction:latest" /></label>
       <label class="field"><span>Groupes capacité (virgules)</span><input v-model="model.groups" placeholder="ex: gpu-a, gpu-b" /></label>
       <label class="field"><span>Services MCP (virgules)</span><input v-model="model.services" placeholder="ex: demo-readonly, alpha" /></label>
-      <label class="field"><span>Tools MCP (virgules)</span><input v-model="model.tools" placeholder="ex: demo_info, alpha.demo_info" /></label>
-      <label class="field"><span>IPs / CIDR autorisés</span><input v-model="model.cidrs" placeholder="ex: 127.0.0.1, 10.0.0.0/24" /></label>
       <label class="field"><span>Fenêtres UTC</span><input v-model="model.windows" placeholder="ex: mon-fri@08:00-18:00, sat@09:00-12:00" /></label>
+    </div>
+
+    <!-- #19 — matrice scopes visuelle (modèles / tools / IP) -->
+    <div class="scopes-matrix" role="group" aria-label="Matrice des scopes">
+      <div class="scope-col">
+        <h3>Modèles</h3>
+        <div class="scope-grid">
+          <label v-for="m in catalog.models" :key="'m-' + m" class="scope-cell">
+            <input type="checkbox" :checked="isOn('models', m)" @change="toggleCsv('models', m)" />
+            <span class="mono">{{ m }}</span>
+          </label>
+          <p v-if="!catalog.models.length" class="muted tiny">Catalogue vide — saisie libre ci-dessous.</p>
+        </div>
+        <div class="scope-add">
+          <input v-model="customModel" type="text" placeholder="modèle…" @keydown.enter.prevent="addCustom('models', customModel, () => customModel = '')" />
+          <button class="btn" type="button" @click="addCustom('models', customModel, () => customModel = '')">Ajouter</button>
+        </div>
+      </div>
+      <div class="scope-col">
+        <h3>Tools MCP</h3>
+        <div class="scope-grid">
+          <label v-for="t in catalog.tools" :key="'t-' + t" class="scope-cell">
+            <input type="checkbox" :checked="isOn('tools', t)" @change="toggleCsv('tools', t)" />
+            <span class="mono">{{ t }}</span>
+          </label>
+          <p v-if="!catalog.tools.length" class="muted tiny">Aucun outil listé — saisie libre.</p>
+        </div>
+        <div class="scope-add">
+          <input v-model="customTool" type="text" placeholder="tool…" @keydown.enter.prevent="addCustom('tools', customTool, () => customTool = '')" />
+          <button class="btn" type="button" @click="addCustom('tools', customTool, () => customTool = '')">Ajouter</button>
+        </div>
+      </div>
+      <div class="scope-col">
+        <h3>IP / CIDR</h3>
+        <div class="scope-grid">
+          <label v-for="ip in catalog.ips" :key="'ip-' + ip" class="scope-cell">
+            <input type="checkbox" :checked="isOn('cidrs', ip)" @change="toggleCsv('cidrs', ip)" />
+            <span class="mono">{{ ip }}</span>
+          </label>
+        </div>
+        <div class="scope-add">
+          <input v-model="customIp" type="text" placeholder="10.0.0.0/24" @keydown.enter.prevent="addCustom('cidrs', customIp, () => customIp = '')" />
+          <button class="btn" type="button" @click="addCustom('cidrs', customIp, () => customIp = '')">Ajouter</button>
+        </div>
+      </div>
     </div>
   `,
 })
@@ -187,6 +256,11 @@ const dlg = ref<HTMLDialogElement | null>(null)
 const editDlg = ref<HTMLDialogElement | null>(null)
 const backupMsg = ref('')
 const mappingForm = reactive({ group_name: '', role: 'operateur' })
+const scopeCatalog = reactive<{ models: string[]; tools: string[]; ips: string[] }>({
+  models: [],
+  tools: [],
+  ips: ['127.0.0.1', '::1', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
+})
 
 const filtered = computed(() => {
   const s = q.value.trim().toLowerCase()
@@ -258,6 +332,49 @@ function shortDate(v: string) {
   return new Date(v).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })
 }
 
+async function loadScopeCatalog() {
+  try {
+    const modelsRes = await api<{ models?: Array<{ public_name?: string; id?: string; name?: string }> }>('/api/admin/models')
+    const names = (modelsRes.models || [])
+      .map((m) => m.public_name || m.id || m.name || '')
+      .filter(Boolean)
+    scopeCatalog.models = [...new Set(names)].sort()
+  } catch {
+    try {
+      const chat = await api<{ models?: Array<{ id: string }> }>('/api/admin/chat/models')
+      scopeCatalog.models = [...new Set((chat.models || []).map((m) => m.id).filter(Boolean))].sort()
+    } catch {
+      /* optional */
+    }
+  }
+  try {
+    const mcp = await api<{ services?: Array<{ name: string; tools?: Array<{ name: string }> }> }>('/api/admin/mcp?refresh=1')
+    const tools: string[] = []
+    for (const s of mcp.services || []) {
+      for (const t of s.tools || []) {
+        if (t.name) tools.push(t.name.includes('.') ? t.name : `${s.name}.${t.name}`)
+      }
+    }
+    scopeCatalog.tools = [...new Set(tools)].sort()
+  } catch {
+    /* optional */
+  }
+  // Merge values already on keys so existing scopes remain checkable.
+  for (const k of keys.value) {
+    for (const m of k.allowed_models || []) {
+      if (m && !scopeCatalog.models.includes(m)) scopeCatalog.models.push(m)
+    }
+    for (const t of k.allowed_tools || []) {
+      if (t && !scopeCatalog.tools.includes(t)) scopeCatalog.tools.push(t)
+    }
+    for (const ip of k.allowed_cidrs || []) {
+      if (ip && !scopeCatalog.ips.includes(ip)) scopeCatalog.ips.push(ip)
+    }
+  }
+  scopeCatalog.models.sort()
+  scopeCatalog.tools.sort()
+}
+
 async function refresh() {
   try {
     const path = role.value === 'administrateur' ? '/api/admin/keys' : '/api/admin/keys-readonly'
@@ -268,12 +385,14 @@ async function refresh() {
       mappings.value = mappingRes.mappings || []
     }
     error.value = ''
+    await loadScopeCatalog()
   } catch (e: any) {
     // Fallback if role not yet hydrated as admin.
     try {
       const res = await api<{ keys: any[] }>('/api/admin/keys-readonly')
       keys.value = res.keys || []
       error.value = ''
+      await loadScopeCatalog()
     } catch (e2: any) {
       error.value = e2.message || e.message
     }
@@ -433,4 +552,75 @@ h2 { margin: 0 0 12px; font-size: 1.05rem; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .mapping-grid { display: grid; grid-template-columns: 2fr 1fr auto; gap: 12px; align-items: end; margin-bottom: 16px; }
 select { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); }
+
+/* #19 scopes matrix */
+.scopes-matrix {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  background:
+    repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 23px,
+      color-mix(in srgb, var(--accent-cyan) 10%, transparent) 23px,
+      color-mix(in srgb, var(--accent-cyan) 10%, transparent) 24px
+    ),
+    color-mix(in srgb, var(--accent-cyan) 4%, var(--surface));
+}
+.scope-col h3 {
+  margin: 0 0 8px;
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.scope-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow: auto;
+  margin-bottom: 8px;
+  padding: 4px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+}
+.scope-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  margin: 0;
+  cursor: pointer;
+  border-left: 2px solid transparent;
+}
+.scope-cell:hover {
+  background: color-mix(in srgb, var(--accent-cyan) 8%, var(--surface-raised));
+}
+.scope-cell:has(input:checked) {
+  border-left-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface-raised));
+}
+.scope-add {
+  display: flex;
+  gap: 6px;
+}
+.scope-add input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+.tiny { font-size: 0.82rem; margin: 6px; }
+@media (max-width: 900px) {
+  .scopes-matrix { grid-template-columns: 1fr; }
+}
 </style>

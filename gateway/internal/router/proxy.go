@@ -328,8 +328,9 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	latencyMs := int(time.Since(started).Milliseconds())
 	p.recordCanaryOutcome(r.Context(), meta.Model, canaryHit, cand, corrID, resp.StatusCode, latencyMs, "")
 	// Shadow never blocks the client path; duplicate after primary status is known.
+	shadowHit := false
 	if p.Traffic != nil {
-		p.Traffic.MaybeShadow(r.Context(), p.HTTP, meta.Model, path, trimmedBody, svc, resp.StatusCode, latencyMs, corrID)
+		shadowHit = p.Traffic.MaybeShadow(r.Context(), p.HTTP, meta.Model, path, trimmedBody, svc, resp.StatusCode, latencyMs, corrID)
 		p.Traffic.MaybeDualPathCanary(r.Context(), p.HTTP, meta.Model, path, trimmedBody, svc, resp.StatusCode, latencyMs, corrID, canaryHit)
 	}
 
@@ -349,6 +350,9 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	w.Header().Set("X-Uniflot-Stream", streamModeHeader(streamPol))
 	if canaryHit {
 		w.Header().Set("X-Uniflot-Canary", "1")
+	}
+	if shadowHit {
+		w.Header().Set("X-Uniflot-Shadow", "1")
 	}
 	observed := metrics.NewObservedReader(resp.Body)
 

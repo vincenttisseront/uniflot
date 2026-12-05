@@ -1636,6 +1636,7 @@ func (a *API) handleMCPDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleChatModels lists chat-compatible models using the same catalogue/rights as the API (fleet for admin demo).
+// Lot 24: each model exposes vision / MCP capability hints for the editorial selector.
 func (a *API) handleChatModels(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1651,9 +1652,17 @@ func (a *API) handleChatModels(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"catalogue indisponible"}`, http.StatusInternalServerError)
 		return
 	}
+	mcpAvailable := false
+	if a.Store != nil {
+		if mcpSvc, err := a.Store.ListMCPServices(r.Context()); err == nil && len(mcpSvc) > 0 {
+			mcpAvailable = true
+		}
+	}
 	type item struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Vision bool   `json:"vision"`
+		MCP    bool   `json:"mcp"`
 	}
 	out := make([]item, 0, len(models))
 	for _, m := range models {
@@ -1671,13 +1680,19 @@ func (a *API) handleChatModels(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(strings.ToLower(m.PublicName), "embed") {
 			continue
 		}
-		out = append(out, item{ID: m.PublicName, Name: m.PublicName})
+		out = append(out, item{
+			ID:     m.PublicName,
+			Name:   m.PublicName,
+			Vision: router.ModelSupportsVision(nil, m.PublicName),
+			MCP:    mcpAvailable,
+		})
 	}
 	writeJSON(w, map[string]any{
 		"models":      out,
 		"environment": a.EnvLabel,
 		"persistence": "aucune — conversations non conservées côté serveur par défaut",
-		"mcp_tools":   false,
+		"mcp_tools":   false, // console chat never auto-attaches MCP tools
+		"mcp_fleet":   mcpAvailable,
 	})
 }
 

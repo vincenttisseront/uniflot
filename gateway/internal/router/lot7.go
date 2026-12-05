@@ -122,29 +122,31 @@ func (t *Traffic) RecordCanary(ctx context.Context, o store.CanaryOutcome) {
 	}
 }
 
-// MaybeShadow fires a background duplicate request; the client never sees it.
-func (t *Traffic) MaybeShadow(ctx context.Context, client *http.Client, publicModel, path string, body []byte, primary store.Service, primaryStatus, primaryLatencyMs int, correlationID string) {
+// MaybeShadow fires a background duplicate request; the client never sees the
+// shadow response. Returns true when a shadow request was scheduled (lot 24).
+func (t *Traffic) MaybeShadow(ctx context.Context, client *http.Client, publicModel, path string, body []byte, primary store.Service, primaryStatus, primaryLatencyMs int, correlationID string) bool {
 	if t == nil || t.Store == nil || client == nil {
-		return
+		return false
 	}
 	route, ok, err := t.Store.GetShadowRoute(ctx, publicModel)
 	if err != nil || !ok || !route.Enabled || route.Percent <= 0 {
-		return
+		return false
 	}
 	if route.CandidateServiceID == "" || route.CandidateServiceID == primary.ID {
-		return
+		return false
 	}
 	if !t.sample(route.Percent) {
-		return
+		return false
 	}
 	cand, err := t.Store.GetService(ctx, route.CandidateServiceID)
 	if err != nil {
-		return
+		return false
 	}
 	upstream := t.shadowUpstream(ctx, publicModel, cand.ID)
 	shadowCtx := context.WithoutCancel(ctx)
 	payload := append([]byte(nil), body...)
 	go t.runShadow(shadowCtx, client, publicModel, path, payload, upstream, primary, cand, primaryStatus, primaryLatencyMs, correlationID)
+	return true
 }
 
 func (t *Traffic) shadowUpstream(ctx context.Context, publicModel, serviceID string) string {

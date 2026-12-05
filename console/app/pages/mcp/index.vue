@@ -1,6 +1,6 @@
 <template>
   <div>
-    <h1>Services MCP</h1>
+    <h1 class="display">Services MCP</h1>
     <p class="meta">
       Dernière actualisation : {{ formatTime(data?.refreshed_at) }}
       · Protocole testé : <span class="mono">{{ data?.protocol_tested }}</span>
@@ -24,58 +24,67 @@
     </div>
     <p v-if="error" class="error-box">{{ error }}</p>
 
-    <div class="panel table-wrap">
-      <table class="table">
-        <thead>
-          <tr>
-            <th>Service</th>
-            <th>Adresse cliente</th>
-            <th>Version</th>
-            <th>Joignable</th>
-            <th>Breaker</th>
-            <th>Outils (selon droits clients)</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="s in data?.services || []" :key="s.service_id">
-            <td>
-              <NuxtLink :to="`/mcp/${s.name}`" class="mono">{{ s.name }}</NuxtLink>
-            </td>
-            <td>
-              <code class="mono url">{{ s.client_url }}</code>
-              <button class="btn btn-copy" type="button" @click="copy(s.client_url)">Copier</button>
-            </td>
-            <td class="mono">{{ s.protocol_version }}</td>
-            <td>
-              <span class="badge" :class="s.reachable ? 'badge-ok' : 'badge-err'">
-                {{ s.reachable ? 'Service joignable' : s.health_label }}
-              </span>
-              <div class="hint">Distinct de « appel autorisé » (droits de la clé cliente).</div>
-            </td>
-            <td>
-              <span class="badge" :class="s.breaker_open ? 'badge-err' : 'badge-ok'">
-                {{ s.breaker_open ? 'Ouvert' : 'Fermé' }}
-              </span>
-              <div class="hint">Échecs consécutifs : {{ s.consecutive_failures }}</div>
-              <div class="hint" v-if="s.suspended_until">Jusqu’à {{ formatTime(s.suspended_until) }}</div>
-            </td>
-            <td>
-              <ul v-if="s.tools?.length" class="tools">
-                <li v-for="t in s.tools" :key="t.name">
-                  <span class="mono">{{ t.name }}</span>
-                  <span v-if="t.read_only" class="badge badge-ok">lecture seule</span>
-                  — {{ t.description }}
-                </li>
-              </ul>
-              <p v-else class="hint">{{ s.tools_note }}</p>
-            </td>
-          </tr>
-          <tr v-if="!(data?.services?.length)">
-            <td colspan="6">Aucun service MCP enregistré.</td>
-          </tr>
-        </tbody>
-      </table>
+    <!-- Service summary strip (not the primary interaction unit) -->
+    <div class="svc-strip" v-if="data?.services?.length">
+      <div v-for="s in data.services" :key="s.service_id" class="svc-chip">
+        <NuxtLink :to="`/mcp/${s.name}`" class="mono">{{ s.name }}</NuxtLink>
+        <span class="badge" :class="s.reachable ? 'badge-ok' : 'badge-err'">
+          {{ s.reachable ? 'Joignable' : s.health_label }}
+        </span>
+        <span class="badge" :class="s.breaker_open ? 'badge-err' : 'badge-ok'">
+          Breaker {{ s.breaker_open ? 'ouvert' : 'fermé' }}
+        </span>
+      </div>
     </div>
+
+    <!-- #20 — catalogue MCP interactif : tool = unité d’action (cartes OK) -->
+    <section class="catalog" aria-labelledby="mcp-catalog-title">
+      <h2 id="mcp-catalog-title">Catalogue d’outils</h2>
+      <p class="hint">Chaque carte est un outil — action unitaire (copier le nom, ouvrir le service).</p>
+
+      <div v-if="toolCards.length" class="tool-grid">
+        <article
+          v-for="t in toolCards"
+          :key="t.key"
+          class="tool-card"
+          :class="{ active: activeTool === t.key, 'read-only': t.read_only }"
+          @click="selectTool(t)"
+          @keydown.enter.prevent="selectTool(t)"
+          tabindex="0"
+          role="button"
+          :aria-pressed="activeTool === t.key ? 'true' : 'false'"
+        >
+          <header class="tool-head">
+            <h3 class="mono">{{ t.name }}</h3>
+            <span v-if="t.read_only" class="badge badge-ok">lecture seule</span>
+          </header>
+          <p class="tool-desc">{{ t.description || 'Sans description.' }}</p>
+          <footer class="tool-foot">
+            <span class="svc mono">{{ t.service }}</span>
+            <div class="tool-actions" @click.stop>
+              <button class="btn btn-copy" type="button" @click="copy(t.name)">Copier le nom</button>
+              <NuxtLink class="btn" :to="`/mcp/${t.service}`">Service</NuxtLink>
+            </div>
+          </footer>
+          <div v-if="activeTool === t.key" class="tool-panel" @click.stop>
+            <p class="mono invoke">outil <strong>{{ t.name }}</strong> · service <strong>{{ t.service }}</strong></p>
+            <p class="hint">Unité d’action ACL : autorisez ce nom dans les scopes clé cliente.</p>
+            <div class="tool-actions">
+              <button class="btn btn-primary" type="button" @click="copy(t.aclName)">Copier pour ACL</button>
+              <button class="btn" type="button" @click="copy(t.client_url)">Copier URL cliente</button>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <div v-else class="panel empty-catalog">
+        <p v-if="busy">Chargement des outils…</p>
+        <p v-else-if="data?.services?.length">
+          Aucun outil listé. Rafraîchissez la liste des outils, ou vérifiez les droits / breaker.
+        </p>
+        <p v-else>Aucun service MCP enregistré.</p>
+      </div>
+    </section>
   </div>
 </template>
 
@@ -105,11 +114,44 @@ type McpList = {
   tools_on_refresh: string
   services: McpRow[]
 }
+type ToolCard = {
+  key: string
+  name: string
+  description: string
+  read_only: boolean
+  service: string
+  client_url: string
+  aclName: string
+}
 
 const { api } = useApi()
 const data = ref<McpList | null>(null)
 const busy = ref(false)
 const error = ref('')
+const activeTool = ref('')
+
+const toolCards = computed<ToolCard[]>(() => {
+  const out: ToolCard[] = []
+  for (const s of data.value?.services || []) {
+    for (const t of s.tools || []) {
+      const aclName = t.name.includes('.') ? t.name : `${s.name}.${t.name}`
+      out.push({
+        key: `${s.name}::${t.name}`,
+        name: t.name,
+        description: t.description,
+        read_only: t.read_only,
+        service: s.name,
+        client_url: s.client_url,
+        aclName,
+      })
+    }
+  }
+  return out
+})
+
+function selectTool(t: ToolCard) {
+  activeTool.value = activeTool.value === t.key ? '' : t.key
+}
 
 async function load(withTools: boolean) {
   busy.value = true
@@ -145,14 +187,117 @@ onMounted(() => load(true))
 </script>
 
 <style scoped>
-.meta { color: var(--muted); margin-top: -8px; }
+.display { font-family: var(--font-display); font-size: 1.75rem; margin: 0 0 4px; }
+.meta { color: var(--muted); margin-top: 0; }
 .note { color: var(--muted); font-size: 0.92rem; }
 .fleet-box { margin: var(--space-4) 0; }
 .fleet-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
 .filters { display: flex; gap: var(--space-2); margin: var(--space-4) 0; flex-wrap: wrap; }
 .url { word-break: break-all; }
-.btn-copy { margin-left: 8px; padding: 4px 8px; font-size: 0.85rem; }
+.btn-copy { padding: 4px 8px; font-size: 0.85rem; }
 .hint { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
-.tools { margin: 0; padding-left: 1.1rem; }
-.table-wrap { overflow-x: auto; }
+
+.svc-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: var(--space-4);
+}
+.svc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  font-size: 0.9rem;
+}
+
+.catalog h2 {
+  margin: 0 0 4px;
+  font-size: 1.1rem;
+}
+
+.tool-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.tool-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-left: 3px solid color-mix(in srgb, var(--accent-cyan) 55%, var(--border));
+  background: var(--surface-raised);
+  cursor: pointer;
+  transition: border-color 0.2s ease, transform 0.2s ease;
+  animation: tool-rise 0.4s ease-out both;
+}
+.tool-card:nth-child(2) { animation-delay: 0.04s; }
+.tool-card:nth-child(3) { animation-delay: 0.08s; }
+.tool-card:nth-child(4) { animation-delay: 0.12s; }
+.tool-card:nth-child(5) { animation-delay: 0.16s; }
+.tool-card:hover {
+  border-color: color-mix(in srgb, var(--accent-cyan) 40%, var(--border));
+  transform: translateY(-1px);
+}
+.tool-card.active {
+  border-color: var(--accent);
+  border-left-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface-raised));
+}
+.tool-card.read-only {
+  border-left-color: var(--ok);
+}
+.tool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tool-head h3 {
+  margin: 0;
+  font-size: 0.98rem;
+  word-break: break-all;
+}
+.tool-desc {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  flex: 1;
+}
+.tool-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.svc { font-size: 0.8rem; color: var(--muted); }
+.tool-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.tool-panel {
+  margin-top: 4px;
+  padding-top: var(--space-3);
+  border-top: 1px dashed var(--border);
+  animation: panel-in 0.25s ease-out;
+}
+.invoke { font-size: 0.85rem; margin: 0 0 6px; }
+.empty-catalog { color: var(--muted); }
+
+@keyframes tool-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes panel-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tool-card, .tool-panel { animation: none; }
+  .tool-card:hover { transform: none; }
+}
 </style>
