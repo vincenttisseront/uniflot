@@ -2,6 +2,32 @@
 - name: Flush handlers so compose/env changes apply before up
   ansible.builtin.meta: flush_handlers
 
+- name: Reset Uniflot Docker volumes when uniflot_reset_data=true
+  when: uniflot_reset_data | bool
+  block:
+    - name: docker compose down -v (destructive — wipes Postgres data)
+      ansible.builtin.command:
+        argv:
+          - "{{ uniflot_compose_bin }}"
+          - "{{ uniflot_compose_args }}"
+          - "--project-name"
+          - "{{ uniflot_compose_project_name }}"
+          - "-f"
+          - "{{ uniflot_deploy_root }}/{{ uniflot_compose_file }}"
+          - "down"
+          - "-v"
+          - "--remove-orphans"
+        chdir: "{{ uniflot_deploy_root }}"
+      register: uniflot_reset_down
+      failed_when: false
+      changed_when: uniflot_reset_down.rc == 0
+
+    - name: Remind operator to clear uniflot_reset_data
+      ansible.builtin.debug:
+        msg: >-
+          Volumes wiped. Set uniflot_reset_data=false on the next AWX run
+          to avoid deleting data again.
+
 - name: Build Uniflot images from source
   ansible.builtin.command:
     argv: "{{ _uniflot_compose_base + ['build'] + (['--pull'] if uniflot_pull_images | bool else []) }}"

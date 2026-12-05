@@ -66,15 +66,20 @@ Do **not** require an inventory group named `uniflot` unless you set Extra Varia
 
 ### Troubleshooting: `gateway is unhealthy`
 
-Build OK but `dependency failed to start: container uniflot-gateway-1 is unhealthy`:
+Crash in a few seconds (not a long health timeout) usually means the gateway process exited — almost always **Postgres auth** (`database: …` in logs).
 
-1. On the host: `docker logs uniflot-gateway-1` (look for `database:` / `migrate:` fatals).
-2. Passwords with `$`, `@`, `#` used to break Compose `${…}` remapping — current playbook uses `env_file` only + URL-encodes the DB password.
-3. If you changed `uniflot_postgres_password` after a first failed run, Postgres volume still has the old password:
+1. On the host **right now**:
    ```bash
-   cd /opt/uniflot && docker compose -p uniflot -f compose.deploy.yaml down -v
+   docker logs uniflot-gateway-1
+   docker inspect uniflot-gateway-1 --format '{{.State.Status}} {{.State.ExitCode}}'
    ```
-   Then re-run the AWX job (data wipe).
+2. If you see password / authentication failed: wipe the volume **once**.
+   - On the host:
+     ```bash
+     cd /opt/uniflot && docker compose -p uniflot -f compose.deploy.yaml down -v
+     ```
+   - Or in AWX Extra Vars for **one** run: `uniflot_reset_data: true` (then set it back to `false`).
+3. Sync AWX project to latest `main` and re-run.
 
 ### Minimal Extra Variables (Job Template)
 
@@ -83,6 +88,8 @@ Build OK but `dependency failed to start: container uniflot-gateway-1 is unhealt
 ```yaml
 uniflot_postgres_password: "…"
 uniflot_session_secret: "…"          # long random
+# one-shot only if gateway fails with DB auth after prior attempts:
+# uniflot_reset_data: true
 ```
 
 **Public** (Extra Variables / Survey — required when Traefik labels are on, default):

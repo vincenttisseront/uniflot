@@ -25,6 +25,10 @@ uniflot_build_images: true
 # false by default: local tags (uniflot-*:local) are not on a registry; avoid noisy pull denials
 uniflot_pull_images: false
 uniflot_force_recreate: false
+# Set true ONCE in AWX Extra Vars to wipe Postgres volume (password mismatch after failed deploys).
+# Then set back to false — this deletes Uniflot DB data on the host.
+uniflot_reset_data: false
+
 
 uniflot_gateway_image: uniflot-gateway:local
 uniflot_console_image: uniflot-console:local
