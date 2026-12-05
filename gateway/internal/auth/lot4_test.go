@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,5 +165,29 @@ func TestSessionRoles(t *testing.T) {
 	}
 	if _, ok := a.ParseSession(oidcTok); !ok {
 		t.Fatal("oidc parse")
+	}
+}
+
+func TestBootstrapRequiresLocalAuthAndStore(t *testing.T) {
+	a := &auth.Auth{Secret: []byte("sess"), LocalAuthEnabled: false}
+	if a.NeedsBootstrapAdmin(context.Background()) {
+		t.Fatal("bootstrap must be off when local auth disabled")
+	}
+	_, _, msg, ok := a.BootstrapFirstAdmin(context.Background(), "admin", "password1")
+	if ok || msg == "" {
+		t.Fatalf("expected failure without local auth, ok=%v msg=%q", ok, msg)
+	}
+
+	a.LocalAuthEnabled = true
+	if a.NeedsBootstrapAdmin(context.Background()) {
+		t.Fatal("bootstrap must be off without store")
+	}
+	_, _, msg, ok = a.BootstrapFirstAdmin(context.Background(), "admin", "short")
+	if ok || !strings.Contains(msg, "court") {
+		t.Fatalf("expected short password error, ok=%v msg=%q", ok, msg)
+	}
+	_, _, msg, ok = a.BootstrapFirstAdmin(context.Background(), "admin", "password1")
+	if ok || !strings.Contains(msg, "magasin") {
+		t.Fatalf("expected store missing error, ok=%v msg=%q", ok, msg)
 	}
 }

@@ -988,6 +988,41 @@ func (s *Store) ListLocalUsers(ctx context.Context) ([]LocalUser, error) {
 	return out, rows.Err()
 }
 
+// CountNonEmergencyLocalUsers counts regular local accounts (excludes break-glass emergency).
+func (s *Store) CountNonEmergencyLocalUsers(ctx context.Context) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM local_users WHERE emergency = false
+	`).Scan(&n)
+	return n, err
+}
+
+// InsertBootstrapAdmin creates the first non-emergency local admin atomically.
+// ok=false means bootstrap is no longer available (another admin already exists).
+func (s *Store) InsertBootstrapAdmin(ctx context.Context, u LocalUser) (LocalUser, bool, error) {
+	if u.ID == "" {
+		u.ID = uuid.NewString()
+	}
+	u.Role = RoleAdmin
+	u.Enabled = true
+	u.Emergency = false
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO local_users (id, username, password_hash, role, enabled, emergency)
+		SELECT $1, $2, $3, $4, $5, $6
+		WHERE NOT EXISTS (SELECT 1 FROM local_users WHERE emergency = false)
+		RETURNING id, username, password_hash, role, enabled, emergency, created_at
+	`, u.ID, u.Username, u.PasswordHash, u.Role, u.Enabled, u.Emergency).Scan(
+		&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Enabled, &u.Emergency, &u.CreatedAt,
+	)
+	if err == pgx.ErrNoRows {
+		return LocalUser{}, false, nil
+	}
+	if err != nil {
+		return LocalUser{}, false, err
+	}
+	return u, true, nil
+}
+
 func (s *Store) AddAuditEvent(ctx context.Context, ev AuditEvent) (AuditEvent, error) {
 	if ev.ID == "" {
 		ev.ID = uuid.NewString()

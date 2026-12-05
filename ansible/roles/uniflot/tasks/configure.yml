@@ -1,4 +1,21 @@
 ---
+- name: Enable local auth when OIDC is disabled (first-login admin bootstrap)
+  when:
+    - not (uniflot_oidc_enabled | bool)
+    - uniflot_local_auth_auto | default(true) | bool
+  ansible.builtin.set_fact:
+    uniflot_local_auth_enabled: true
+
+- name: Warn if OIDC and local auth are both disabled
+  when:
+    - not (uniflot_oidc_enabled | bool)
+    - not (uniflot_local_auth_enabled | bool)
+  ansible.builtin.debug:
+    msg: >-
+      OIDC and LOCAL_AUTH are both off — only EMERGENCY_ADMIN_* can sign in.
+      For local-only: set uniflot_oidc_enabled=false (local auth auto-enables)
+      or uniflot_local_auth_enabled=true. Set uniflot_local_auth_auto=false to keep local off.
+
 - name: Warn if uniflot_database_url override is set (common 28P01 cause)
   when: uniflot_database_url | length > 0
   ansible.builtin.debug:

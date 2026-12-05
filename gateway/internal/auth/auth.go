@@ -178,6 +178,61 @@ func (a *Auth) LoginLocal(ctx context.Context, user, password string) (string, S
 	return "", Session{}, "identifiants incorrects", false
 }
 
+// NeedsBootstrapAdmin is true when local auth is on and no regular local user exists yet.
+func (a *Auth) NeedsBootstrapAdmin(ctx context.Context) bool {
+	if a == nil || !a.LocalAuthEnabled || a.Store == nil {
+		return false
+	}
+	n, err := a.Store.CountNonEmergencyLocalUsers(ctx)
+	if err != nil {
+		return false
+	}
+	return n == 0
+}
+
+const MinBootstrapPasswordLen = 8
+
+// BootstrapFirstAdmin creates the first local administrateur and returns a session.
+// Only available when NeedsBootstrapAdmin is true.
+func (a *Auth) BootstrapFirstAdmin(ctx context.Context, username, password string) (string, Session, string, bool) {
+	username = strings.TrimSpace(username)
+	if !a.LocalAuthEnabled {
+		return "", Session{}, "connexion locale désactivée", false
+	}
+	if username == "" {
+		return "", Session{}, "identifiant requis", false
+	}
+	if len(password) < MinBootstrapPasswordLen {
+		return "", Session{}, "mot de passe trop court (8 caractères minimum)", false
+	}
+	if a.Store == nil {
+		return "", Session{}, "magasin indisponible", false
+	}
+	if !a.NeedsBootstrapAdmin(ctx) {
+		return "", Session{}, "un administrateur local existe déjà — utilisez la connexion locale", false
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return "", Session{}, "échec hachage mot de passe", false
+	}
+	u, ok, err := a.Store.InsertBootstrapAdmin(ctx, store.LocalUser{
+		Username:     username,
+		PasswordHash: hash,
+		Role:         store.RoleAdmin,
+		Enabled:      true,
+	})
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") || strings.Contains(err.Error(), "duplicate") {
+			return "", Session{}, "identifiant déjà utilisé", false
+		}
+		return "", Session{}, "échec création administrateur", false
+	}
+	if !ok {
+		return "", Session{}, "un administrateur local existe déjà — utilisez la connexion locale", false
+	}
+	return a.issue(Session{User: u.Username, Role: store.RoleAdmin, Exp: time.Now().Add(12 * time.Hour).Unix(), Via: "local"})
+}
+
 func (a *Auth) IssueOIDCSession(user string, role store.Role) (string, Session, bool) {
 	if role == "" {
 		role = store.RoleChat
