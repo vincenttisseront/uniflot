@@ -10,6 +10,8 @@
                + uniflot_postgres_db
                + '?sslmode=' + uniflot_postgres_sslmode) }}
 
+# No notify/flush here: deploy.yml owns compose up. Notifying "Restart" caused
+# flush_handlers to up before uniflot_reset_data wipe (UNI-42 / 28P01 abort).
 - name: Render Uniflot environment file
   ansible.builtin.template:
     src: env.j2
@@ -17,7 +19,6 @@
     owner: root
     group: root
     mode: "0600"
-  notify: Restart Uniflot stack
 
 - name: Render deploy Compose file (Traefik labels + services)
   ansible.builtin.template:
@@ -26,4 +27,3 @@
     owner: root
     group: root
     mode: "0600"
-  notify: Restart Uniflot stack
