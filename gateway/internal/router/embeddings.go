@@ -97,7 +97,7 @@ func (p *Proxy) HandleOpenAIEmbeddings(w http.ResponseWriter, r *http.Request) {
 	// Embeddings skip sticky KV affinity.
 	live, cand, _, err := p.Selector.AcquireForModelRightsStickyClass(r.Context(), req.Model, rights, "", priority)
 	if err != nil {
-		writeOpenAIRouteError(w, err)
+		p.writeOpenAIRouteError(w, r, err, req.Model)
 		return
 	}
 	defer p.Selector.Fleet.Release(live.ServiceID, live.ID)

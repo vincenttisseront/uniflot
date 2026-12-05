@@ -23,8 +23,10 @@ type Proxy struct {
 	Traffic      *Traffic               // optional: shadow + canary (lot 7/15)
 	Metrics      *metrics.Registry      // optional: TTFT / tokens/s per key (lot 15)
 	OnFleetEvent func(store.AuditEvent) // optional: failover / upstream errors
-	HostNames    func(ctx context.Context, serviceID string) (hostName string, desired store.DesiredState)
-	Cache        *ResponseCache         // optional: semantic response cache (lot 14)
+	// OnModelUnavailable fires when no healthy replica admits traffic (lot 17 webhook).
+	OnModelUnavailable func(ctx context.Context, publicModel string)
+	HostNames          func(ctx context.Context, serviceID string) (hostName string, desired store.DesiredState)
+	Cache              *ResponseCache // optional: semantic response cache (lot 14)
 
 	contextMu        sync.RWMutex
 	contextMode      store.ContextMode
@@ -275,7 +277,7 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	sessionID := r.Header.Get("X-Uniflot-Session")
 	req, cand, canaryHit, sticky, err := p.acquirePrimary(r.Context(), meta.Model, rights, sessionID, priority)
 	if err != nil {
-		writeRouteError(w, err)
+		p.writeRouteError(w, r, err, meta.Model)
 		return
 	}
 	defer p.Selector.Fleet.Release(req.ServiceID, req.ID)
@@ -458,7 +460,7 @@ func (p *Proxy) HandleShow(w http.ResponseWriter, r *http.Request) {
 	rights := rightsFromRequest(r)
 	req, cand, err := p.Selector.AcquireForModelRights(r.Context(), name, rights)
 	if err != nil {
-		writeRouteError(w, err)
+		p.writeRouteError(w, r, err, name)
 		return
 	}
 	defer p.Selector.Fleet.Release(req.ServiceID, req.ID)
@@ -534,12 +536,28 @@ func rightsFromRequest(r *http.Request) ClientRights {
 }
 
 func writeRouteError(w http.ResponseWriter, err error) {
+	writeRouteErrorWithHook(w, err, nil, "")
+}
+
+func (p *Proxy) writeRouteError(w http.ResponseWriter, r *http.Request, err error, publicModel string) {
+	hook := func(model string) {
+		if p != nil && p.OnModelUnavailable != nil {
+			p.OnModelUnavailable(r.Context(), model)
+		}
+	}
+	writeRouteErrorWithHook(w, err, hook, publicModel)
+}
+
+func writeRouteErrorWithHook(w http.ResponseWriter, err error, onUnavailable func(string), publicModel string) {
 	switch err {
 	case ErrModelUnknown:
 		http.Error(w, `{"error":"model not found"}`, http.StatusNotFound)
 	case ErrForbidden:
 		http.Error(w, `{"error":"model not found"}`, http.StatusNotFound) // do not reveal forbidden models
 	case ErrNoReplica:
+		if onUnavailable != nil {
+			onUnavailable(publicModel)
+		}
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, `{"error":"no healthy replica admitting traffic"}`, http.StatusServiceUnavailable)
 	case ErrSaturated, ErrQueueFull:

@@ -120,3 +120,19 @@ Embeddings : déjà `POST /v1/embeddings` → Ollama `/api/embed` (lot 13) ; SDK
 | Modèle inconnu / interdit | 404 | model not found |
 | Clé suspendue | 403 | `suspended_key` |
 | Clé révoquée / invalide | 401 | — |
+
+## Webhooks flotte (lot 17)
+
+Endpoints admin : `GET|POST /api/admin/webhooks`, `GET|PUT|DELETE /api/admin/webhooks/{id}`, `POST …/test`, `GET …/deliveries`.
+
+| Événement | Déclencheur | Payload `data` (indicatif) |
+|---|---|---|
+| `node_drain` | `Fleet.Drain` (admin / remote / sync) | `service_id`, `admission` |
+| `model_unavailable` | 503 `ErrNoReplica` (debounce 30s / modèle) | `model` |
+| `quota_soft` | soft RPM `soft_wait` / `soft_exhausted` (debounce / clé) | `key_id`, `phase`, `rpm_limit` |
+
+Livraison : `POST` JSON `{id,type,created_at,data}` ; en-têtes `X-Uniflot-Event`, `X-Uniflot-Delivery`, `X-Uniflot-Signature: sha256=<hmac>`.
+
+## Presets IDE (lot 17)
+
+One-liner : `OPENAI_BASE_URL=<gateway>/v1` — voir `docs/ide-presets.md` et `presets/{cursor,continue,open-webui}.*`. Admin : `GET /api/admin/ide-presets`.

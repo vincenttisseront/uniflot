@@ -1,0 +1,16 @@
+{
+  "models": [
+    {
+      "title": "Uniflot",
+      "provider": "openai",
+      "model": "code",
+      "apiBase": "http://localhost:8080/v1",
+      "apiKey": "${UNIFLOT_API_KEY}"
+    }
+  ],
+  "notes": [
+    "Merge into ~/.continue/config.json (or Continue UI → Models)",
+    "One-liner: OPENAI_BASE_URL=http://localhost:8080/v1",
+    "Replace model with any public Uniflot catalogue name"
+  ]
+}

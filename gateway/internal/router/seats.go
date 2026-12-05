@@ -52,13 +52,14 @@ type FleetOptions struct {
 
 // Fleet holds in-process seats and admission (single gateway instance V1).
 type Fleet struct {
-	mu          sync.Mutex
-	services    map[string]*serviceRuntime
-	groups      map[string]*groupRuntime
-	opts        FleetOptions
-	vipWaiters  int
+	mu           sync.Mutex
+	services     map[string]*serviceRuntime
+	groups       map[string]*groupRuntime
+	opts         FleetOptions
+	vipWaiters   int
 	batchWaiters int
-	cond        *sync.Cond
+	cond         *sync.Cond
+	OnDrain      func(serviceID string, admission store.AdmissionState) // lot 17 webhooks
 }
 
 func NewFleet() *Fleet {
@@ -131,15 +132,20 @@ func (f *Fleet) BindServiceGroup(serviceID, groupID string) {
 
 func (f *Fleet) Drain(serviceID string) store.AdmissionState {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	rt := f.getOrCreateLocked(serviceID)
 	if len(rt.active) == 0 {
 		rt.admission = store.AdmissionClosed
 	} else {
 		rt.admission = store.AdmissionDraining
 	}
+	adm := rt.admission
+	hook := f.OnDrain
 	f.cond.Broadcast()
-	return rt.admission
+	f.mu.Unlock()
+	if hook != nil {
+		hook(serviceID, adm)
+	}
+	return adm
 }
 
 // WaitUntilIdle blocks until the service has no active requests or the context expires.
