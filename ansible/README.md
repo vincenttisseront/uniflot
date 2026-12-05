@@ -40,12 +40,14 @@ The role can install Docker Engine + Compose plugin (`uniflot_ensure_docker=true
 |---|---|
 | **Name** | `Uniflot deploy (Traefik)` |
 | **Job type** | Run |
-| **Inventory** | Ubuntu hosts in group `uniflot` |
+| **Inventory** | Any Ubuntu host(s) you will deploy to (group name optional) |
 | **Project** | Git project → `https://github.com/vincenttisseront/uniflot.git` (branch/tag as needed) |
 | **Playbook** | `ansible/playbooks/deploy.yml` |
 | **Credentials** | Machine (SSH) + Vault and/or Custom Credential for secrets |
 | **Privilege escalation** | Enable become (sudo) |
-| **Limit** | optional host pattern |
+| **Limit** | **Pick the target host here** (or enable Prompt on launch). Playbook uses `hosts: all` by default so Limit works. |
+
+> If you see `Could not match supplied host pattern, ignoring: uniflot` / `skipping: no hosts matched`, the Job Template Limit did not include a host in group `uniflot`. With current `main`, the playbook targets `all` — set **Limit** to your hostname (or leave empty to run on the whole inventory). Optional extra_var: `uniflot_hosts: uniflot` if you keep an inventory group named `uniflot`.
 | **Verbosity** | 1 recommended for first runs |
 
 > **Role path:** the role lives in `ansible/roles/uniflot`. AWX resolves it via
@@ -53,6 +55,14 @@ The role can install Docker Engine + Compose plugin (`uniflot_ensure_docker=true
 > `{{ playbook_dir }}/../roles/uniflot` reference, and the repo-root `ansible.cfg`
 > (`roles_path = ansible/roles`). If you see `role 'uniflot' was not found`, pull
 > latest `main` and re-sync the AWX project.
+
+### Host selection in AWX
+
+1. Job Template → **Inventory** = inventory containing your Ubuntu host  
+2. **Limit** = hostname (or enable *Prompt on launch* and pick the host)  
+3. Playbook uses `hosts: "{{ uniflot_hosts | default('all') }}"` so Limit applies  
+
+Do **not** require an inventory group named `uniflot` unless you set Extra Variable `uniflot_hosts: uniflot`.
 
 ### Minimal Extra Variables (Job Template)
 
