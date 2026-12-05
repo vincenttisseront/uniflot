@@ -1,7 +1,7 @@
 /** Tracks last successful API refresh for offline / stale banner (#49). */
 export function useStale() {
   const lastOkAt = useState<number | null>('stale-last-ok', () => null)
-  const stale = useState(false, () => false)
+  const stale = useState('stale', () => false)
   const message = useState('stale-msg', () => '')
 
   function markOk() {
