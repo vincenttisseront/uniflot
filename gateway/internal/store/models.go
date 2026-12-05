@@ -177,11 +177,22 @@ type ClientKey struct {
 	RPMLimit        int        `json:"rpm_limit"`
 	AllowedModels   []string   `json:"allowed_models"`
 	AllowedServices []string   `json:"allowed_services"` // MCP services; empty + non-fleet = denied
+	AllowedTools    []string   `json:"allowed_tools"`    // MCP tool names or aliases; empty = allow tools from allowed services
 	AllowedGroups   []string   `json:"allowed_groups"`   // capacity group names / ids for scope=group
+	AllowedCIDRs    []string   `json:"allowed_cidrs"`    // trusted client IPs or CIDR ranges
+	AllowedWindows  []string   `json:"allowed_windows"`  // UTC windows, e.g. mon-fri@08:00-18:00
 	SuspendedAt     *time.Time `json:"suspended_at,omitempty"`
 	RevokedAt       *time.Time `json:"revoked_at,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+type OIDCRoleMapping struct {
+	ID        string    `json:"id"`
+	GroupName string    `json:"group_name"`
+	Role      Role      `json:"role"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type LocalUser struct {

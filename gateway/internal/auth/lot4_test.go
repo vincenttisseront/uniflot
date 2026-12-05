@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
 	"github.com/vincenttisseront/uniflot/gateway/internal/quota"
@@ -68,6 +69,67 @@ func TestSuspendedKeyRefused(t *testing.T) {
 	h(rr, req)
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("want 403 got %d", rr.Code)
+	}
+	if called {
+		t.Fatal("handler must not run")
+	}
+}
+
+func TestKeyIPRestrictionRefused(t *testing.T) {
+	a := &auth.Auth{Secret: []byte("test-secret")}
+	a.SetKeys([]store.ClientKey{{
+		ID: "id-ip", Label: "ip", KeyValue: "ip-key", Scope: store.ScopeFleet,
+		Status: store.KeyActive, AllowedCIDRs: []string{"10.0.0.0/24"},
+	}})
+	called := false
+	h := a.RequireClientKeyQuota(quota.New(), nil, func(w http.ResponseWriter, r *http.Request) {
+		called = true
+	})
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("Authorization", "Bearer ip-key")
+	rr := httptest.NewRecorder()
+	h(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("want 403 got %d", rr.Code)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(rr.Body.Bytes(), &body)
+	if body["kind"] != "ip_forbidden" {
+		t.Fatalf("kind=%v", body["kind"])
+	}
+	if called {
+		t.Fatal("handler must not run")
+	}
+}
+
+func TestKeyScheduleRestrictionRefused(t *testing.T) {
+	a := &auth.Auth{
+		Secret: []byte("test-secret"),
+		Now: func() time.Time {
+			return time.Date(2026, 12, 7, 21, 0, 0, 0, time.UTC) // Monday 21:00 UTC
+		},
+	}
+	a.SetKeys([]store.ClientKey{{
+		ID: "id-win", Label: "window", KeyValue: "window-key", Scope: store.ScopeFleet,
+		Status: store.KeyActive, AllowedWindows: []string{"mon-fri@08:00-18:00"},
+	}})
+	called := false
+	h := a.RequireClientKeyQuota(quota.New(), nil, func(w http.ResponseWriter, r *http.Request) {
+		called = true
+	})
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("Authorization", "Bearer window-key")
+	rr := httptest.NewRecorder()
+	h(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("want 403 got %d", rr.Code)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(rr.Body.Bytes(), &body)
+	if body["kind"] != "schedule_forbidden" {
+		t.Fatalf("kind=%v", body["kind"])
 	}
 	if called {
 		t.Fatal("handler must not run")

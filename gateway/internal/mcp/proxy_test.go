@@ -237,6 +237,10 @@ func TestServiceAllowed(t *testing.T) {
 	if !mcp.ServiceAllowed(fleet, "any") {
 		t.Fatal("fleet should allow")
 	}
+	restrictedFleet := &auth.ClientKeyInfo{Scope: store.ScopeFleet, AllowedServices: []string{"demo-readonly"}}
+	if !mcp.ServiceAllowed(restrictedFleet, "demo-readonly") || mcp.ServiceAllowed(restrictedFleet, "other") {
+		t.Fatal("fleet restrictions should apply when services are listed")
+	}
 	restricted := &auth.ClientKeyInfo{Scope: store.ScopeModels, AllowedServices: []string{"demo-readonly"}}
 	if !mcp.ServiceAllowed(restricted, "demo-readonly") {
 		t.Fatal("explicit allow")
@@ -247,6 +251,22 @@ func TestServiceAllowed(t *testing.T) {
 	none := &auth.ClientKeyInfo{Scope: store.ScopeModels}
 	if mcp.ServiceAllowed(none, "demo-readonly") {
 		t.Fatal("empty services should deny")
+	}
+}
+
+func TestToolAllowed(t *testing.T) {
+	info := &auth.ClientKeyInfo{AllowedTools: []string{"alpha.demo_info", "health_check"}}
+	if !mcp.ToolAllowed(info, "alpha.demo_info") {
+		t.Fatal("alias should allow exact match")
+	}
+	if !mcp.ToolAllowed(info, "health_check") {
+		t.Fatal("raw tool should allow exact match")
+	}
+	if mcp.ToolAllowed(info, "beta.demo_info") {
+		t.Fatal("other alias should be denied")
+	}
+	if mcp.ToolAllowed(info, "dangerous") {
+		t.Fatal("unexpected tool allowed")
 	}
 }
 
@@ -321,6 +341,65 @@ func TestUnifiedFleetCatalogueNamespacesDuplicateToolsAndAuditsCalls(t *testing.
 	}
 	if !strings.Contains(inv.audit[0].ArgsRedacted, "[REDACTED]") {
 		t.Fatalf("expected redacted args, got %s", inv.audit[0].ArgsRedacted)
+	}
+}
+
+func TestUnifiedFleetCatalogueFiltersUnauthorizedTools(t *testing.T) {
+	bin := buildFakeMCP(t)
+	alphaURL := startFakeMCP(t, bin, "alpha", "alpha-token")
+	betaURL := startFakeMCP(t, bin, "beta", "beta-token")
+
+	inv := &memMCP{services: map[string]store.Service{
+		"alpha-id": {
+			ID: "alpha-id", Name: "alpha", Kind: "mcp",
+			BaseURL: alphaURL, AuthHeaderName: "Authorization", AuthHeaderType: "Bearer",
+			UpstreamToken: "alpha-token", Health: store.HealthHealthy,
+		},
+		"beta-id": {
+			ID: "beta-id", Name: "beta", Kind: "mcp",
+			BaseURL: betaURL, AuthHeaderName: "Authorization", AuthHeaderType: "Bearer",
+			UpstreamToken: "beta-token", Health: store.HealthHealthy,
+		},
+	}}
+	proxy := mcp.NewProxy(inv, "")
+	authMw := &auth.DemoAuth{}
+	authMw.SetKeys([]store.ClientKey{{
+		KeyValue: "fleet-key", Label: "fleet", Scope: store.ScopeFleet, AllowedTools: []string{"alpha.demo_info"},
+	}})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp", authMw.RequireClientKey(proxy.Handle))
+	mux.HandleFunc("/mcp/", authMw.RequireClientKey(proxy.Handle))
+
+	listBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(listBody))
+	req.Header.Set("Authorization", "Bearer fleet-key")
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("fleet tools/list: %d %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"name":"alpha.demo_info"`) {
+		t.Fatalf("expected authorized tool, got %s", body)
+	}
+	if strings.Contains(body, `"name":"beta.demo_info"`) {
+		t.Fatalf("unexpected unauthorized tool, got %s", body)
+	}
+
+	callBody, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "beta.demo_info", "arguments": map[string]any{}},
+	})
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(callBody))
+	req2.Header.Set("Authorization", "Bearer fleet-key")
+	req2.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec2, req2)
+	if !strings.Contains(rec2.Body.String(), "non autorisé") {
+		t.Fatalf("expected authorization failure, got %s", rec2.Body.String())
 	}
 }
 

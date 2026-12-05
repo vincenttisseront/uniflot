@@ -30,6 +30,8 @@ func (a *API) mountLot4(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/auth/options", a.handleAuthOptions)
 	mux.HandleFunc("/api/admin/oidc/start", a.handleOIDCStart)
 	mux.HandleFunc("/api/admin/oidc/callback", a.handleOIDCCallback)
+	mux.HandleFunc("/api/admin/oidc/mappings", a.Auth.RequireRoles(a.handleOIDCRoleMappings, adminOnly...))
+	mux.HandleFunc("/api/admin/oidc/mappings/", a.Auth.RequireRoles(a.handleOIDCRoleMappingRoutes, adminOnly...))
 	mux.HandleFunc("/api/admin/logout", a.Auth.RequireSession(a.handleLogout))
 
 	mux.HandleFunc("/api/admin/keys", a.Auth.RequireRoles(a.handleKeys, adminOnly...))
@@ -51,12 +53,13 @@ func (a *API) mountLot4(mux *http.ServeMux) {
 func (a *API) handleAuthOptions(w http.ResponseWriter, r *http.Request) {
 	oidcEnabled := a.OIDC != nil && a.OIDC.Cfg.Enabled
 	writeJSON(w, map[string]any{
-		"local_enabled":   a.Auth.LocalAuthEnabled,
-		"oidc_enabled":    oidcEnabled,
-		"oidc_mock":       oidcEnabled && a.OIDC.Cfg.Mock,
-		"emergency_hint":  "Si la connexion locale est désactivée, utilisez le SSO ou le compte de secours EMERGENCY_ADMIN_* configuré hors Git.",
-		"environment":     a.EnvLabel,
-		"no_default_prod": true,
+		"local_enabled":      a.Auth.LocalAuthEnabled,
+		"oidc_enabled":       oidcEnabled,
+		"oidc_mock":          oidcEnabled && a.OIDC.Cfg.Mock,
+		"oidc_mapping_note":  "Les groupes OIDC peuvent être mappés vers administrateur / operateur / utilisateur_chat dans Applications.",
+		"emergency_hint":     "Si la connexion locale est désactivée, utilisez le SSO ou le compte de secours EMERGENCY_ADMIN_* configuré hors Git.",
+		"environment":        a.EnvLabel,
+		"no_default_prod":    true,
 	})
 }
 
@@ -195,7 +198,10 @@ func publicKey(k store.ClientKey, includeActions bool) map[string]any {
 		"rpm_limit":        k.RPMLimit,
 		"allowed_models":   k.AllowedModels,
 		"allowed_services": k.AllowedServices,
+		"allowed_tools":    k.AllowedTools,
 		"allowed_groups":   k.AllowedGroups,
+		"allowed_cidrs":    k.AllowedCIDRs,
+		"allowed_windows":  k.AllowedWindows,
 		"suspended_at":     k.SuspendedAt,
 		"revoked_at":       k.RevokedAt,
 		"created_at":       k.CreatedAt,
@@ -232,7 +238,10 @@ func (a *API) createKey(w http.ResponseWriter, r *http.Request) {
 		RPMLimit        int      `json:"rpm_limit"`
 		AllowedModels   []string `json:"allowed_models"`
 		AllowedServices []string `json:"allowed_services"`
+		AllowedTools    []string `json:"allowed_tools"`
 		AllowedGroups   []string `json:"allowed_groups"`
+		AllowedCIDRs    []string `json:"allowed_cidrs"`
+		AllowedWindows  []string `json:"allowed_windows"`
 		KeyValue        string   `json:"key_value"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Label == "" {
@@ -251,7 +260,10 @@ func (a *API) createKey(w http.ResponseWriter, r *http.Request) {
 		RPMLimit:        body.RPMLimit,
 		AllowedModels:   body.AllowedModels,
 		AllowedServices: body.AllowedServices,
+		AllowedTools:    body.AllowedTools,
 		AllowedGroups:   body.AllowedGroups,
+		AllowedCIDRs:    body.AllowedCIDRs,
+		AllowedWindows:  body.AllowedWindows,
 	})
 	if err != nil {
 		http.Error(w, `{"error":"échec création"}`, http.StatusInternalServerError)
@@ -308,7 +320,10 @@ func (a *API) patchKey(w http.ResponseWriter, r *http.Request, id string) {
 		RPMLimit        int      `json:"rpm_limit"`
 		AllowedModels   []string `json:"allowed_models"`
 		AllowedServices []string `json:"allowed_services"`
+		AllowedTools    []string `json:"allowed_tools"`
 		AllowedGroups   []string `json:"allowed_groups"`
+		AllowedCIDRs    []string `json:"allowed_cidrs"`
+		AllowedWindows  []string `json:"allowed_windows"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
@@ -327,7 +342,7 @@ func (a *API) patchKey(w http.ResponseWriter, r *http.Request, id string) {
 	if scope == "" {
 		scope = cur.Scope
 	}
-	k, err := a.Store.UpdateClientKeyMeta(r.Context(), id, label, scope, body.RPMLimit, body.AllowedModels, body.AllowedServices, body.AllowedGroups)
+	k, err := a.Store.UpdateClientKeyMeta(r.Context(), id, label, scope, body.RPMLimit, body.AllowedModels, body.AllowedServices, body.AllowedTools, body.AllowedGroups, body.AllowedCIDRs, body.AllowedWindows)
 	if err != nil {
 		http.Error(w, `{"error":"échec mise à jour"}`, http.StatusInternalServerError)
 		return
@@ -468,6 +483,8 @@ func (a *API) handleRefusals(w http.ResponseWriter, r *http.Request) {
 			"queue_full",
 			"suspended_key",
 			"revoked_key",
+			"ip_forbidden",
+			"schedule_forbidden",
 		},
 		"note": "Aucun contenu de conversation ni valeur de clé dans ces exports.",
 	})
@@ -542,6 +559,7 @@ func (a *API) handleBackup(w http.ResponseWriter, r *http.Request) {
 	overrides, _ := a.Store.ListModelOverrides(r.Context())
 	keys, _ := a.Store.ListClientKeys(r.Context())
 	groups, _ := a.Store.ListCapacityGroups(r.Context())
+	mappings, _ := a.Store.ListOIDCRoleMappings(r.Context())
 	users, _ := a.Store.ListLocalUsers(r.Context())
 
 	svcOut := make([]map[string]any, 0, len(services))
@@ -556,8 +574,8 @@ func (a *API) handleBackup(w http.ResponseWriter, r *http.Request) {
 		keyOut = append(keyOut, map[string]any{
 			"id": k.ID, "label": k.Label, "fingerprint": k.Fingerprint,
 			"scope": k.Scope, "status": k.Status, "rpm_limit": k.RPMLimit,
-			"allowed_models": k.AllowedModels, "allowed_services": k.AllowedServices,
-			"allowed_groups": k.AllowedGroups,
+			"allowed_models": k.AllowedModels, "allowed_services": k.AllowedServices, "allowed_tools": k.AllowedTools,
+			"allowed_groups": k.AllowedGroups, "allowed_cidrs": k.AllowedCIDRs, "allowed_windows": k.AllowedWindows,
 			// key_value intentionally omitted
 		})
 	}
@@ -582,6 +600,7 @@ func (a *API) handleBackup(w http.ResponseWriter, r *http.Request) {
 		"fleet_settings":  settings,
 		"overrides":       overrides,
 		"client_keys":     keyOut,
+		"oidc_role_mappings": mappings,
 		"local_users":     userOut,
 		"secrets_policy":  "Jetons amont et valeurs de clés exclus du fichier ; réinjecter via restauration guidée / env.",
 	})
@@ -598,9 +617,10 @@ func (a *API) handleRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var payload struct {
-		FleetSettings *store.FleetSettings         `json:"fleet_settings"`
-		Overrides     []store.ModelRoutingOverride `json:"overrides"`
-		Hosts         []store.Host                 `json:"hosts"`
+		FleetSettings    *store.FleetSettings         `json:"fleet_settings"`
+		Overrides        []store.ModelRoutingOverride `json:"overrides"`
+		Hosts            []store.Host                 `json:"hosts"`
+		OIDCRoleMappings []store.OIDCRoleMapping      `json:"oidc_role_mappings"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		http.Error(w, `{"error":"JSON invalide"}`, http.StatusBadRequest)
@@ -628,6 +648,16 @@ func (a *API) handleRestore(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	restored["hosts"] = len(payload.Hosts)
+	nMappings := 0
+	for _, m := range payload.OIDCRoleMappings {
+		if strings.TrimSpace(m.GroupName) == "" || m.Role == "" {
+			continue
+		}
+		if _, err := a.Store.UpsertOIDCRoleMapping(r.Context(), m); err == nil {
+			nMappings++
+		}
+	}
+	restored["oidc_role_mappings"] = nMappings
 	_, _ = a.Store.AddAuditEvent(r.Context(), store.AuditEvent{
 		Actor: r.Header.Get("X-Uniflot-User"), Role: r.Header.Get("X-Uniflot-Role"),
 		Action: "config_restore", Result: "ok", Detail: "sans secrets",
@@ -649,6 +679,64 @@ func randomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+func (a *API) handleOIDCRoleMappings(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		mappings, err := a.Store.ListOIDCRoleMappings(r.Context())
+		if err != nil {
+			http.Error(w, `{"error":"mappings OIDC indisponibles"}`, http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"mappings": mappings})
+	case http.MethodPost:
+		var body struct {
+			GroupName string `json:"group_name"`
+			Role      string `json:"role"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.GroupName) == "" || strings.TrimSpace(body.Role) == "" {
+			http.Error(w, `{"error":"groupe et rôle requis"}`, http.StatusBadRequest)
+			return
+		}
+		mapping, err := a.Store.UpsertOIDCRoleMapping(r.Context(), store.OIDCRoleMapping{
+			GroupName: body.GroupName,
+			Role:      store.Role(body.Role),
+		})
+		if err != nil {
+			http.Error(w, `{"error":"échec mapping OIDC"}`, http.StatusInternalServerError)
+			return
+		}
+		_, _ = a.Store.AddAuditEvent(r.Context(), store.AuditEvent{
+			Actor: r.Header.Get("X-Uniflot-User"), Role: r.Header.Get("X-Uniflot-Role"),
+			Action: "oidc_mapping_upsert", TargetType: "oidc_group", TargetID: mapping.ID, Result: "ok",
+			Detail: mapping.GroupName + " -> " + string(mapping.Role),
+		})
+		writeJSON(w, mapping)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (a *API) handleOIDCRoleMappingRoutes(w http.ResponseWriter, r *http.Request) {
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/oidc/mappings/"), "/")
+	if id == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodDelete {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := a.Store.DeleteOIDCRoleMapping(r.Context(), id); err != nil {
+		http.Error(w, `{"error":"suppression mapping OIDC impossible"}`, http.StatusInternalServerError)
+		return
+	}
+	_, _ = a.Store.AddAuditEvent(r.Context(), store.AuditEvent{
+		Actor: r.Header.Get("X-Uniflot-User"), Role: r.Header.Get("X-Uniflot-Role"),
+		Action: "oidc_mapping_delete", TargetType: "oidc_group", TargetID: id, Result: "ok",
+	})
+	writeJSON(w, map[string]any{"ok": true})
 }
 
 // EnsureAuthFields extends API with lot4 dependencies.

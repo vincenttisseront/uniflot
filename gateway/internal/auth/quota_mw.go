@@ -35,6 +35,15 @@ func (a *Auth) RequireClientKeyQuota(limiter *quota.Limiter, record RefusalRecor
 			_, _ = w.Write([]byte(`{"error":"clé suspendue","kind":"suspended_key"}`))
 			return
 		}
+		if denied := EvaluateKeyRestrictions(r, &info, a.now()); denied != nil {
+			if record != nil {
+				record(denied.Kind, denied.Err, &info, denied.Status)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(denied.Status)
+			_, _ = w.Write([]byte(`{"error":"` + denied.Err + `","kind":"` + denied.Kind + `"}`))
+			return
+		}
 		if limiter != nil {
 			allowed, retry := limiter.Allow(info.ID, info.RPMLimit)
 			if !allowed {

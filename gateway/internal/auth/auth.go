@@ -30,7 +30,10 @@ type ClientKeyInfo struct {
 	RPMLimit        int
 	AllowedModels   []string
 	AllowedServices []string
+	AllowedTools    []string
 	AllowedGroups   []string
+	AllowedCIDRs    []string
+	AllowedWindows  []string
 }
 
 type keyCtxType struct{}
@@ -62,6 +65,7 @@ type Auth struct {
 	Secret           []byte
 	LocalAuthEnabled bool
 	Store            *store.Store
+	Now              func() time.Time
 
 	// Legacy demo env fallback when DB has no matching user.
 	DemoAdminUser     string
@@ -89,7 +93,10 @@ func (a *Auth) SetKeys(keys []store.ClientKey) {
 			RPMLimit:        k.RPMLimit,
 			AllowedModels:   append([]string{}, k.AllowedModels...),
 			AllowedServices: append([]string{}, k.AllowedServices...),
+			AllowedTools:    append([]string{}, k.AllowedTools...),
 			AllowedGroups:   append([]string{}, k.AllowedGroups...),
+			AllowedCIDRs:    append([]string{}, k.AllowedCIDRs...),
+			AllowedWindows:  append([]string{}, k.AllowedWindows...),
 		}
 	}
 	if a.ClientAPIKey != "" {
@@ -126,6 +133,13 @@ func (a *Auth) ForceKey(keyValue string, info ClientKeyInfo) {
 		a.keys = map[string]ClientKeyInfo{}
 	}
 	a.keys[keyValue] = info
+}
+
+func (a *Auth) now() time.Time {
+	if a != nil && a.Now != nil {
+		return a.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func HashPassword(password string) (string, error) {
@@ -283,6 +297,12 @@ func (a *Auth) RequireClientKey(next http.HandlerFunc) http.HandlerFunc {
 		}
 		if info.Status == store.KeyRevoked {
 			http.Error(w, `{"error":"clé révoquée","kind":"revoked_key"}`, http.StatusUnauthorized)
+			return
+		}
+		if denied := EvaluateKeyRestrictions(r, &info, a.now()); denied != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(denied.Status)
+			_, _ = w.Write([]byte(`{"error":"` + denied.Err + `","kind":"` + denied.Kind + `"}`))
 			return
 		}
 		ctx := ContextWithClientKey(r.Context(), &info)

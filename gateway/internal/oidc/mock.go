@@ -22,12 +22,14 @@ type MockProvider struct {
 
 	mu    sync.Mutex
 	codes map[string]codeEntry
+	tokens map[string]codeEntry
 }
 
 type codeEntry struct {
 	Sub   string
 	Email string
 	Role  string
+	Groups []string
 	Exp   time.Time
 }
 
@@ -38,6 +40,7 @@ func NewMock(issuer, clientID, clientSecret string, secret []byte) *MockProvider
 		ClientSecret: clientSecret,
 		Secret:       secret,
 		codes:        map[string]codeEntry{},
+		tokens:       map[string]codeEntry{},
 	}
 }
 
@@ -62,7 +65,7 @@ func (m *MockProvider) handleDiscovery(w http.ResponseWriter, _ *http.Request) {
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []string{"HS256"},
 		"scopes_supported":                      []string{"openid", "profile", "email"},
-		"claims_supported":                      []string{"sub", "email", "name", "uniflot_role"},
+		"claims_supported":                      []string{"sub", "email", "name", "uniflot_role", "groups"},
 	})
 }
 
@@ -84,12 +87,17 @@ func (m *MockProvider) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	if sub == "" {
 		sub = "oidc-demo@" + role
 	}
+	groups := splitGroups(q.Get("demo_groups"))
+	if len(groups) == 0 {
+		groups = defaultGroupsForRole(role)
+	}
 	code := randomCode(m.Secret, sub+role+time.Now().String())
 	m.mu.Lock()
 	m.codes[code] = codeEntry{
 		Sub:   sub,
 		Email: sub,
 		Role:  role,
+		Groups: groups,
 		Exp:   time.Now().Add(5 * time.Minute),
 	}
 	m.mu.Unlock()
@@ -133,8 +141,12 @@ func (m *MockProvider) handleToken(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"server_error"}`, http.StatusInternalServerError)
 		return
 	}
+	accessToken := "mock-access-" + entry.Sub + "-" + randomCode(m.Secret, entry.Sub+time.Now().String())
+	m.mu.Lock()
+	m.tokens[accessToken] = entry
+	m.mu.Unlock()
 	writeJSON(w, map[string]any{
-		"access_token": "mock-access-" + entry.Sub,
+		"access_token": accessToken,
 		"token_type":   "Bearer",
 		"expires_in":   3600,
 		"id_token":     idToken,
@@ -147,12 +159,19 @@ func (m *MockProvider) handleUserInfo(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	sub := strings.TrimPrefix(auth, "Bearer mock-access-")
+	m.mu.Lock()
+	entry, ok := m.tokens[strings.TrimPrefix(auth, "Bearer ")]
+	m.mu.Unlock()
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	writeJSON(w, map[string]any{
-		"sub":          sub,
-		"email":        sub,
-		"name":         sub,
-		"uniflot_role": "operateur",
+		"sub":          entry.Sub,
+		"email":        entry.Email,
+		"name":         entry.Sub,
+		"uniflot_role": entry.Role,
+		"groups":       entry.Groups,
 	})
 }
 
@@ -165,6 +184,7 @@ type idClaims struct {
 	Email       string `json:"email"`
 	Name        string `json:"name"`
 	UniflotRole string `json:"uniflot_role"`
+	Groups      []string `json:"groups"`
 }
 
 func (m *MockProvider) signIDToken(entry codeEntry) (string, error) {
@@ -178,6 +198,7 @@ func (m *MockProvider) signIDToken(entry codeEntry) (string, error) {
 		Email:       entry.Email,
 		Name:        entry.Sub,
 		UniflotRole: entry.Role,
+		Groups:      entry.Groups,
 	}
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
 	payload, err := json.Marshal(claims)
@@ -232,4 +253,29 @@ func randomCode(secret []byte, seed string) string {
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func splitGroups(v string) []string {
+	if v == "" {
+		return nil
+	}
+	out := []string{}
+	for _, part := range strings.Split(v, ",") {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func defaultGroupsForRole(role string) []string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "administrateur", "admin":
+		return []string{"uniflot:admins"}
+	case "utilisateur_chat", "chat", "user":
+		return []string{"uniflot:chat"}
+	default:
+		return []string{"uniflot:operators"}
+	}
 }
