@@ -39,6 +39,9 @@
       <div>Limites soft / VIP : <strong>{{ data?.soft_limits_enabled ? 'soft RPM' : 'RPM dur' }}</strong>
         <span> · file <strong>{{ data?.priority_queue_enabled === false ? 'FIFO' : 'VIP/batch' }}</strong></span>
       </div>
+      <div>Métriques TTFT : <strong>{{ data?.metrics_enabled === false ? 'off' : 'on' }}</strong>
+        <span v-if="data?.metrics_sample_size"> · réservoir <span class="tabular">{{ data.metrics_sample_size }}</span></span>
+      </div>
       <div>TTL inventaire : <strong class="tabular">{{ data?.inventory_ttl_seconds ?? '—' }}</strong> s</div>
       <div>GPU : {{ data?.gpu || 'non disponible' }}</div>
     </section>

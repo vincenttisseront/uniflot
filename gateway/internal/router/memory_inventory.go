@@ -24,8 +24,9 @@ type MemoryInventory struct {
 	groups         map[string]store.CapacityGroup
 	shadow         map[string]*memoryShadow
 	canary         map[string]*memoryCanary
-	shadowOutcomes []store.ShadowOutcome
-	canaryOutcomes []store.CanaryOutcome
+	shadowOutcomes     []store.ShadowOutcome
+	canaryOutcomes     []store.CanaryOutcome
+	canaryPerfOutcomes []store.CanaryPerfOutcome
 }
 
 func NewMemoryInventory(services []store.Service, models []store.ModelReplica) *MemoryInventory {
@@ -314,4 +315,22 @@ func (m *MemoryInventory) CanaryOutcomes() []store.CanaryOutcome {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return append([]store.CanaryOutcome{}, m.canaryOutcomes...)
+}
+
+func (m *MemoryInventory) AddCanaryPerfOutcome(_ context.Context, o store.CanaryPerfOutcome) (store.CanaryPerfOutcome, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if o.ID == "" {
+		o.ID = fmt.Sprintf("cp-%d", len(m.canaryPerfOutcomes)+1)
+	}
+	o.CreatedAt = time.Now().UTC()
+	o.GapMs = o.CanaryLatencyMs - o.BaselineLatencyMs
+	m.canaryPerfOutcomes = append(m.canaryPerfOutcomes, o)
+	return o, nil
+}
+
+func (m *MemoryInventory) CanaryPerfOutcomes() []store.CanaryPerfOutcome {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return append([]store.CanaryPerfOutcome{}, m.canaryPerfOutcomes...)
 }

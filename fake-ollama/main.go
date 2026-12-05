@@ -400,11 +400,19 @@ func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model s
 	w.WriteHeader(http.StatusOK)
 
 	if !stream {
+		evalDur := int64(s.chunkDelay) * int64(s.chunkCount)
+		if evalDur <= 0 {
+			evalDur = int64(50 * time.Millisecond)
+		}
 		payload := map[string]any{
-			"model":      model,
-			"created_at": time.Now().UTC().Format(time.RFC3339),
-			"response":   fmt.Sprintf("[%s] réponse complète pour %s", s.name, model),
-			"done":       true,
+			"model":             model,
+			"created_at":        time.Now().UTC().Format(time.RFC3339),
+			"response":          fmt.Sprintf("[%s] réponse complète pour %s", s.name, model),
+			"done":              true,
+			"eval_count":        s.chunkCount,
+			"eval_duration":     evalDur,
+			"prompt_eval_count": 1,
+			"total_duration":    evalDur,
 		}
 		if kind == "chat" {
 			payload["message"] = map[string]any{"role": "assistant", "content": payload["response"]}
@@ -440,13 +448,18 @@ func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model s
 		flusher.Flush()
 	}
 
+	evalDur := int64(s.chunkDelay) * int64(s.chunkCount)
+	if evalDur <= 0 {
+		evalDur = int64(50 * time.Millisecond)
+	}
 	final := map[string]any{
 		"model":             model,
 		"created_at":        time.Now().UTC().Format(time.RFC3339),
 		"done":              true,
 		"done_reason":       "stop",
-		"total_duration":    int64(s.chunkDelay) * int64(s.chunkCount),
+		"total_duration":    evalDur,
 		"eval_count":        s.chunkCount,
+		"eval_duration":     evalDur,
 		"prompt_eval_count": 1,
 	}
 	if kind == "chat" {

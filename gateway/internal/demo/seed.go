@@ -214,14 +214,13 @@ func Seed(ctx context.Context, st *store.Store, cfg SeedConfig) error {
 		}
 	}
 
-	_, _ = st.UpdateFleetSettings(ctx, store.FleetSettings{
-		RoutingPolicy:       store.PolicyMinLoad,
-		InventoryTTLSeconds: store.DefaultInventoryTTLSeconds,
-		QueueWaitMs:         0,
-		QueueMax:            0,
-		StickyEnabled:       true,
-		StickyTTLSeconds:    1800,
-	})
+	fs := store.DefaultFleetSettings()
+	fs.RoutingPolicy = store.PolicyMinLoad
+	fs.InventoryTTLSeconds = store.DefaultInventoryTTLSeconds
+	fs.StickyEnabled = true
+	fs.StickyTTLSeconds = 1800
+	fs.MetricsEnabled = true
+	_, _ = st.UpdateFleetSettings(ctx, fs)
 
 	// Synthetic GPU inventory for vram_load demos (no real GPU in Compose).
 	// A is tighter on free VRAM than B so charge+VRAM prefers B when loads are equal.

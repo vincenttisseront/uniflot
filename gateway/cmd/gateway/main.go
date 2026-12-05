@@ -17,6 +17,7 @@ import (
 	"github.com/vincenttisseront/uniflot/gateway/internal/connectors"
 	"github.com/vincenttisseront/uniflot/gateway/internal/demo"
 	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
+	"github.com/vincenttisseront/uniflot/gateway/internal/metrics"
 	"github.com/vincenttisseront/uniflot/gateway/internal/oidc"
 	"github.com/vincenttisseront/uniflot/gateway/internal/quota"
 	"github.com/vincenttisseront/uniflot/gateway/internal/router"
@@ -76,6 +77,9 @@ func main() {
 		TTLSeconds: settings.ResponseCacheTTLSeconds,
 		MaxEntries: settings.ResponseCacheMaxEntries,
 	})
+	perfMetrics := metrics.New(settings.MetricsSampleSize)
+	perfMetrics.SetEnabled(settings.MetricsEnabled)
+	proxy.Metrics = perfMetrics
 	softQuota := &auth.SoftQuotaHolder{}
 	softWait := time.Duration(settings.SoftRPMWaitMs) * time.Millisecond
 	if softWait <= 0 {
@@ -229,6 +233,7 @@ func main() {
 		EnvLabel:     cfg.EnvironmentLabel,
 		Proxy:        proxy,
 		WarmPool:     warmPool,
+		Metrics:      perfMetrics,
 		PublicBase:   cfg.PublicBase,
 		OIDC:         oidcClient,
 		Limiter:      limiter,
@@ -263,6 +268,8 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	mux.HandleFunc("/metrics", perfMetrics.HandlePrometheus)
+	mux.HandleFunc("/v1/metrics", perfMetrics.HandleOTel)
 
 	if mockOIDC != nil {
 		mockOIDC.Mount(mux)
