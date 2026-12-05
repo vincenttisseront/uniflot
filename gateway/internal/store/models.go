@@ -155,6 +155,14 @@ type ActiveRequest struct {
 	StartedAt   time.Time `json:"started_at"`
 }
 
+type ContextMode string
+
+const (
+	ContextOff     ContextMode = "off"
+	ContextSliding ContextMode = "sliding"
+	ContextSummary ContextMode = "summary"
+)
+
 type FleetSettings struct {
 	ID                  string        `json:"id"`
 	RoutingPolicy       RoutingPolicy `json:"routing_policy"`
@@ -163,7 +171,21 @@ type FleetSettings struct {
 	QueueMax            int           `json:"queue_max"`
 	StickyEnabled       bool          `json:"sticky_enabled"`
 	StickyTTLSeconds    int           `json:"sticky_ttl_seconds"`
+	WarmPoolEnabled     bool          `json:"warm_pool_enabled"`
+	WarmPoolSize        int           `json:"warm_pool_size"`
+	WarmKeepAlive       string        `json:"warm_keep_alive"`
+	ContextMode         ContextMode   `json:"context_mode"`
+	ContextMaxTokens    int           `json:"context_max_tokens"`
 	UpdatedAt           time.Time     `json:"updated_at"`
+}
+
+// WarmPin keeps a model resident (hot) on a given Ollama service.
+type WarmPin struct {
+	ID           string    `json:"id"`
+	ServiceID    string    `json:"service_id"`
+	UpstreamName string    `json:"upstream_name"`
+	PinnedBy     string    `json:"pinned_by,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 type ModelRoutingOverride struct {

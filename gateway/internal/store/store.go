@@ -499,22 +499,42 @@ func (s *Store) ListOperations(ctx context.Context, serviceID string, limit int)
 func (s *Store) GetFleetSettings(ctx context.Context) (FleetSettings, error) {
 	var fs FleetSettings
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, routing_policy, inventory_ttl_seconds, queue_wait_ms, queue_max, COALESCE(sticky_enabled, true), COALESCE(sticky_ttl_seconds, 1800), updated_at
+		SELECT id, routing_policy, inventory_ttl_seconds, queue_wait_ms, queue_max,
+			COALESCE(sticky_enabled, true), COALESCE(sticky_ttl_seconds, 1800),
+			COALESCE(warm_pool_enabled, false), COALESCE(warm_pool_size, 2), COALESCE(warm_keep_alive, '30m'),
+			COALESCE(context_mode, 'off'), COALESCE(context_max_tokens, 8192),
+			updated_at
 		FROM fleet_settings WHERE id = 'default'
-	`).Scan(&fs.ID, &fs.RoutingPolicy, &fs.InventoryTTLSeconds, &fs.QueueWaitMs, &fs.QueueMax, &fs.StickyEnabled, &fs.StickyTTLSeconds, &fs.UpdatedAt)
+	`).Scan(
+		&fs.ID, &fs.RoutingPolicy, &fs.InventoryTTLSeconds, &fs.QueueWaitMs, &fs.QueueMax,
+		&fs.StickyEnabled, &fs.StickyTTLSeconds,
+		&fs.WarmPoolEnabled, &fs.WarmPoolSize, &fs.WarmKeepAlive,
+		&fs.ContextMode, &fs.ContextMaxTokens,
+		&fs.UpdatedAt,
+	)
 	if err != nil {
-		return FleetSettings{
-			ID:                  "default",
-			RoutingPolicy:       PolicyMinLoad,
-			InventoryTTLSeconds: DefaultInventoryTTLSeconds,
-			StickyEnabled:       true,
-			StickyTTLSeconds:    1800,
-		}, err
+		return DefaultFleetSettings(), err
 	}
+	fs = normalizeFleetSettings(fs)
 	return fs, nil
 }
 
-func (s *Store) UpdateFleetSettings(ctx context.Context, fs FleetSettings) (FleetSettings, error) {
+func DefaultFleetSettings() FleetSettings {
+	return FleetSettings{
+		ID:                  "default",
+		RoutingPolicy:       PolicyMinLoad,
+		InventoryTTLSeconds: DefaultInventoryTTLSeconds,
+		StickyEnabled:       true,
+		StickyTTLSeconds:    1800,
+		WarmPoolEnabled:     false,
+		WarmPoolSize:        2,
+		WarmKeepAlive:       "30m",
+		ContextMode:         ContextOff,
+		ContextMaxTokens:    8192,
+	}
+}
+
+func normalizeFleetSettings(fs FleetSettings) FleetSettings {
 	if fs.RoutingPolicy == "" {
 		fs.RoutingPolicy = PolicyMinLoad
 	}
@@ -524,6 +544,25 @@ func (s *Store) UpdateFleetSettings(ctx context.Context, fs FleetSettings) (Flee
 	if fs.StickyTTLSeconds <= 0 {
 		fs.StickyTTLSeconds = 1800
 	}
+	if fs.WarmPoolSize <= 0 {
+		fs.WarmPoolSize = 2
+	}
+	if strings.TrimSpace(fs.WarmKeepAlive) == "" {
+		fs.WarmKeepAlive = "30m"
+	}
+	switch fs.ContextMode {
+	case ContextSliding, ContextSummary, ContextOff:
+	default:
+		fs.ContextMode = ContextOff
+	}
+	if fs.ContextMaxTokens <= 0 {
+		fs.ContextMaxTokens = 8192
+	}
+	return fs
+}
+
+func (s *Store) UpdateFleetSettings(ctx context.Context, fs FleetSettings) (FleetSettings, error) {
+	fs = normalizeFleetSettings(fs)
 	err := s.pool.QueryRow(ctx, `
 		UPDATE fleet_settings SET
 			routing_policy = $1,
@@ -532,11 +571,26 @@ func (s *Store) UpdateFleetSettings(ctx context.Context, fs FleetSettings) (Flee
 			queue_max = $4,
 			sticky_enabled = $5,
 			sticky_ttl_seconds = $6,
+			warm_pool_enabled = $7,
+			warm_pool_size = $8,
+			warm_keep_alive = $9,
+			context_mode = $10,
+			context_max_tokens = $11,
 			updated_at = NOW()
 		WHERE id = 'default'
-		RETURNING id, routing_policy, inventory_ttl_seconds, queue_wait_ms, queue_max, sticky_enabled, sticky_ttl_seconds, updated_at
-	`, fs.RoutingPolicy, fs.InventoryTTLSeconds, fs.QueueWaitMs, fs.QueueMax, fs.StickyEnabled, fs.StickyTTLSeconds).Scan(
-		&fs.ID, &fs.RoutingPolicy, &fs.InventoryTTLSeconds, &fs.QueueWaitMs, &fs.QueueMax, &fs.StickyEnabled, &fs.StickyTTLSeconds, &fs.UpdatedAt,
+		RETURNING id, routing_policy, inventory_ttl_seconds, queue_wait_ms, queue_max,
+			sticky_enabled, sticky_ttl_seconds,
+			warm_pool_enabled, warm_pool_size, warm_keep_alive,
+			context_mode, context_max_tokens, updated_at
+	`, fs.RoutingPolicy, fs.InventoryTTLSeconds, fs.QueueWaitMs, fs.QueueMax,
+		fs.StickyEnabled, fs.StickyTTLSeconds,
+		fs.WarmPoolEnabled, fs.WarmPoolSize, fs.WarmKeepAlive,
+		fs.ContextMode, fs.ContextMaxTokens,
+	).Scan(
+		&fs.ID, &fs.RoutingPolicy, &fs.InventoryTTLSeconds, &fs.QueueWaitMs, &fs.QueueMax,
+		&fs.StickyEnabled, &fs.StickyTTLSeconds,
+		&fs.WarmPoolEnabled, &fs.WarmPoolSize, &fs.WarmKeepAlive,
+		&fs.ContextMode, &fs.ContextMaxTokens, &fs.UpdatedAt,
 	)
 	return fs, err
 }

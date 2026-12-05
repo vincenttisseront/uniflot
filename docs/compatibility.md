@@ -56,6 +56,13 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 | Tie-break `min_load` | À charge égale, préfère plus de VRAM libre | Testé lot 11 |
 | Timeline | `fleet_sticky_failover` quand l’affinité est remappée | Testé lot 11 |
 
+## Warm pool & contexte (lot 12)
+
+| Mécanisme | Détail | Statut |
+|---|---|---|
+| Warm pool | `fleet_settings.warm_pool_*` ; pins `POST /api/admin/warm-pool/pin` ; reconcile charge via Ollama `keep_alive` ; timeline `fleet_warm_pool` | Testé lot 12 |
+| Truncation contexte | Modes `off` / `sliding` / `summary` ; plafond `context_max_tokens` ; header `X-Uniflot-Context` | Testé lot 12 |
+
 ## Codes d’erreur routage
 
 | Situation | HTTP | `kind` / corps |

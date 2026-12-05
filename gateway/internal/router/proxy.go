@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
@@ -21,15 +22,54 @@ type Proxy struct {
 	Traffic      *Traffic               // optional: shadow + canary (lot 7)
 	OnFleetEvent func(store.AuditEvent) // optional: failover / upstream errors
 	HostNames    func(ctx context.Context, serviceID string) (hostName string, desired store.DesiredState)
+
+	contextMu        sync.RWMutex
+	contextMode      store.ContextMode
+	contextMaxTokens int
 }
 
 func NewProxy(sel *Selector) *Proxy {
 	return &Proxy{
-		Selector: sel,
+		Selector:         sel,
+		contextMode:      store.ContextOff,
+		contextMaxTokens: 8192,
 		HTTP: &http.Client{
 			Timeout: 0, // streaming
 		},
 	}
+}
+
+// SetContextPolicy configures gateway-side context truncation (lot 12).
+func (p *Proxy) SetContextPolicy(mode store.ContextMode, maxTokens int) {
+	if p == nil {
+		return
+	}
+	if maxTokens <= 0 {
+		maxTokens = 8192
+	}
+	switch mode {
+	case store.ContextSliding, store.ContextSummary, store.ContextOff:
+	default:
+		mode = store.ContextOff
+	}
+	p.contextMu.Lock()
+	p.contextMode = mode
+	p.contextMaxTokens = maxTokens
+	p.contextMu.Unlock()
+}
+
+func (p *Proxy) contextPolicy() (store.ContextMode, int) {
+	p.contextMu.RLock()
+	defer p.contextMu.RUnlock()
+	mode := p.contextMode
+	max := p.contextMaxTokens
+	if max <= 0 {
+		max = 8192
+	}
+	if mode == "" {
+		mode = store.ContextOff
+	}
+	return mode, max
 }
 
 // WriteOpsHeaders exposes routing + admission for console chat banner (CORS must expose them).
@@ -144,7 +184,9 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	defer p.Selector.Fleet.Release(req.ServiceID, req.ID)
 
 	svc := cand.Service
-	upstreamBody := rewriteModel(body, cand.UpstreamName)
+	mode, maxTok := p.contextPolicy()
+	trimmedBody, ctxRes := ApplyContextToOllamaBody(body, mode, maxTok)
+	upstreamBody := rewriteModel(trimmedBody, cand.UpstreamName)
 	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+path, bytes.NewReader(upstreamBody))
 	if err != nil {
 		http.Error(w, `{"error":"upstream request failed"}`, http.StatusBadGateway)
@@ -169,7 +211,7 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	p.recordCanaryOutcome(r.Context(), meta.Model, canaryHit, cand, req.ID, resp.StatusCode, latencyMs, "")
 	// Shadow never blocks the client path; duplicate after primary status is known.
 	if p.Traffic != nil {
-		p.Traffic.MaybeShadow(r.Context(), p.HTTP, meta.Model, path, body, svc, resp.StatusCode, latencyMs, req.ID)
+		p.Traffic.MaybeShadow(r.Context(), p.HTTP, meta.Model, path, trimmedBody, svc, resp.StatusCode, latencyMs, req.ID)
 	}
 
 	// No automatic retry after the request reached an upstream. No mid-stream server change.
@@ -183,6 +225,7 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	}
 	p.RecordFailoverIfNeeded(r.Context(), meta.Model, svc.ID, req.ID)
 	p.WriteOpsHeadersSticky(w, r.Context(), svc, req.ID, sticky)
+	w.Header().Set("X-Uniflot-Context", contextHeaderValue(ctxRes))
 	if canaryHit {
 		w.Header().Set("X-Uniflot-Canary", "1")
 	}

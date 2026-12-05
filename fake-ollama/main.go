@@ -22,6 +22,12 @@ type modelInfo struct {
 	Digest     string `json:"digest"`
 }
 
+type loadedModel struct {
+	Name      string
+	KeepUntil time.Time
+	Forever   bool
+}
+
 type server struct {
 	name          string
 	token         string
@@ -34,6 +40,7 @@ type server struct {
 	byModel       sync.Map // model -> *atomic.Int64
 	forceStatus   int      // optional override for next tags (0 = normal)
 	rejectAuth    bool
+	loaded        map[string]loadedModel // warm pool residency
 }
 
 func main() {
@@ -49,6 +56,7 @@ func main() {
 		token:      token,
 		chunkDelay: time.Duration(chunkDelayMs) * time.Millisecond,
 		chunkCount: chunkCount,
+		loaded:     map[string]loadedModel{},
 	}
 	for _, m := range strings.Split(modelsRaw, ",") {
 		m = strings.TrimSpace(m)
@@ -63,12 +71,14 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/tags", s.auth(s.handleTags))
 	mux.HandleFunc("/api/show", s.auth(s.handleShow))
+	mux.HandleFunc("/api/ps", s.auth(s.handlePS))
 	mux.HandleFunc("/api/generate", s.auth(s.handleGenerate))
 	mux.HandleFunc("/api/chat", s.auth(s.handleChat))
 	mux.HandleFunc("/api/embed", s.auth(s.handleEmbed))
 	mux.HandleFunc("/api/embeddings", s.auth(s.handleEmbed))
 	mux.HandleFunc("/api/version", s.auth(s.handleVersion))
 	mux.HandleFunc("/debug/stats", s.handleStats)
+	mux.HandleFunc("/debug/loaded", s.handleLoaded)
 	mux.HandleFunc("/debug/add-model", s.handleAddModel)
 	mux.HandleFunc("/debug/set-digest", s.handleSetDigest)
 	mux.HandleFunc("/debug/set-token", s.handleSetToken)
@@ -159,16 +169,106 @@ func (s *server) handleVersion(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, map[string]string{"version": "0.0.0-fake"})
 }
 
+func (s *server) handlePS(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expireLoadedLocked()
+	out := make([]map[string]any, 0, len(s.loaded))
+	for _, m := range s.loaded {
+		out = append(out, map[string]any{
+			"name":  m.Name,
+			"model": m.Name,
+		})
+	}
+	writeJSON(w, map[string]any{"models": out})
+}
+
+func (s *server) handleLoaded(w http.ResponseWriter, _ *http.Request) {
+	s.handlePS(w, nil)
+}
+
+func (s *server) expireLoadedLocked() {
+	now := time.Now()
+	for k, m := range s.loaded {
+		if m.Forever {
+			continue
+		}
+		if !m.KeepUntil.IsZero() && now.After(m.KeepUntil) {
+			delete(s.loaded, k)
+		}
+	}
+}
+
+func (s *server) markLoaded(model string, keepAlive any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if model == "" {
+		return
+	}
+	entry := loadedModel{Name: model}
+	switch v := keepAlive.(type) {
+	case float64:
+		if v < 0 {
+			entry.Forever = true
+		} else if v == 0 {
+			delete(s.loaded, model)
+			return
+		} else {
+			entry.KeepUntil = time.Now().Add(time.Duration(v) * time.Second)
+		}
+	case string:
+		sec := parseKeepAlive(v)
+		if sec < 0 {
+			entry.Forever = true
+		} else if sec == 0 {
+			delete(s.loaded, model)
+			return
+		} else {
+			entry.KeepUntil = time.Now().Add(time.Duration(sec) * time.Second)
+		}
+	default:
+		entry.KeepUntil = time.Now().Add(5 * time.Minute)
+	}
+	s.loaded[model] = entry
+}
+
+func parseKeepAlive(v string) int {
+	v = strings.TrimSpace(strings.ToLower(v))
+	if v == "" {
+		return 300
+	}
+	if v == "-1" {
+		return -1
+	}
+	mult := 1
+	if strings.HasSuffix(v, "h") {
+		mult = 3600
+		v = strings.TrimSuffix(v, "h")
+	} else if strings.HasSuffix(v, "m") {
+		mult = 60
+		v = strings.TrimSuffix(v, "m")
+	} else if strings.HasSuffix(v, "s") {
+		v = strings.TrimSuffix(v, "s")
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 300
+	}
+	return n * mult
+}
+
 func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Model  string `json:"model"`
-		Prompt string `json:"prompt"`
-		Stream *bool  `json:"stream"`
+		Model     string `json:"model"`
+		Prompt    string `json:"prompt"`
+		Stream    *bool  `json:"stream"`
+		KeepAlive any    `json:"keep_alive"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
 		return
 	}
+	s.markLoaded(body.Model, body.KeepAlive)
 	stream := true
 	if body.Stream != nil {
 		stream = *body.Stream
@@ -178,12 +278,29 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Model    string `json:"model"`
-		Stream   *bool  `json:"stream"`
-		Messages []any  `json:"messages"`
+		Model     string `json:"model"`
+		Stream    *bool  `json:"stream"`
+		Messages  []any  `json:"messages"`
+		KeepAlive any    `json:"keep_alive"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
+		return
+	}
+	s.markLoaded(body.Model, body.KeepAlive)
+	// Warm-pool load: empty messages + keep_alive, no generation needed.
+	if len(body.Messages) == 0 && body.KeepAlive != nil {
+		if !s.hasModel(body.Model) {
+			http.Error(w, `{"error":"model not found"}`, http.StatusNotFound)
+			return
+		}
+		s.totalRequests.Add(1)
+		s.incModel(body.Model)
+		writeJSON(w, map[string]any{
+			"model":   body.Model,
+			"message": map[string]any{"role": "assistant", "content": ""},
+			"done":    true,
+		})
 		return
 	}
 	stream := true

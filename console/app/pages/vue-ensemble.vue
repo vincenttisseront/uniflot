@@ -21,6 +21,12 @@
       <div>Sticky KV-cache : <strong>{{ data?.sticky_enabled ? 'oui' : 'non' }}</strong>
         <span v-if="data?.sticky_ttl_seconds"> · TTL <span class="tabular">{{ data.sticky_ttl_seconds }}</span> s</span>
       </div>
+      <div>Warm pool : <strong>{{ data?.warm_pool_enabled ? 'oui' : 'non' }}</strong>
+        <span v-if="data?.warm_pool_size"> · N=<span class="tabular">{{ data.warm_pool_size }}</span></span>
+      </div>
+      <div>Contexte : <strong class="mono">{{ data?.context_mode || 'off' }}</strong>
+        <span v-if="data?.context_max_tokens"> · max <span class="tabular">{{ data.context_max_tokens }}</span> tok</span>
+      </div>
       <div>TTL inventaire : <strong class="tabular">{{ data?.inventory_ttl_seconds ?? '—' }}</strong> s</div>
       <div>GPU : {{ data?.gpu || 'non disponible' }}</div>
     </section>

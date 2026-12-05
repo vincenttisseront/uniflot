@@ -58,8 +58,15 @@ func main() {
 	sticky := router.NewStickyStore(settings.StickyEnabled, stickyTTL)
 	sel := &router.Selector{Store: st, Fleet: fleet, Policy: st, Hosts: st, Sticky: sticky}
 	proxy := router.NewProxy(sel)
+	proxy.SetContextPolicy(settings.ContextMode, settings.ContextMaxTokens)
 	recordFleet := func(ev store.AuditEvent) {
 		_, _ = st.AddAuditEvent(context.Background(), ev)
+	}
+	warmPool := &router.WarmPool{
+		Store:   st,
+		Fleet:   fleet,
+		HTTP:    &http.Client{Timeout: 45 * time.Second},
+		OnEvent: recordFleet,
 	}
 	sel.OnStickyFailover = func(sessionID, publicModel, fromService, toService string) {
 		recordFleet(store.AuditEvent{
@@ -134,6 +141,7 @@ func main() {
 		Fleet:        fleet,
 		Client:       &http.Client{Timeout: 10 * time.Second},
 		HostAgent:    hostCtrl,
+		WarmPool:     warmPool,
 		OnFleetEvent: recordFleet,
 	}
 	_ = sync.RunOnce(ctx)
@@ -194,6 +202,7 @@ func main() {
 		DrainTimeout: cfg.DrainTimeout,
 		EnvLabel:     cfg.EnvironmentLabel,
 		Proxy:        proxy,
+		WarmPool:     warmPool,
 		PublicBase:   cfg.PublicBase,
 		OIDC:         oidcClient,
 		Limiter:      limiter,
@@ -322,7 +331,7 @@ func withCORS(origin string, next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Uniflot-Session")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary, X-Uniflot-Session, X-Uniflot-Sticky")
+			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary, X-Uniflot-Session, X-Uniflot-Sticky, X-Uniflot-Context")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
