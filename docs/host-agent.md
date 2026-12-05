@@ -62,13 +62,41 @@ curl -s http://127.0.0.1:9100/healthz
 | Méthode | Chemin | Rôle |
 |---|---|---|
 | GET | `/healthz` | santé agent (sans auth) |
-| GET | `/v1/agent` | heartbeat, version, capacité déclarée, CPU/GPU/VRAM total+libre/drivers |
+| GET | `/v1/agent` | heartbeat, version, capacité, fingerprint, profil GPU, services découverts |
+| GET | `/v1/discover/services` | scan local allow-list (ollama/vllm/llama.cpp/tgi + ports/units) |
+| GET | `/v1/models` | catalogue modèles Ollama locaux |
+| POST | `/v1/models/pull` | pull modèle (`{"name":"…"}`) → `operation_id` |
+| POST | `/v1/models/delete` | delete modèle (`{"name":"…"}`) → `operation_id` |
+| GET | `/v1/gpu/telemetry` | télémétrie NVIDIA (`nvidia-smi`) |
+| GET | `/v1/update/status` | versions agent / ollama (canal update manuel) |
 | GET | `/v1/services` | liste allow-list + états |
 | GET | `/v1/services/{name}` | statut |
 | POST | `/v1/services/{name}/start\|stop\|restart` | action → `operation_id` |
 | GET | `/v1/operations/{id}` | suivi (`accepted` → `running` → `succeeded`/`failed`) |
 
 Tout service non déclaré → **404**. Pas d’endpoint de shell.
+
+## Lot 23 — ops flotte (gateway admin)
+
+| Méthode | Chemin | Rôle |
+|---|---|---|
+| POST | `/api/admin/host-resolve-identity` | URL → nom hôte suggéré |
+| POST | `/api/admin/host-probe` | détection auto (identité + healthz + inventaire /v1/agent + CIDR) |
+| POST | `/api/admin/host-discover` | CIDR / cibles → probe `/healthz` |
+| POST | `/api/admin/hosts-bulk` | actions bulk par labels (`quarantine` / `drain`) |
+| GET | `/api/admin/hosts/{host}` | fiche ops (labels, santé, drift, fingerprint) |
+| PATCH | `/api/admin/hosts/{host}` | labels / desired_config |
+| POST | `/api/admin/hosts/{host}/discover-services` | proxy scan agent |
+| GET/POST | `/api/admin/hosts/{host}/models` · `…/pull` · `…/delete` | catalogue / pull / delete |
+| GET | `/api/admin/hosts/{host}/gpu-telemetry` | télémétrie GPU |
+| GET | `/api/admin/hosts/{host}/health` | score composite 0–100 |
+| GET/POST | `/api/admin/hosts/{host}/drift` · `…/drift-remediate` | drift + remédiation |
+| POST | `/api/admin/hosts/{host}/quarantine` | cordon (bloque l’admission router) |
+| POST | `/api/admin/hosts/{host}/ssh-bootstrap` | commande SSH one-shot (pas d’exec gateway) |
+| POST | `/api/admin/hosts/{host}/tls-enroll` | empreinte TLS + guide mTLS |
+| GET | `/api/admin/hosts/{host}/warm-pins` | suggestions pin VRAM |
+
+Console : `/flotte/onboarding`, `/flotte/discover`, `/flotte/{host}`. Migration `017_lot23_hosts`.
 
 ## Côté passerelle Uniflot
 

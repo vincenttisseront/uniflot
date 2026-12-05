@@ -75,6 +75,7 @@ func (a *API) Mount(mux *http.ServeMux) {
 	a.mountLot15(mux, ops)
 	a.mountLot17(mux, ops)
 	a.mountLot20(mux, adminOnly)
+	a.mountLot23(mux, ops)
 }
 
 func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -295,22 +296,29 @@ func (a *API) handleFleet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type hostRow struct {
-		ID                 string     `json:"id"`
-		Name               string     `json:"name"`
-		AgentConfigured    bool       `json:"agent_configured"`
-		AgentReachable     bool       `json:"agent_reachable"`
-		AgentStatusLabel   string     `json:"agent_status_label"`
-		AgentBaseURL       string     `json:"agent_base_url,omitempty"`
-		AgentVersion       string     `json:"agent_version,omitempty"`
-		DeclaredCapacity   int        `json:"declared_capacity"`
-		HeartbeatAt        *time.Time `json:"heartbeat_at,omitempty"`
-		InventoryUpdatedAt *time.Time `json:"inventory_updated_at,omitempty"`
-		CPU                string     `json:"cpu"`
-		GPU                string     `json:"gpu"`
-		Driver             string     `json:"driver"`
-		VRAMMB             int        `json:"vram_mb"`
-		VRAMFreeMB         int        `json:"vram_free_mb"`
-		LastError          string     `json:"last_error,omitempty"`
+		ID                 string            `json:"id"`
+		Name               string            `json:"name"`
+		AgentConfigured    bool              `json:"agent_configured"`
+		AgentReachable     bool              `json:"agent_reachable"`
+		AgentStatusLabel   string            `json:"agent_status_label"`
+		AgentBaseURL       string            `json:"agent_base_url,omitempty"`
+		AgentVersion       string            `json:"agent_version,omitempty"`
+		DeclaredCapacity   int               `json:"declared_capacity"`
+		HeartbeatAt        *time.Time        `json:"heartbeat_at,omitempty"`
+		InventoryUpdatedAt *time.Time        `json:"inventory_updated_at,omitempty"`
+		CPU                string            `json:"cpu"`
+		GPU                string            `json:"gpu"`
+		Driver             string            `json:"driver"`
+		VRAMMB             int               `json:"vram_mb"`
+		VRAMFreeMB         int               `json:"vram_free_mb"`
+		LastError          string            `json:"last_error,omitempty"`
+		Fingerprint        string            `json:"fingerprint,omitempty"`
+		HealthScore        int               `json:"health_score"`
+		Quarantined        bool              `json:"quarantined"`
+		QuarantineReason   string            `json:"quarantine_reason,omitempty"`
+		GPUVendor          string            `json:"gpu_vendor,omitempty"`
+		SuggestedCapacity  int               `json:"suggested_capacity,omitempty"`
+		Labels             map[string]string `json:"labels,omitempty"`
 	}
 	type serviceRow struct {
 		HostName       string               `json:"host_name"`
@@ -341,6 +349,8 @@ func (a *API) handleFleet(w http.ResponseWriter, r *http.Request) {
 	rows := make([]serviceRow, 0, len(services))
 	hostRows := make([]hostRow, 0, len(hosts))
 	for _, host := range hosts {
+		labels := map[string]string{}
+		_ = json.Unmarshal([]byte(nonEmptyJSON(host.LabelsJSON, "{}")), &labels)
 		hostRows = append(hostRows, hostRow{
 			ID:                 host.ID,
 			Name:               host.Name,
@@ -358,6 +368,13 @@ func (a *API) handleFleet(w http.ResponseWriter, r *http.Request) {
 			VRAMMB:             host.GPUVRAMMB,
 			VRAMFreeMB:         host.GPUVRAMFreeMB,
 			LastError:          host.AgentLastError,
+			Fingerprint:        host.Fingerprint,
+			HealthScore:        host.HealthScore,
+			Quarantined:        host.Quarantined,
+			QuarantineReason:   host.QuarantineReason,
+			GPUVendor:          host.GPUVendor,
+			SuggestedCapacity:  host.SuggestedCapacity,
+			Labels:             labels,
 		})
 	}
 	canaryTargets := a.listCanaryTargets(r.Context())
@@ -471,6 +488,9 @@ func (a *API) handleHostRoutes(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) == 3 && parts[1] == "agent" && parts[2] == "test" {
 		a.handleHostAgentTest(w, r, parts[0])
+		return
+	}
+	if a.handleLot23HostRoute(w, r, parts[0], parts) {
 		return
 	}
 	if len(parts) < 3 || parts[1] != "services" {
@@ -976,19 +996,18 @@ func (a *API) handleHostAgentTest(w http.ResponseWriter, r *http.Request, hostNa
 		http.Error(w, `{"error":"test de connectivité échoué"}`, http.StatusBadGateway)
 		return
 	}
-	hb := info.HeartbeatAt
-	now := time.Now().UTC()
-	_ = a.Store.UpdateHostAgentSnapshot(r.Context(), host.ID, store.HostAgentSnapshot{
-		Version:            info.Version,
-		DeclaredCapacity:   info.DeclaredCapacity,
-		HeartbeatAt:        &hb,
-		CPUModel:           info.Hardware.CPUModel,
-		CPUCores:           info.Hardware.CPUCores,
-		GPUSummary:         info.Hardware.GPUSummary,
-		GPUDriver:          info.Hardware.GPUDriver,
-		GPUVRAMMB:          info.Hardware.GPUVRAMMBTotal,
-		InventoryUpdatedAt: &now,
-	})
+	snap := a.applyAgentSnapshot(r.Context(), host, info)
+	_ = a.Store.UpdateHostAgentSnapshot(r.Context(), host.ID, snap)
+	// Fingerprint collision / re-enroll: keep name, surface match.
+	if info.Fingerprint != "" {
+		if other, err := a.Store.GetHostByFingerprint(r.Context(), info.Fingerprint); err == nil && other.ID != host.ID {
+			a.recordAudit(r.Context(), store.AuditEvent{
+				Actor: r.Header.Get("X-Uniflot-User"), Role: r.Header.Get("X-Uniflot-Role"),
+				Action: FleetActionEnroll, TargetType: "host", TargetID: host.ID,
+				Result: "fingerprint_collision", Detail: "other=" + other.Name,
+			})
+		}
+	}
 	a.recordAudit(r.Context(), store.AuditEvent{
 		Actor:      r.Header.Get("X-Uniflot-User"),
 		Role:       r.Header.Get("X-Uniflot-Role"),
@@ -999,13 +1018,18 @@ func (a *API) handleHostAgentTest(w http.ResponseWriter, r *http.Request, hostNa
 		Detail:     "host=" + host.Name + " version=" + info.Version,
 	})
 	writeJSON(w, map[string]any{
-		"ok":                true,
-		"host":              host.Name,
-		"agent_version":     info.Version,
-		"declared_capacity": info.DeclaredCapacity,
-		"heartbeat_at":      info.HeartbeatAt,
-		"hardware":          info.Hardware,
-		"note":              "Connectivité validée sans recette Ubuntu réelle — service local encore à vérifier sur un hôte autorisé.",
+		"ok":                  true,
+		"host":                host.Name,
+		"agent_version":       info.Version,
+		"declared_capacity":   info.DeclaredCapacity,
+		"suggested_capacity":  info.SuggestedCapacity,
+		"fingerprint":         info.Fingerprint,
+		"hardware":            info.Hardware,
+		"hardware_profile":    info.HardwareProfile,
+		"discovered_services": info.DiscoveredServices,
+		"health_score":        snap.HealthScore,
+		"heartbeat_at":        info.HeartbeatAt,
+		"note":                "Connectivité validée — inventaire + découverte services + score santé mis à jour.",
 	})
 }
 
@@ -1026,14 +1050,20 @@ func (a *API) handleHostOnboarding(w http.ResponseWriter, r *http.Request) {
 		ServiceName      string `json:"service_name"`
 		SystemdUnit      string `json:"systemd_unit"`
 		DeclaredCapacity int    `json:"declared_capacity"`
+		SSHTarget        string `json:"ssh_target"`
+		Labels           map[string]string `json:"labels"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
 		return
 	}
+	identity := resolveHostIdentity(body.AgentBaseURL, body.HostName)
+	if name, _ := identity["host_name"].(string); name != "" {
+		body.HostName = name
+	}
 	body.HostName = strings.TrimSpace(body.HostName)
 	if body.HostName == "" {
-		http.Error(w, `{"error":"nom d’hôte requis"}`, http.StatusBadRequest)
+		http.Error(w, `{"error":"nom d’hôte requis (ou URL agent pour déduction)"}`, http.StatusBadRequest)
 		return
 	}
 	if body.ServiceName == "" {
@@ -1060,23 +1090,34 @@ func (a *API) handleHostOnboarding(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.Labels != nil {
+		b, _ := json.Marshal(body.Labels)
+		_ = a.Store.UpdateHostLabels(r.Context(), host.ID, string(b))
+	}
 	configPath := "/etc/uniflot/host-agent.yaml"
 	oneLiner := hostInstallOneLiner(body.HostName, token, body.ServiceName, body.SystemdUnit, body.DeclaredCapacity)
+	sshTarget := strings.TrimSpace(body.SSHTarget)
+	sshCommand := ""
+	if sshTarget != "" {
+		sshCommand = fmt.Sprintf("ssh -o StrictHostKeyChecking=accept-new %s 'bash -s' <<'UNIFLOT_EOF'\n%s\nUNIFLOT_EOF", sshTarget, oneLiner)
+	}
 	writeJSON(w, map[string]any{
 		"host":                   body.HostName,
+		"identity":               identity,
 		"agent_base_url":         body.AgentBaseURL,
 		"agent_token":            token,
 		"config_path":            configPath,
 		"systemd_unit_path":      "/etc/systemd/system/uniflot-host-agent.service",
 		"install_one_liner":      oneLiner,
+		"ssh_bootstrap":          sshCommand,
 		"connectivity_test_curl": connectivityCurl(body.AgentBaseURL, token, body.AgentTLSSkip),
 		"save_note":              "La configuration agent est enregistrée côté console ; le test de connectivité reste à lancer après installation.",
 		"real_host_gap":          "La recette UNI-8 sur un vrai hôte Ubuntu reste bloquée séparément : ce wizard couvre le bootstrap, l’inventaire et la validation de connectivité.",
 		"next_steps": []string{
-			"Installer le binaire uniflot-host-agent sur l’hôte Ubuntu ciblé",
+			"Installer le binaire uniflot-host-agent sur l’hôte Ubuntu ciblé (one-liner ou ssh_bootstrap)",
 			"Créer " + configPath + " avec le service " + body.ServiceName,
 			"Démarrer le service systemd uniflot-host-agent",
-			"Revenir dans la console puis lancer “Tester la connectivité”",
+			"Revenir dans la console puis lancer “Tester la connectivité” (détecte services + fingerprint + GPU)",
 		},
 	})
 }
@@ -1890,6 +1931,8 @@ func hostGPU(host store.Host) string {
 }
 
 func hostAgentView(host store.Host) map[string]any {
+	labels := map[string]string{}
+	_ = json.Unmarshal([]byte(nonEmptyJSON(host.LabelsJSON, "{}")), &labels)
 	return map[string]any{
 		"configured":           host.AgentBaseURL != "" && host.AgentToken != "",
 		"reachable":            hostAgentReachable(host),
@@ -1905,6 +1948,14 @@ func hostAgentView(host store.Host) map[string]any {
 		"gpu_vram_mb":          host.GPUVRAMMB,
 		"gpu_vram_free_mb":     host.GPUVRAMFreeMB,
 		"last_error":           host.AgentLastError,
+		"fingerprint":          host.Fingerprint,
+		"health_score":         host.HealthScore,
+		"quarantined":          host.Quarantined,
+		"quarantine_reason":    host.QuarantineReason,
+		"gpu_vendor":           host.GPUVendor,
+		"suggested_capacity":   host.SuggestedCapacity,
+		"labels":               labels,
+		"tls_fingerprint":      host.TLSFingerprint,
 	}
 }
 

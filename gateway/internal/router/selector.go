@@ -122,7 +122,36 @@ func (s *Selector) ResolveFor(ctx context.Context, publicModel string, rights Cl
 		})
 	}
 	s.enrichVRAM(ctx, cands)
+	cands = s.filterQuarantinedHosts(ctx, cands)
 	return cands, known, nil
+}
+
+// filterQuarantinedHosts drops candidates whose host is cordoned (lot 23 item 15).
+func (s *Selector) filterQuarantinedHosts(ctx context.Context, cands []Candidate) []Candidate {
+	if s == nil || s.Hosts == nil || len(cands) == 0 {
+		return cands
+	}
+	hosts, err := s.Hosts.ListHosts(ctx)
+	if err != nil {
+		return cands
+	}
+	blocked := map[string]bool{}
+	for _, h := range hosts {
+		if h.Quarantined {
+			blocked[h.ID] = true
+		}
+	}
+	if len(blocked) == 0 {
+		return cands
+	}
+	out := make([]Candidate, 0, len(cands))
+	for _, c := range cands {
+		if c.Service.HostID != nil && blocked[*c.Service.HostID] {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 func (s *Selector) enrichVRAM(ctx context.Context, cands []Candidate) {

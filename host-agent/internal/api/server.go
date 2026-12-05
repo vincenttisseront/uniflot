@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -102,6 +103,18 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case parts[0] == "agent" && len(parts) == 1 && r.Method == http.MethodGet:
 		s.getAgent(w, r)
+	case parts[0] == "discover" && len(parts) == 2 && parts[1] == "services" && r.Method == http.MethodGet:
+		s.getDiscoverServices(w, r)
+	case parts[0] == "models" && len(parts) == 1 && r.Method == http.MethodGet:
+		s.getModels(w, r)
+	case parts[0] == "models" && len(parts) == 2 && parts[1] == "pull" && r.Method == http.MethodPost:
+		s.postModelPull(w, r)
+	case parts[0] == "models" && len(parts) == 2 && parts[1] == "delete" && r.Method == http.MethodPost:
+		s.postModelDelete(w, r)
+	case parts[0] == "gpu" && len(parts) == 2 && parts[1] == "telemetry" && r.Method == http.MethodGet:
+		s.getGPUTelemetry(w, r)
+	case parts[0] == "update" && len(parts) == 2 && parts[1] == "status" && r.Method == http.MethodGet:
+		writeJSON(w, updateStatus(s.version))
 	case parts[0] == "services" && len(parts) == 1 && r.Method == http.MethodGet:
 		s.listServices(w, r)
 	case parts[0] == "services" && len(parts) == 2 && r.Method == http.MethodGet:
@@ -122,14 +135,96 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getAgent(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	inv := detectInventory(r.Context())
+	profile := buildHardwareProfile(inv)
+	suggested := suggestCapacity(inv)
 	writeJSON(w, map[string]any{
-		"name":              hostName(),
-		"version":           s.version,
-		"heartbeat_at":      now,
-		"declared_capacity": s.cfg.DeclaredCapacity,
-		"hardware":          inv,
-		"services":          s.serviceRows(r.Context()),
+		"name":                hostName(),
+		"version":             s.version,
+		"heartbeat_at":        now,
+		"declared_capacity":   s.cfg.DeclaredCapacity,
+		"suggested_capacity":  suggested,
+		"fingerprint":         machineFingerprint(),
+		"hardware":            inv,
+		"hardware_profile":    profile,
+		"services":            s.serviceRows(r.Context()),
+		"discovered_services": discoverLocalServices(r.Context()),
 	})
+}
+
+func (s *Server) getDiscoverServices(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{
+		"services": discoverLocalServices(r.Context()),
+		"note":     "Découverte locale allow-listée (ports/units connus) — pas de scan arbitraire.",
+	})
+}
+
+func (s *Server) getModels(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{
+		"models": listLocalModels(r.Context()),
+		"engine": "ollama",
+	})
+}
+
+func (s *Server) postModelPull(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Name) == "" {
+		http.Error(w, `{"error":"name requis"}`, http.StatusBadRequest)
+		return
+	}
+	op := s.ops.Create("ollama", "pull:"+body.Name)
+	writeJSON(w, map[string]any{
+		"operation_id": op.ID,
+		"phase":        op.Phase,
+		"model":        body.Name,
+		"note":         "pull accepté — suivi via /v1/operations/{id}",
+	})
+	go func() {
+		s.ops.Update(op.ID, ops.PhaseRunning, "ollama pull "+body.Name)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "ollama", "pull", body.Name)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			s.ops.Update(op.ID, ops.PhaseFailed, strings.TrimSpace(string(out))+" "+err.Error())
+			return
+		}
+		s.ops.Update(op.ID, ops.PhaseSucceeded, "pulled "+body.Name)
+	}()
+}
+
+func (s *Server) postModelDelete(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Name) == "" {
+		http.Error(w, `{"error":"name requis"}`, http.StatusBadRequest)
+		return
+	}
+	op := s.ops.Create("ollama", "delete:"+body.Name)
+	writeJSON(w, map[string]any{
+		"operation_id": op.ID,
+		"phase":        op.Phase,
+		"model":        body.Name,
+		"note":         "delete accepté — suivi via /v1/operations/{id}",
+	})
+	go func() {
+		s.ops.Update(op.ID, ops.PhaseRunning, "ollama rm "+body.Name)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "ollama", "rm", body.Name)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			s.ops.Update(op.ID, ops.PhaseFailed, strings.TrimSpace(string(out))+" "+err.Error())
+			return
+		}
+		s.ops.Update(op.ID, ops.PhaseSucceeded, "deleted "+body.Name)
+	}()
+}
+
+func (s *Server) getGPUTelemetry(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, readGPUTelemetry(r.Context()))
 }
 
 func (s *Server) serviceRows(ctx context.Context) []map[string]any {

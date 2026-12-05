@@ -77,6 +77,18 @@ type Host struct {
 	GPUVRAMMB             int        `json:"gpu_vram_mb,omitempty"`
 	GPUVRAMFreeMB         int        `json:"gpu_vram_free_mb,omitempty"`
 	InventoryUpdatedAt    *time.Time `json:"inventory_updated_at,omitempty"`
+	Fingerprint           string     `json:"fingerprint,omitempty"`
+	LabelsJSON            string     `json:"labels_json,omitempty"`
+	Quarantined           bool       `json:"quarantined,omitempty"`
+	QuarantineReason      string     `json:"quarantine_reason,omitempty"`
+	DesiredConfigJSON     string     `json:"desired_config_json,omitempty"`
+	ObservedConfigJSON    string     `json:"observed_config_json,omitempty"`
+	DriftJSON             string     `json:"drift_json,omitempty"`
+	HealthScore           int        `json:"health_score,omitempty"`
+	GPUVendor             string     `json:"gpu_vendor,omitempty"`
+	GPUProfileJSON        string     `json:"gpu_profile_json,omitempty"`
+	SuggestedCapacity     int        `json:"suggested_capacity,omitempty"`
+	TLSFingerprint        string     `json:"tls_fingerprint,omitempty"`
 	CreatedAt             time.Time  `json:"created_at"`
 }
 
@@ -92,6 +104,13 @@ type HostAgentSnapshot struct {
 	GPUVRAMMB          int
 	GPUVRAMFreeMB      int
 	InventoryUpdatedAt *time.Time
+	Fingerprint        string
+	GPUVendor          string
+	GPUProfileJSON     string
+	SuggestedCapacity  int
+	ObservedConfigJSON string
+	DriftJSON          string
+	HealthScore        int
 }
 
 type CapacityGroup struct {

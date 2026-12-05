@@ -1,10 +1,11 @@
 <template>
-  <div>
+  <div class="onboard-page">
     <p class="back"><NuxtLink to="/flotte">← Flotte</NuxtLink></p>
     <h1 class="display">Wizard onboarding hôte</h1>
-    <p class="meta">Install → test → enroll — une étape visible. Bootstrap host-agent, connectivité, puis enrôlement flotte.</p>
+    <p class="meta">
+      Détecter → bootstrap → test → enroll. L’identité, les services locaux, le GPU et la capacité sont déduits automatiquement.
+    </p>
 
-    <!-- #24 — progress install → test → enroll -->
     <nav class="wizard-progress" aria-label="Progression onboarding">
       <div
         v-for="s in steps"
@@ -16,46 +17,155 @@
       </div>
     </nav>
 
-    <!-- Step 1: Install -->
+    <!-- Step 1: Detect + Install -->
     <section v-if="step === 'install'" class="panel wizard-pane" aria-labelledby="wiz-install">
-      <h2 id="wiz-install">1 · Install</h2>
-      <p class="hint">Génère le bootstrap et la commande one-liner pour l’hôte cible.</p>
-      <div class="grid">
-        <label>
-          Hôte
-          <input v-model="form.host_name" placeholder="ubuntu-c" />
-        </label>
-        <label>
+      <h2 id="wiz-install">1 · Détecter &amp; installer</h2>
+      <p class="hint">
+        Collez l’URL de l’agent (ou un CIDR). Un clic lance identité, healthz, inventaire GPU, fingerprint et scan services.
+      </p>
+
+      <div class="detect-primary">
+        <label class="grow">
           URL agent
-          <input v-model="form.agent_base_url" placeholder="http://ubuntu-c:9100" />
+          <input
+            v-model="form.agent_base_url"
+            placeholder="http://10.0.1.12:9100"
+            @keydown.enter.prevent="runDetect"
+          />
         </label>
         <label>
-          Service contrôlé
-          <input v-model="form.service_name" placeholder="ollama" />
+          Jeton agent (si déjà installé)
+          <input v-model="form.agent_token" type="password" autocomplete="off" placeholder="optionnel pour inventaire complet" />
         </label>
         <label>
-          Unit systemd
-          <input v-model="form.systemd_unit" placeholder="ollama.service" />
-        </label>
-        <label>
-          Capacité déclarée
-          <input v-model.number="form.declared_capacity" type="number" min="1" />
-        </label>
-        <label class="checkbox">
-          <input v-model="form.agent_tls_skip_verify" type="checkbox" />
-          <span>Autoriser TLS skip verify (lab uniquement)</span>
+          CIDR (scan réseau)
+          <input v-model="cidr" placeholder="10.0.1.0/24" />
         </label>
       </div>
       <div class="actions">
-        <button class="btn btn-primary" type="button" :disabled="busy" @click="generate">Générer le bootstrap</button>
+        <button class="btn btn-primary" type="button" :disabled="busy" @click="runDetect">
+          {{ busy && detecting ? 'Détection…' : 'Lancer la détection auto' }}
+        </button>
+        <NuxtLink class="btn" to="/flotte/discover">Discover réseau dédié</NuxtLink>
+        <label class="checkbox inline">
+          <input v-model="form.agent_tls_skip_verify" type="checkbox" />
+          <span>TLS skip verify (lab)</span>
+        </label>
       </div>
+
       <p v-if="error" class="error-box">{{ error }}</p>
+      <p v-if="probe?.note" class="note">{{ probe.note }}</p>
+
+      <!-- Network hits from CIDR -->
+      <div v-if="probe?.network?.length" class="detect-block">
+        <h3>Agents trouvés sur le CIDR</h3>
+        <ul class="hit-list">
+          <li v-for="h in probe.network.filter((x: any) => x.ok)" :key="h.url">
+            <button class="btn" type="button" :disabled="h.enrolled" @click="pickNetworkHit(h)">
+              {{ h.url }} {{ h.enrolled ? '(déjà enrôlé)' : '→ utiliser' }}
+            </button>
+          </li>
+        </ul>
+      </div>
+
+      <!-- Detection results -->
+      <div v-if="probe" class="detect-block results" :class="{ ok: probe.ok || probe.healthz_ok }">
+        <h3>Détections</h3>
+        <ul class="chip-row" v-if="probe.detections?.length">
+          <li v-for="d in probe.detections" :key="d" class="chip">{{ d }}</li>
+        </ul>
+        <div class="fiche-machine" aria-label="Inventaire détecté">
+          <div class="fiche-cell">
+            <span class="fiche-label">Identité</span>
+            <div class="fiche-value">{{ form.host_name || '—' }}</div>
+            <div class="fiche-sub">
+              <span v-if="identity?.is_ip">IP → nom éditable</span>
+              <span v-else>{{ identity?.hostname_hint || '—' }}</span>
+            </div>
+          </div>
+          <div class="fiche-cell">
+            <span class="fiche-label">Agent</span>
+            <div class="fiche-value">{{ probe.healthz_ok ? (probe.agent_ok ? 'inventaire OK' : 'healthz OK') : 'injoignable' }}</div>
+            <div class="fiche-sub">{{ probe.agent_version || 'install requise si KO' }}</div>
+          </div>
+          <div class="fiche-cell">
+            <span class="fiche-label">GPU / CPU</span>
+            <div class="fiche-value">{{ probe.hardware?.gpu_summary || probe.hardware_profile?.vendor || '—' }}</div>
+            <div class="fiche-sub">
+              suggéré {{ probe.suggested_capacity ?? form.declared_capacity }} places
+              <span v-if="probe.hardware?.gpu_vram_mb_total"> · {{ Math.round(probe.hardware.gpu_vram_mb_total / 1024) }} Go</span>
+            </div>
+          </div>
+          <div class="fiche-cell">
+            <span class="fiche-label">Fingerprint</span>
+            <div class="fiche-value mono">{{ probe.fingerprint || '—' }}</div>
+            <div class="fiche-sub" v-if="probe.re_enroll_of">ré-enroll de {{ probe.re_enroll_of }}</div>
+          </div>
+        </div>
+
+        <div v-if="probe.discovered_services?.length" class="discovered">
+          <h3>Services détectés — cliquer pour préremplir</h3>
+          <ul>
+            <li v-for="s in probe.discovered_services" :key="s.name + s.port">
+              <button
+                class="btn"
+                type="button"
+                :class="{ 'btn-primary': form.service_name === s.name }"
+                @click="applyDiscovered(s)"
+              >
+                {{ s.name }} · {{ s.state }} · :{{ s.port }}
+              </button>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Autofill summary + overrides -->
+      <details class="overrides" :open="showOverrides">
+        <summary>Valeurs préremplies (ajuster si besoin)</summary>
+        <div class="grid">
+          <label>
+            Hôte
+            <input v-model="form.host_name" placeholder="déduit automatiquement" />
+          </label>
+          <label>
+            SSH bastion (optionnel)
+            <input v-model="form.ssh_target" placeholder="ubuntu@10.0.1.12" />
+          </label>
+          <label>
+            Service contrôlé
+            <input v-model="form.service_name" placeholder="ollama" />
+          </label>
+          <label>
+            Unit systemd
+            <input v-model="form.systemd_unit" placeholder="ollama.service" />
+          </label>
+          <label>
+            Capacité déclarée
+            <input v-model.number="form.declared_capacity" type="number" min="1" />
+            <span v-if="probe?.suggested_capacity" class="hint-inline">suggérée : {{ probe.suggested_capacity }}</span>
+          </label>
+          <label>
+            Labels (k=v, …)
+            <input v-model="labelsRaw" placeholder="dc=paris,tier=lab" />
+          </label>
+        </div>
+      </details>
+
+      <div class="actions">
+        <button class="btn btn-primary" type="button" :disabled="busy || !canBootstrap" @click="generate">
+          Générer le bootstrap
+        </button>
+      </div>
       <p v-if="success && step === 'install'" class="ok">{{ success }}</p>
 
       <div v-if="recipe" class="one-liner-block">
         <h3>Commande one-liner</h3>
         <textarea class="code" readonly :value="recipe.install_one_liner" rows="10" />
-        <!-- #25 — copy flash success -->
+        <div v-if="recipe.ssh_bootstrap" class="ssh-box">
+          <h3>SSH one-shot (bastion)</h3>
+          <textarea class="code" readonly :value="recipe.ssh_bootstrap" rows="6" />
+        </div>
         <div class="copy-row">
           <button
             class="btn btn-primary copy-flash"
@@ -77,12 +187,12 @@
     <!-- Step 2: Test -->
     <section v-else-if="step === 'test'" class="panel wizard-pane" aria-labelledby="wiz-test">
       <h2 id="wiz-test">2 · Test</h2>
-      <p class="hint">Valide la connectivité agent après installation sur l’hôte.</p>
+      <p class="hint">Valide la connectivité et rafraîchit les détections (services, fingerprint, GPU, score santé).</p>
       <p class="mono host-line">hôte <strong>{{ recipe?.host || form.host_name }}</strong> · {{ form.agent_base_url }}</p>
       <div class="actions">
-        <button class="btn" type="button" @click="step = 'install'">← Install</button>
+        <button class="btn" type="button" @click="step = 'install'">← Détecter</button>
         <button class="btn btn-primary" type="button" :disabled="busy || !recipe?.host" @click="testConnectivity">
-          Tester la connectivité
+          Tester &amp; re-détecter
         </button>
       </div>
       <p v-if="error" class="error-box">{{ error }}</p>
@@ -90,10 +200,12 @@
 
       <div v-if="testResult" class="test-result">
         <h3>Résultat du test</h3>
-        <p><strong>Version agent :</strong> {{ testResult.agent_version || '—' }}</p>
-        <p><strong>Capacité déclarée :</strong> {{ testResult.declared_capacity || '—' }}</p>
-        <p><strong>Heartbeat :</strong> {{ formatTime(testResult.heartbeat_at) }}</p>
-        <!-- #26 — fiche machine -->
+        <ul class="chip-row">
+          <li class="chip">version {{ testResult.agent_version || '—' }}</li>
+          <li class="chip">capacité {{ testResult.declared_capacity || '—' }}</li>
+          <li class="chip">suggérée {{ testResult.suggested_capacity ?? '—' }}</li>
+          <li class="chip">score {{ testResult.health_score ?? '—' }}</li>
+        </ul>
         <div class="fiche-machine" aria-label="Inventaire matériel">
           <div class="fiche-cell">
             <span class="fiche-label">CPU</span>
@@ -103,15 +215,26 @@
           <div class="fiche-cell">
             <span class="fiche-label">GPU</span>
             <div class="fiche-value">{{ testResult.hardware?.gpu_summary || '—' }}</div>
-            <div class="fiche-vram" v-if="testResult.hardware?.gpu_vram_mb_total">
-              <span class="vram-bar" aria-hidden="true"><span style="width:100%" /></span>
-              <span class="tabular mono">{{ Math.round(testResult.hardware.gpu_vram_mb_total / 1024) }} Go</span>
-            </div>
+            <div class="fiche-sub">{{ testResult.hardware_profile?.vendor || '—' }}</div>
           </div>
           <div class="fiche-cell">
             <span class="fiche-label">Driver</span>
             <div class="fiche-value">{{ testResult.hardware?.gpu_driver || '—' }}</div>
           </div>
+          <div class="fiche-cell">
+            <span class="fiche-label">Fingerprint</span>
+            <div class="fiche-value mono">{{ testResult.fingerprint || '—' }}</div>
+          </div>
+        </div>
+        <div v-if="testResult.discovered_services?.length" class="discovered">
+          <h3>Services détectés</h3>
+          <ul>
+            <li v-for="s in testResult.discovered_services" :key="s.name + s.port">
+              <button class="btn" type="button" @click="applyDiscovered(s)">
+                {{ s.name }} · {{ s.state }} · :{{ s.port }}
+              </button>
+            </li>
+          </ul>
         </div>
         <p class="note">{{ testResult.note }}</p>
         <div class="actions">
@@ -128,8 +251,12 @@
     <!-- Step 3: Enroll -->
     <section v-else class="panel wizard-pane" aria-labelledby="wiz-enroll">
       <h2 id="wiz-enroll">3 · Enroll</h2>
-      <p class="hint">Confirme l’enrôlement flotte — l’hôte est inventorié et prêt pour l’admission trafic.</p>
-      <p class="mono host-line">hôte <strong>{{ recipe?.host || form.host_name }}</strong> · service <strong>{{ form.service_name }}</strong></p>
+      <p class="hint">Confirme l’enrôlement flotte — inventaire + labels + fingerprint prêts pour l’admission.</p>
+      <p class="mono host-line">
+        hôte <strong>{{ recipe?.host || form.host_name }}</strong>
+        · service <strong>{{ form.service_name }}</strong>
+        · capacité <strong>{{ form.declared_capacity }}</strong>
+      </p>
 
       <div v-if="enrolled" class="enroll-ok">
         <p class="ok">Hôte enrôlé — connectivité validée (événement flotte <span class="mono">fleet_enroll</span>).</p>
@@ -149,6 +276,9 @@
         >
           {{ enrolled ? 'Enrôlé' : 'Confirmer l’enrôlement' }}
         </button>
+        <NuxtLink v-if="recipe?.host" class="btn btn-primary" :to="`/flotte/${recipe.host}`">
+          Gérer l’hôte
+        </NuxtLink>
         <NuxtLink
           v-if="recipe?.host"
           class="btn"
@@ -165,26 +295,35 @@
 </template>
 
 <script setup lang="ts">
+const route = useRoute()
 const { api } = useApi()
 const toast = useToast()
 
 type WizardStep = 'install' | 'test' | 'enroll'
 
 const steps = [
-  { id: 'install' as const, label: 'Install' },
+  { id: 'install' as const, label: 'Détecter' },
   { id: 'test' as const, label: 'Test' },
   { id: 'enroll' as const, label: 'Enroll' },
 ]
 
 const step = ref<WizardStep>('install')
 const form = ref({
-  host_name: 'ubuntu-c',
-  agent_base_url: 'http://ubuntu-c:9100',
+  host_name: '',
+  agent_base_url: '',
+  agent_token: '',
+  ssh_target: '',
   service_name: 'ollama',
   systemd_unit: 'ollama.service',
   declared_capacity: 1,
   agent_tls_skip_verify: false,
 })
+const cidr = ref('')
+const labelsRaw = ref('')
+const identity = ref<any>(null)
+const probe = ref<any>(null)
+const detecting = ref(false)
+const showOverrides = ref(false)
 const busy = ref(false)
 const error = ref('')
 const success = ref('')
@@ -194,17 +333,82 @@ const enrolled = ref(false)
 const copied = ref(false)
 let copyTimer: ReturnType<typeof setTimeout> | null = null
 
-function stepIndex(id: WizardStep) {
-  return steps.findIndex((s) => s.id === id)
+const canBootstrap = computed(() => !!(form.value.agent_base_url.trim() && (form.value.host_name.trim() || probe.value)))
+
+function parseLabels() {
+  const out: Record<string, string> = {}
+  for (const part of labelsRaw.value.split(',')) {
+    const [k, ...rest] = part.split('=')
+    if (!k?.trim() || !rest.length) continue
+    out[k.trim()] = rest.join('=').trim()
+  }
+  return out
 }
 
-function formatTime(v?: string) {
-  if (!v) return '—'
-  return new Intl.DateTimeFormat('fr-FR', {
-    timeZone: 'Europe/Paris',
-    dateStyle: 'short',
-    timeStyle: 'medium',
-  }).format(new Date(v))
+function applyAutofill(af: any) {
+  if (!af) return
+  if (af.host_name) form.value.host_name = af.host_name
+  else if (af.suggested_name) form.value.host_name = af.suggested_name
+  if (af.agent_base_url) form.value.agent_base_url = af.agent_base_url
+  if (af.service_name) form.value.service_name = af.service_name
+  if (af.systemd_unit) form.value.systemd_unit = af.systemd_unit
+  if (af.declared_capacity > 0) form.value.declared_capacity = af.declared_capacity
+}
+
+async function runDetect() {
+  busy.value = true
+  detecting.value = true
+  error.value = ''
+  success.value = ''
+  try {
+    probe.value = await api('/api/admin/host-probe', {
+      method: 'POST',
+      body: JSON.stringify({
+        agent_base_url: form.value.agent_base_url,
+        agent_token: form.value.agent_token || undefined,
+        agent_tls_skip_verify: form.value.agent_tls_skip_verify,
+        host_name: form.value.host_name,
+        cidr: cidr.value.trim() || undefined,
+        port: 9100,
+      }),
+    })
+    identity.value = probe.value?.identity || null
+    if (probe.value?.autofill) {
+      applyAutofill(probe.value.autofill)
+    } else if (identity.value?.suggested_name && !form.value.host_name) {
+      form.value.host_name = identity.value.suggested_name
+    }
+    if (probe.value?.suggested_capacity > 0 && form.value.declared_capacity <= 1) {
+      form.value.declared_capacity = probe.value.suggested_capacity
+    }
+    // Auto-pick first discovered service
+    const services = probe.value?.discovered_services || []
+    if (services.length === 1) applyDiscovered(services[0])
+    showOverrides.value = true
+    toast.success('Détection terminée', (probe.value?.detections || []).slice(0, 3).join(' · ') || 'OK')
+  } catch (e: any) {
+    error.value = e.message
+    toast.error('Détection', e.message)
+  } finally {
+    busy.value = false
+    detecting.value = false
+  }
+}
+
+function pickNetworkHit(h: any) {
+  form.value.agent_base_url = h.url
+  cidr.value = ''
+  runDetect()
+}
+
+function applyDiscovered(s: any) {
+  if (s?.name) form.value.service_name = s.name
+  if (s?.systemd_unit) form.value.systemd_unit = s.systemd_unit
+  toast.success('Service prérempli', s.name)
+}
+
+function stepIndex(id: WizardStep) {
+  return steps.findIndex((s) => s.id === id)
 }
 
 function goTest() {
@@ -243,10 +447,29 @@ async function generate() {
   enrolled.value = false
   testResult.value = null
   try {
+    if (!form.value.host_name.trim()) {
+      const id = await api('/api/admin/host-resolve-identity', {
+        method: 'POST',
+        body: JSON.stringify({
+          agent_base_url: form.value.agent_base_url,
+          host_name: form.value.host_name,
+        }),
+      })
+      identity.value = id
+      if (id?.suggested_name) form.value.host_name = id.suggested_name
+    }
     recipe.value = await api('/api/admin/host-onboarding', {
       method: 'POST',
-      body: JSON.stringify(form.value),
+      body: JSON.stringify({
+        ...form.value,
+        agent_token: form.value.agent_token || undefined,
+        labels: parseLabels(),
+      }),
     })
+    if (recipe.value?.host) form.value.host_name = recipe.value.host
+    if (recipe.value?.agent_token && !form.value.agent_token) {
+      form.value.agent_token = recipe.value.agent_token
+    }
     success.value = 'Bootstrap généré et endpoint enregistré côté console.'
     toast.success('Bootstrap généré', form.value.host_name)
   } catch (e: any) {
@@ -264,8 +487,15 @@ async function testConnectivity() {
   success.value = ''
   try {
     testResult.value = await api(`/api/admin/hosts/${recipe.value.host}/agent/test`, { method: 'POST' })
-    success.value = 'Connectivité validée.'
+    success.value = 'Connectivité validée — détections rafraîchies.'
     enrolled.value = !!testResult.value?.ok
+    if (testResult.value?.suggested_capacity > 0) {
+      form.value.declared_capacity = testResult.value.suggested_capacity
+    }
+    const services = testResult.value?.discovered_services || []
+    if (services.length && form.value.service_name === 'ollama') {
+      applyDiscovered(services[0])
+    }
     toast.success('Connectivité validée', recipe.value.host)
   } catch (e: any) {
     error.value = e.message
@@ -278,7 +508,6 @@ async function testConnectivity() {
 
 async function confirmEnroll() {
   if (!recipe.value?.host) return
-  // Connectivity test is the enroll signal (fleet_enroll audit). Re-run if needed.
   if (!testResult.value?.ok) {
     await testConnectivity()
   }
@@ -287,6 +516,14 @@ async function confirmEnroll() {
     success.value = 'Enrôlement confirmé — hôte inventorié dans la flotte.'
   }
 }
+
+onMounted(() => {
+  const q = route.query.agent_base_url
+  if (typeof q === 'string' && q.trim()) {
+    form.value.agent_base_url = q.trim()
+    runDetect()
+  }
+})
 </script>
 
 <style scoped>
@@ -296,10 +533,56 @@ h2 { margin: 0 0 8px; font-size: 1.1rem; }
 h3 { margin: var(--space-4) 0 8px; font-size: 0.98rem; }
 .meta { color: var(--muted); margin-bottom: var(--space-2); }
 .hint { color: var(--muted); font-size: 0.9rem; margin: 0 0 var(--space-3); }
+.hint-inline { color: var(--muted); font-size: 0.8rem; }
+.detect-primary {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  margin-bottom: 8px;
+}
+.detect-primary .grow { grid-column: 1 / -1; }
+@media (min-width: 900px) {
+  .detect-primary .grow { grid-column: span 2; }
+}
+.detect-block {
+  margin-top: var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--surface-raised, #fff) 88%, transparent);
+}
+.detect-block.results.ok { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
+.chip-row { list-style: none; padding: 0; margin: 0 0 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+.chip {
+  padding: 4px 10px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent, #0891b2) 12%, transparent);
+  color: var(--text);
+  font-size: 0.85rem;
+}
+.hit-list { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.discovered ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.overrides {
+  margin-top: var(--space-4);
+  padding: var(--space-3);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+.overrides summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.ssh-box { margin-top: var(--space-3); }
 .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
 label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 0.9rem; }
-input, textarea { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: #fff; color: var(--text); }
-.checkbox { display: flex; flex-direction: row; align-items: center; gap: 8px; margin-top: 24px; }
+input, textarea {
+  width: 100%; box-sizing: border-box; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: #fff; color: var(--text); font-family: var(--mono);
+}
+.checkbox { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.checkbox.inline { margin: 0; }
 .checkbox input { width: auto; }
 .actions { display: flex; gap: 12px; margin-top: 16px; flex-wrap: wrap; align-items: center; }
 .code { font-family: var(--mono); min-height: 80px; }
@@ -309,5 +592,18 @@ input, textarea { width: 100%; box-sizing: border-box; padding: 10px 12px; borde
 .one-liner-block { margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px dashed var(--border); }
 .copy-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 .test-result, .curl-box, .enroll-ok, .enroll-pending { margin-top: var(--space-4); }
-.fiche-machine { margin: var(--space-3) 0; }
+.fiche-machine {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  margin: var(--space-3) 0;
+}
+.fiche-cell {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.fiche-label { display: block; font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.fiche-value { font-weight: 600; margin-top: 4px; word-break: break-word; }
+.fiche-sub { color: var(--muted); font-size: 0.85rem; margin-top: 2px; }
 </style>

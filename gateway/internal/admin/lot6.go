@@ -56,6 +56,14 @@ func fleetActionLabel(action string) string {
 		return "Agent hôte joignable"
 	case FleetActionAgentOffline:
 		return "Agent hôte indisponible"
+	case "host_quarantine":
+		return "Quarantaine hôte"
+	case "host_model_pull":
+		return "Pull modèle hôte"
+	case "host_model_delete":
+		return "Delete modèle hôte"
+	case "hosts_bulk":
+		return "Action bulk labels"
 	default:
 		return action
 	}

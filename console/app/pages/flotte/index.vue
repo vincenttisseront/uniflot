@@ -30,6 +30,7 @@
         </select>
       </label>
       <button class="btn" type="button" @click="resetFilters">Réinitialiser filtres</button>
+      <NuxtLink class="btn" to="/flotte/discover">Discover réseau</NuxtLink>
       <NuxtLink class="btn btn-primary" to="/flotte/onboarding">Onboarder un hôte</NuxtLink>
     </div>
 
@@ -156,21 +157,27 @@
     <section class="panel hosts-panel">
       <h2>Agents hôte</h2>
       <div class="table-wrap">
-        <table class="table" v-if="data?.hosts?.length">
+        <table class="table" v-if="filteredHosts.length">
           <thead>
             <tr>
               <th>Hôte</th>
+              <th>Santé</th>
               <th>Agent</th>
               <th>Version</th>
-              <th>Capacité déclarée</th>
+              <th>Capacité</th>
               <th>CPU</th>
               <th>GPU / driver</th>
               <th>VRAM</th>
+              <th></th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="h in data.hosts" :key="h.id">
-              <td>{{ h.name }}</td>
+            <tr v-for="h in filteredHosts" :key="h.id" :class="{ quarantined: h.quarantined }">
+              <td>
+                <NuxtLink :to="`/flotte/${h.name}`">{{ h.name }}</NuxtLink>
+                <div v-if="h.quarantined" class="svc warn">Quarantaine{{ h.quarantine_reason ? ` · ${h.quarantine_reason}` : '' }}</div>
+              </td>
+              <td class="num tabular">{{ h.health_score ?? '—' }}</td>
               <td>
                 <span class="badge" :class="h.agent_reachable ? 'badge-ok' : h.agent_configured ? 'badge-warn' : ''">
                   {{ h.agent_status_label }}
@@ -179,15 +186,16 @@
                 <div class="svc" v-if="h.last_error">{{ h.last_error }}</div>
               </td>
               <td>{{ h.agent_version || '—' }}</td>
-              <td class="num">{{ h.declared_capacity || '—' }}</td>
+              <td class="num">{{ h.declared_capacity || h.suggested_capacity || '—' }}</td>
               <td>{{ h.cpu || '—' }}</td>
-              <td>{{ h.gpu || '—' }}<span v-if="h.driver"> · {{ h.driver }}</span></td>
+              <td>{{ h.gpu || '—' }}<span v-if="h.driver"> · {{ h.driver }}</span><span v-if="h.gpu_vendor"> · {{ h.gpu_vendor }}</span></td>
               <td>
                 <div class="vram-inline compact">
                   <span class="vram-bar"><span :style="{ width: `${hostVramPct(h)}%` }" /></span>
                   <span class="tabular">{{ hostVramText(h) }}</span>
                 </div>
               </td>
+              <td><NuxtLink class="btn" :to="`/flotte/${h.name}`">Ops</NuxtLink></td>
             </tr>
           </tbody>
         </table>
@@ -301,6 +309,16 @@ const filtered = computed(() => {
     if (stateFilter.value && s.node_state !== stateFilter.value) return false
     if (!q.value) return true
     const hay = `${s.host_name} ${s.service_name}`.toLowerCase()
+    return hay.includes(q.value.toLowerCase())
+  })
+})
+
+const filteredHosts = computed(() => {
+  const list = data.value?.hosts || []
+  return list.filter((h: any) => {
+    if (!q.value) return true
+    const labels = h.labels ? Object.entries(h.labels).map(([k, v]) => `${k}=${v}`).join(' ') : ''
+    const hay = `${h.name} ${h.gpu_vendor || ''} ${labels}`.toLowerCase()
     return hay.includes(q.value.toLowerCase())
   })
 })
@@ -642,6 +660,8 @@ h2 { margin: 0 0 12px; font-size: 1.05rem; font-family: var(--font-display); }
 .table th, .table td { padding-left: 12px; padding-right: 12px; }
 .host { font-weight: 600; }
 .svc { color: var(--muted); font-size: 0.92rem; }
+.svc.warn { color: var(--warn); }
+tr.quarantined td { background: color-mix(in srgb, var(--warn) 8%, transparent); }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .note { color: var(--muted); font-size: 0.9rem; margin-top: 12px; }
 
