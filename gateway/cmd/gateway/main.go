@@ -325,6 +325,8 @@ func main() {
 	mux.HandleFunc("/v1/chat/completions", protect(wrapFleetRefusal(proxy.HandleOpenAIChatCompletions, st, fleet)))
 	mux.HandleFunc("/v1/embeddings", protect(wrapFleetRefusal(proxy.HandleOpenAIEmbeddings, st, fleet)))
 	mux.HandleFunc("/v1/mcp/tools", protect(mcpProxy.HandleOpenAIToolsList))
+	// Lot 20 #19 — mint short-lived CI JWT from a parent client key (no RPM quota on mint).
+	mux.HandleFunc("/v1/auth/token", gatewayAuth.RequireClientKey(gatewayAuth.HandleMintToken))
 
 	mux.HandleFunc("/mcp", protect(mcpProxy.Handle))
 	mux.HandleFunc("/mcp/", protect(mcpProxy.Handle))
@@ -407,7 +409,7 @@ func withCORS(origin string, next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Uniflot-Session, X-Uniflot-Priority, X-Uniflot-MCP-Tools, X-Request-Id, traceparent, tracestate")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary, X-Uniflot-Session, X-Uniflot-Sticky, X-Uniflot-Context, X-Uniflot-Stream, X-Uniflot-Embed-Batch, X-Uniflot-Cache, X-Uniflot-Priority, X-Uniflot-Quota, X-Uniflot-OpenAI-Compat, X-Uniflot-Vision, X-Uniflot-MCP-Tools, X-Request-Id, traceparent, tracestate")
+			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary, X-Uniflot-Session, X-Uniflot-Sticky, X-Uniflot-Context, X-Uniflot-Stream, X-Uniflot-Embed-Batch, X-Uniflot-Cache, X-Uniflot-Priority, X-Uniflot-Quota, X-Uniflot-OpenAI-Compat, X-Uniflot-Vision, X-Uniflot-MCP-Tools, X-Uniflot-Auth, X-Request-Id, traceparent, tracestate")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

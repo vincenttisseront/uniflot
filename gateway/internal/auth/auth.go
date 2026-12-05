@@ -284,7 +284,7 @@ func (a *Auth) RequireRoles(next http.HandlerFunc, roles ...store.Role) http.Han
 func (a *Auth) RequireClientKey(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		key := extractClientKey(r)
-		info, ok := a.LookupKey(key)
+		info, ok := a.ResolveClientCredential(key)
 		if !ok {
 			http.Error(w, `{"error":"clé cliente invalide"}`, http.StatusUnauthorized)
 			return
@@ -304,6 +304,11 @@ func (a *Auth) RequireClientKey(next http.HandlerFunc) http.HandlerFunc {
 			w.WriteHeader(denied.Status)
 			_, _ = w.Write([]byte(`{"error":"` + denied.Err + `","kind":"` + denied.Kind + `"}`))
 			return
+		}
+		if LooksLikeJWT(key) {
+			w.Header().Set("X-Uniflot-Auth", "ttl")
+		} else {
+			w.Header().Set("X-Uniflot-Auth", "api_key")
 		}
 		ctx := ContextWithClientKey(r.Context(), &info)
 		next(w, r.WithContext(ctx))

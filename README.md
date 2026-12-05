@@ -21,6 +21,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 17** : webhooks flotte (`node_drain`, `model_unavailable`, `quota_soft`) + presets IDE Cursor/Continue/OpenWebUI (`OPENAI_BASE_URL`).
 - **Lot 18** : discovery machine-readable `/.well-known/uniflot.json` + passthrough `X-Request-Id` / `traceparent` (Ollama + audit MCP).
 - **Lot 19** : vision multimodal (images base64/URL, refus si pas de capacité) + MCP flotte exposé comme `tools` OpenAI (`X-Uniflot-MCP-Tools`, `GET /v1/mcp/tools`).
+- **Lot 20** : jetons JWT/TTL pour CI éphémère (`POST /v1/auth/token`) + suite contract tests (`contracts/`, Compose profile `contracts`).
 
 ## Démarrage démo (sans GPU)
 
@@ -188,6 +189,15 @@ bash scripts/demo-lot19.sh
 
 Vérifie le refus vision sur un modèle text-only, `GET /v1/mcp/tools`, et l’injection/exécution MCP via `X-Uniflot-MCP-Tools` sur `/v1/chat/completions`.
 
+Lot 20 (jetons TTL + contract tests) :
+
+```bash
+bash scripts/demo-lot20.sh
+# ou : docker compose --profile contracts up --build --abort-on-container-exit
+```
+
+Mint `POST /v1/auth/token` (JWT HS256, `X-Uniflot-Auth: ttl`), docs `docs/ci-tokens.md` + `docs/contract-tests.md`, suite publique `contracts/`.
+
 ## Tests automatisés
 
 ```bash
@@ -196,6 +206,7 @@ cd host-agent && go test ./... -count=1
 cd console && pnpm install && pnpm run build
 cd sdk/python && pip install -e '.[dev]' && pytest -q
 cd sdk/typescript && npm install && npm test && npm run build
+cd contracts && UNIFLOT_BASE_URL=http://localhost:8080 UNIFLOT_API_KEY=demo-client-key go test -count=1 ./...
 ```
 
 Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/ide-presets.md`, `docs/host-agent.md`, `docs/lot5-recette.md`, `sdk/python/README.md`, `sdk/typescript/README.md`.
