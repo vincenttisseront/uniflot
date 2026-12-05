@@ -189,6 +189,8 @@ type FleetSettings struct {
 	PriorityQueueEnabled    bool        `json:"priority_queue_enabled"`
 	QueueWaitVIPMs          int         `json:"queue_wait_vip_ms"`
 	QueueWaitBatchMs        int         `json:"queue_wait_batch_ms"`
+	MetricsEnabled          bool        `json:"metrics_enabled"`
+	MetricsSampleSize       int         `json:"metrics_sample_size"`
 	UpdatedAt               time.Time   `json:"updated_at"`
 }
 
@@ -308,6 +310,8 @@ type CanaryRoute struct {
 	Percent            int       `json:"percent"` // typically 5–10
 	CanaryServiceID    string    `json:"canary_service_id"`
 	CanaryUpstreamName string    `json:"canary_upstream_name"`
+	DualPathEnabled    bool      `json:"dual_path_enabled"`  // lot 15: measure A/B before switch
+	DualPathPercent    int       `json:"dual_path_percent"`  // % of baseline reqs that also probe canary
 	UpdatedAt          time.Time `json:"updated_at"`
 }
 
@@ -341,4 +345,22 @@ type CanaryOutcome struct {
 	LatencyMs     int       `json:"latency_ms"`
 	Error         string    `json:"error,omitempty"`
 	Detail        string    `json:"detail,omitempty"`
+}
+
+// CanaryPerfOutcome records dual-path baseline vs canary latency before promotion.
+type CanaryPerfOutcome struct {
+	ID                 string    `json:"id"`
+	CreatedAt          time.Time `json:"created_at"`
+	PublicModel        string    `json:"public_model"`
+	BaselineServiceID  string    `json:"baseline_service_id"`
+	CanaryServiceID    string    `json:"canary_service_id"`
+	CanaryUpstreamName string    `json:"canary_upstream_name"`
+	CorrelationID      string    `json:"correlation_id"`
+	BaselineStatus     int       `json:"baseline_status"`
+	CanaryStatus       int       `json:"canary_status"`
+	BaselineLatencyMs  int       `json:"baseline_latency_ms"`
+	CanaryLatencyMs    int       `json:"canary_latency_ms"`
+	GapMs              int       `json:"gap_ms"` // canary - baseline (positive = canary slower)
+	CanaryError        string    `json:"canary_error,omitempty"`
+	Detail             string    `json:"detail,omitempty"`
 }

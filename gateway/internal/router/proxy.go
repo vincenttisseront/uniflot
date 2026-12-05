@@ -13,13 +13,15 @@ import (
 	"time"
 
 	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
+	"github.com/vincenttisseront/uniflot/gateway/internal/metrics"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 )
 
 type Proxy struct {
 	Selector     *Selector
 	HTTP         *http.Client
-	Traffic      *Traffic               // optional: shadow + canary (lot 7)
+	Traffic      *Traffic               // optional: shadow + canary (lot 7/15)
+	Metrics      *metrics.Registry      // optional: TTFT / tokens/s per key (lot 15)
 	OnFleetEvent func(store.AuditEvent) // optional: failover / upstream errors
 	HostNames    func(ctx context.Context, serviceID string) (hostName string, desired store.DesiredState)
 	Cache        *ResponseCache         // optional: semantic response cache (lot 14)
@@ -309,6 +311,7 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	// Shadow never blocks the client path; duplicate after primary status is known.
 	if p.Traffic != nil {
 		p.Traffic.MaybeShadow(r.Context(), p.HTTP, meta.Model, path, trimmedBody, svc, resp.StatusCode, latencyMs, req.ID)
+		p.Traffic.MaybeDualPathCanary(r.Context(), p.HTTP, meta.Model, path, trimmedBody, svc, resp.StatusCode, latencyMs, req.ID, canaryHit)
 	}
 
 	// No automatic retry after the request reached an upstream. No mid-stream server change.
@@ -328,9 +331,10 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	if canaryHit {
 		w.Header().Set("X-Uniflot-Canary", "1")
 	}
+	observed := metrics.NewObservedReader(resp.Body)
 
 	if !streaming && cacheKey != "" && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		raw, err := io.ReadAll(resp.Body)
+		raw, err := io.ReadAll(observed)
 		if err != nil {
 			http.Error(w, `{"error":"upstream read failed"}`, http.StatusBadGateway)
 			return
@@ -339,17 +343,23 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 		p.Cache.Put(cacheKey, CachedResponse{StatusCode: resp.StatusCode, ContentType: ct, Body: raw})
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(raw)
+		p.observePerf(r.Context(), meta.Model, false, observed, float64(latencyMs))
 		return
 	}
 
 	w.WriteHeader(resp.StatusCode)
-	if err := PipeUpstreamStream(w, resp.Body, cancelUp, streamPol); err != nil && err != io.EOF {
+	if err := PipeUpstreamStream(w, observed, cancelUp, streamPol); err != nil && err != io.EOF {
 		if err != ErrSlowClient && err != ErrStreamBufferFull {
 			log.Printf("stream end err request=%s after=%s: %v", req.ID, time.Since(started), err)
 		} else {
 			log.Printf("stream abort slow client request=%s after=%s: %v", req.ID, time.Since(started), err)
 		}
 	}
+	fallbackTTFT := float64(latencyMs)
+	if streaming {
+		fallbackTTFT = 0
+	}
+	p.observePerf(r.Context(), meta.Model, streaming, observed, fallbackTTFT)
 }
 
 func (p *Proxy) acquirePrimary(ctx context.Context, publicModel string, rights ClientRights, sessionID string, class PriorityClass) (*LiveRequest, Candidate, bool, StickyOutcome, error) {
@@ -375,9 +385,13 @@ func (p *Proxy) recordCanaryOutcome(ctx context.Context, publicModel string, can
 	if p.Traffic == nil || p.Traffic.Store == nil {
 		return
 	}
-	// Only persist while a canary route is enabled for this model.
+	// Persist while live canary is enabled OR dual-path measurement is on.
 	route, ok, err := p.Traffic.Store.GetCanaryRoute(ctx, publicModel)
-	if err != nil || !ok || !route.Enabled {
+	if err != nil || !ok || (!route.Enabled && !route.DualPathEnabled) {
+		return
+	}
+	if !route.Enabled && !canaryHit {
+		// Dual-path only: skip per-request canary_outcomes noise; perf table covers it.
 		return
 	}
 	p.Traffic.RecordCanary(ctx, store.CanaryOutcome{
@@ -389,6 +403,36 @@ func (p *Proxy) recordCanaryOutcome(ctx context.Context, publicModel string, can
 		HTTPStatus:    status,
 		LatencyMs:     latencyMs,
 		Error:         errMsg,
+	})
+}
+
+func (p *Proxy) observePerf(ctx context.Context, publicModel string, streaming bool, observed *metrics.ObservedReader, fallbackTTFTMs float64) {
+	if p == nil || p.Metrics == nil || !p.Metrics.Enabled() {
+		return
+	}
+	info := auth.ClientKeyFromContext(ctx)
+	if info == nil || info.ID == "" {
+		return
+	}
+	ttft := float64(0)
+	tps := float64(0)
+	if observed != nil {
+		ttft = observed.TTFTMs()
+		tps = observed.TokensPerSec()
+	}
+	if ttft <= 0 && fallbackTTFTMs > 0 {
+		ttft = fallbackTTFTMs
+	}
+	if ttft <= 0 && observed != nil && observed.TTFTMs() > 0 {
+		ttft = observed.TTFTMs()
+	}
+	p.Metrics.Observe(metrics.Observation{
+		KeyID:        info.ID,
+		KeyLabel:     info.Label,
+		PublicModel:  publicModel,
+		TTFTMs:       ttft,
+		TokensPerSec: tps,
+		Streaming:    streaming,
 	})
 }
 

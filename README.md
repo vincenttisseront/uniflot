@@ -16,6 +16,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 12** : warm pool (pin/unpin, N modèles chauds / nœud) + truncation contexte (`sliding` / `summary`).
 - **Lot 13** : streaming backpressure / chunk coalescing + `POST /v1/embeddings` batché.
 - **Lot 14** : cache sémantique de réponses (TTL, hash prompt + modèle) + limites soft RPM / file VIP vs batch.
+- **Lot 15** : métriques p50/p95 TTFT & tokens/s par clé (Prometheus `/metrics` + OTel `/v1/metrics`) + canary dual-path (écart latence A/B avant bascule).
 
 ## Démarrage démo (sans GPU)
 
@@ -141,10 +142,18 @@ bash scripts/demo-lot14.sh
 
 Active le cache TTL + soft RPM + file VIP/batch, vérifie `X-Uniflot-Cache: miss` → `hit` et `X-Uniflot-Priority` (`vip` chat / `batch` embeddings).
 
+Lot 15 (métriques TTFT + canary dual-path) :
+
+```bash
+bash scripts/demo-lot15.sh
+```
+
+Active la collecte p50/p95, vérifie `/metrics` + `/v1/metrics` + `/api/admin/perf-metrics`, configure dual-path canary et lit `gap_ms_p50` / `recommendation` sur `/api/admin/canary/perf`.
+
 ## Tests automatisés
 
 ```bash
-cd gateway && go test ./internal/connectors/ ./internal/admin/ ./internal/router/ ./internal/mcp/ ./internal/auth/ ./internal/quota/ ./internal/oidc/ -count=1
+cd gateway && go test ./internal/connectors/ ./internal/admin/ ./internal/router/ ./internal/mcp/ ./internal/auth/ ./internal/quota/ ./internal/oidc/ ./internal/metrics/ -count=1
 cd host-agent && go test ./... -count=1
 cd console && pnpm install && pnpm run build
 ```
@@ -157,6 +166,6 @@ Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/host-agent.md`, `docs/lot
 - `host-agent/` — binaire `uniflot-host-agent` (API restreinte sur l’hôte)
 - `console/` — Nuxt 4.6.4
 - `fake-ollama/`, `fake-mcp/`
-- Migrations `001`…`013_lot13`
+- Migrations `001`…`015_lot15`
 
 Limite V1 : une instance gateway ; compteurs / quotas / drainage en mémoire processus.

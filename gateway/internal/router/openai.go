@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/vincenttisseront/uniflot/gateway/internal/metrics"
 )
 
 // HandleOpenAIModels implements GET /v1/models from the federated catalogue.
@@ -156,6 +158,7 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, live.ID, resp.StatusCode, latencyMs, "")
 	if p.Traffic != nil {
 		p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, live.ID)
+		p.Traffic.MaybeDualPathCanary(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, live.ID, canaryHit)
 	}
 
 	streamPol := p.streamPolicySnapshot()
@@ -168,9 +171,10 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	}
 	id := "chatcmpl-" + live.ID
 	created := time.Now().Unix()
+	observed := metrics.NewObservedReader(resp.Body)
 
 	if !stream {
-		raw, _ := io.ReadAll(resp.Body)
+		raw, _ := io.ReadAll(observed)
 		var ollama struct {
 			Message struct {
 				Content string `json:"content"`
@@ -206,6 +210,7 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(payload)
+		p.observePerf(r.Context(), req.Model, false, observed, float64(latencyMs))
 		return
 	}
 
@@ -213,11 +218,12 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
-	_ = PipeOpenAISSE(w, resp.Body, cancelUp, streamPol, OpenAISSEMeta{
+	_ = PipeOpenAISSE(w, observed, cancelUp, streamPol, OpenAISSEMeta{
 		ID:      id,
 		Created: created,
 		Model:   req.Model,
 	})
+	p.observePerf(r.Context(), req.Model, true, observed, 0)
 }
 
 func writeOpenAIRouteError(w http.ResponseWriter, err error) {

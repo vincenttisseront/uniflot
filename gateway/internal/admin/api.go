@@ -16,6 +16,7 @@ import (
 	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
 	"github.com/vincenttisseront/uniflot/gateway/internal/connectors"
 	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
+	"github.com/vincenttisseront/uniflot/gateway/internal/metrics"
 	"github.com/vincenttisseront/uniflot/gateway/internal/oidc"
 	"github.com/vincenttisseront/uniflot/gateway/internal/quota"
 	"github.com/vincenttisseront/uniflot/gateway/internal/router"
@@ -33,7 +34,8 @@ type API struct {
 	SyncNow      func() error
 	Proxy        *router.Proxy
 	WarmPool     *router.WarmPool
-	PublicBase   string // public gateway base URL for MCP client addresses
+	Metrics      *metrics.Registry // lot 15 TTFT / tokens/s
+	PublicBase   string            // public gateway base URL for MCP client addresses
 	OIDC         *oidc.Client
 	Limiter      *quota.Limiter
 	SoftQuota    *auth.SoftQuotaHolder // lot 14 soft RPM
@@ -65,6 +67,7 @@ func (a *API) Mount(mux *http.ServeMux) {
 	a.mountLot12(mux, ops)
 	a.mountLot13(mux, ops)
 	a.mountLot14(mux, ops)
+	a.mountLot15(mux, ops)
 }
 
 func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -253,6 +256,8 @@ func (a *API) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"response_cache_ttl_seconds": settings.ResponseCacheTTLSeconds,
 		"soft_limits_enabled":       settings.SoftLimitsEnabled,
 		"priority_queue_enabled":    settings.PriorityQueueEnabled,
+		"metrics_enabled":           settings.MetricsEnabled,
+		"metrics_sample_size":       settings.MetricsSampleSize,
 		"inventory_ttl_seconds":     settings.InventoryTTLSeconds,
 	})
 }
@@ -1200,6 +1205,8 @@ func (a *API) handleModels(w http.ResponseWriter, r *http.Request) {
 		"priority_queue_enabled":     settings.PriorityQueueEnabled,
 		"queue_wait_vip_ms":          settings.QueueWaitVIPMs,
 		"queue_wait_batch_ms":        settings.QueueWaitBatchMs,
+		"metrics_enabled":            settings.MetricsEnabled,
+		"metrics_sample_size":        settings.MetricsSampleSize,
 		"models":                     out,
 		"overrides":                  overrides,
 	})

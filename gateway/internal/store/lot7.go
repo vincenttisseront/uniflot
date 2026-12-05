@@ -81,7 +81,8 @@ func (s *Store) DeleteShadowRoute(ctx context.Context, publicModel string) error
 
 func (s *Store) ListCanaryRoutes(ctx context.Context) ([]CanaryRoute, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, public_model, enabled, percent, canary_service_id, canary_upstream_name, updated_at
+		SELECT id, public_model, enabled, percent, canary_service_id, canary_upstream_name,
+			COALESCE(dual_path_enabled, false), COALESCE(dual_path_percent, 100), updated_at
 		FROM canary_routes ORDER BY public_model`)
 	if err != nil {
 		return nil, err
@@ -90,7 +91,8 @@ func (s *Store) ListCanaryRoutes(ctx context.Context) ([]CanaryRoute, error) {
 	var out []CanaryRoute
 	for rows.Next() {
 		var r CanaryRoute
-		if err := rows.Scan(&r.ID, &r.PublicModel, &r.Enabled, &r.Percent, &r.CanaryServiceID, &r.CanaryUpstreamName, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.PublicModel, &r.Enabled, &r.Percent, &r.CanaryServiceID, &r.CanaryUpstreamName,
+			&r.DualPathEnabled, &r.DualPathPercent, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -102,12 +104,14 @@ func (s *Store) GetCanaryRoute(ctx context.Context, publicModel string) (CanaryR
 	publicModel = strings.TrimSpace(publicModel)
 	var r CanaryRoute
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, public_model, enabled, percent, canary_service_id, canary_upstream_name, updated_at
+		SELECT id, public_model, enabled, percent, canary_service_id, canary_upstream_name,
+			COALESCE(dual_path_enabled, false), COALESCE(dual_path_percent, 100), updated_at
 		FROM canary_routes WHERE public_model = $1 OR public_model = $2
 		ORDER BY CASE WHEN public_model = $1 THEN 0 ELSE 1 END
 		LIMIT 1
 	`, publicModel, baseModelName(publicModel)).Scan(
-		&r.ID, &r.PublicModel, &r.Enabled, &r.Percent, &r.CanaryServiceID, &r.CanaryUpstreamName, &r.UpdatedAt,
+		&r.ID, &r.PublicModel, &r.Enabled, &r.Percent, &r.CanaryServiceID, &r.CanaryUpstreamName,
+		&r.DualPathEnabled, &r.DualPathPercent, &r.UpdatedAt,
 	)
 	if err != nil {
 		return CanaryRoute{}, false, nil
@@ -120,20 +124,28 @@ func (s *Store) UpsertCanaryRoute(ctx context.Context, r CanaryRoute) (CanaryRou
 		r.ID = uuid.NewString()
 	}
 	r.PublicModel = strings.TrimSpace(r.PublicModel)
-	r.CanaryUpstreamName = strings.TrimSpace(r.CanaryUpstreamName)
+	NormalizeCanaryDualPath(&r)
 	r.Percent = clampPercent(r.Percent)
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO canary_routes (id, public_model, enabled, percent, canary_service_id, canary_upstream_name, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,NOW())
+		INSERT INTO canary_routes (
+			id, public_model, enabled, percent, canary_service_id, canary_upstream_name,
+			dual_path_enabled, dual_path_percent, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
 		ON CONFLICT (public_model) DO UPDATE SET
 			enabled = EXCLUDED.enabled,
 			percent = EXCLUDED.percent,
 			canary_service_id = EXCLUDED.canary_service_id,
 			canary_upstream_name = EXCLUDED.canary_upstream_name,
+			dual_path_enabled = EXCLUDED.dual_path_enabled,
+			dual_path_percent = EXCLUDED.dual_path_percent,
 			updated_at = NOW()
-		RETURNING id, public_model, enabled, percent, canary_service_id, canary_upstream_name, updated_at
-	`, r.ID, r.PublicModel, r.Enabled, r.Percent, r.CanaryServiceID, r.CanaryUpstreamName).Scan(
-		&r.ID, &r.PublicModel, &r.Enabled, &r.Percent, &r.CanaryServiceID, &r.CanaryUpstreamName, &r.UpdatedAt,
+		RETURNING id, public_model, enabled, percent, canary_service_id, canary_upstream_name,
+			dual_path_enabled, dual_path_percent, updated_at
+	`, r.ID, r.PublicModel, r.Enabled, r.Percent, r.CanaryServiceID, r.CanaryUpstreamName,
+		r.DualPathEnabled, r.DualPathPercent,
+	).Scan(
+		&r.ID, &r.PublicModel, &r.Enabled, &r.Percent, &r.CanaryServiceID, &r.CanaryUpstreamName,
+		&r.DualPathEnabled, &r.DualPathPercent, &r.UpdatedAt,
 	)
 	return r, err
 }

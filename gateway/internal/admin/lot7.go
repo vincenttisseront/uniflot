@@ -137,12 +137,14 @@ func (a *API) handleCanary(w http.ResponseWriter, r *http.Request) {
 		}
 		metrics, _ := a.Store.CanaryMetrics(r.Context(), "")
 		outcomes, _ := a.Store.ListCanaryOutcomes(r.Context(), "", 30)
+		perf, _ := a.Store.CanaryPerfMetrics(r.Context(), "")
 		writeJSON(w, map[string]any{
 			"environment":  a.EnvLabel,
 			"refreshed_at": time.Now().UTC(),
 			"routes":       routes,
 			"metrics":      metrics,
 			"outcomes":     outcomes,
+			"perf":         perf,
 			"privacy":      "Pas de prompts ni de réponses — statut/latence uniquement.",
 		})
 	case http.MethodPut, http.MethodPost:
@@ -160,6 +162,10 @@ func (a *API) handleCanary(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"percent entre 0 et 100"}`, http.StatusBadRequest)
 			return
 		}
+		if payload.DualPathPercent < 0 || payload.DualPathPercent > 100 {
+			http.Error(w, `{"error":"dual_path_percent entre 0 et 100"}`, http.StatusBadRequest)
+			return
+		}
 		if _, err := a.Store.GetService(r.Context(), payload.CanaryServiceID); err != nil {
 			http.Error(w, `{"error":"service canary inconnu"}`, http.StatusBadRequest)
 			return
@@ -169,14 +175,21 @@ func (a *API) handleCanary(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"échec enregistrement"}`, http.StatusInternalServerError)
 			return
 		}
+		action := FleetActionCanary
+		if updated.DualPathEnabled {
+			action = FleetActionCanaryPerf
+		}
 		a.recordFleetEvent(r.Context(), store.AuditEvent{
 			Actor:      r.Header.Get("X-Uniflot-User"),
 			Role:       r.Header.Get("X-Uniflot-Role"),
-			Action:     FleetActionCanary,
+			Action:     action,
 			TargetType: "canary_route",
 			TargetID:   updated.PublicModel,
-			Result:     enabledResult(updated.Enabled),
-			Detail:     "percent=" + strconv.Itoa(updated.Percent) + " service=" + updated.CanaryServiceID + " upstream=" + updated.CanaryUpstreamName,
+			Result:     enabledResult(updated.Enabled || updated.DualPathEnabled),
+			Detail: "percent=" + strconv.Itoa(updated.Percent) +
+				" dual_path=" + strconv.FormatBool(updated.DualPathEnabled) +
+				" dual_pct=" + strconv.Itoa(updated.DualPathPercent) +
+				" service=" + updated.CanaryServiceID + " upstream=" + updated.CanaryUpstreamName,
 		})
 		writeJSON(w, updated)
 	default:
@@ -199,6 +212,10 @@ func (a *API) handleCanaryRoutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, metrics)
+		return
+	}
+	if path == "perf" {
+		a.handleCanaryPerf(w, r)
 		return
 	}
 	if r.Method == http.MethodDelete && path != "" {

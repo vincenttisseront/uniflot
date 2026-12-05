@@ -22,6 +22,7 @@ type TrafficStore interface {
 	ListModels(ctx context.Context) ([]store.ModelReplica, error)
 	AddShadowOutcome(ctx context.Context, o store.ShadowOutcome) (store.ShadowOutcome, error)
 	AddCanaryOutcome(ctx context.Context, o store.CanaryOutcome) (store.CanaryOutcome, error)
+	AddCanaryPerfOutcome(ctx context.Context, o store.CanaryPerfOutcome) (store.CanaryPerfOutcome, error)
 }
 
 // Traffic implements shadow duplication and canary model revision sampling.
@@ -226,6 +227,108 @@ func (t *Traffic) persistShadow(ctx context.Context, o store.ShadowOutcome) {
 			TargetID:      o.ShadowServiceID,
 			Result:        result,
 			Detail:        "model=" + o.PublicModel + " primary=" + o.PrimaryServiceID + " shadow_status=" + itoa(o.ShadowStatus),
+			CorrelationID: o.CorrelationID,
+		})
+	}
+}
+
+// MaybeDualPathCanary probes the canary revision in parallel with baseline to measure
+// latency gap before promoting live canary traffic (lot 15 / innovation #10).
+// Client always sees the baseline response; canary is speculative only.
+func (t *Traffic) MaybeDualPathCanary(ctx context.Context, client *http.Client, publicModel, path string, body []byte, primary store.Service, primaryStatus, primaryLatencyMs int, correlationID string, alreadyCanaryHit bool) {
+	if t == nil || t.Store == nil || client == nil || alreadyCanaryHit {
+		return
+	}
+	route, ok, err := t.Store.GetCanaryRoute(ctx, publicModel)
+	if err != nil || !ok || !route.DualPathEnabled || route.DualPathPercent <= 0 {
+		return
+	}
+	if route.CanaryServiceID == "" || route.CanaryServiceID == primary.ID {
+		// Still allow same service with different upstream revision.
+		if route.CanaryServiceID == "" {
+			return
+		}
+	}
+	if !t.sample(route.DualPathPercent) {
+		return
+	}
+	cand, err := t.Store.GetService(ctx, route.CanaryServiceID)
+	if err != nil {
+		return
+	}
+	upstream := route.CanaryUpstreamName
+	if upstream == "" {
+		upstream = publicModel
+	}
+	dualCtx := context.WithoutCancel(ctx)
+	payload := append([]byte(nil), body...)
+	go t.runDualPath(dualCtx, client, publicModel, path, payload, upstream, primary, cand, route, primaryStatus, primaryLatencyMs, correlationID)
+}
+
+func (t *Traffic) runDualPath(ctx context.Context, client *http.Client, publicModel, path string, body []byte, upstream string, primary, canary store.Service, route store.CanaryRoute, primaryStatus, primaryLatencyMs int, correlationID string) {
+	if path == "" {
+		path = "/api/chat"
+	}
+	if upstream == "" {
+		upstream = publicModel
+	}
+	upstreamBody := rewriteModel(body, upstream)
+	url := strings.TrimRight(canary.BaseURL, "/") + path
+	started := time.Now()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(upstreamBody))
+	outcome := store.CanaryPerfOutcome{
+		PublicModel:        publicModel,
+		BaselineServiceID:  primary.ID,
+		CanaryServiceID:    canary.ID,
+		CanaryUpstreamName: upstream,
+		CorrelationID:      correlationID,
+		BaselineStatus:     primaryStatus,
+		BaselineLatencyMs:  primaryLatencyMs,
+	}
+	if err != nil {
+		outcome.CanaryError = err.Error()
+		t.persistCanaryPerf(ctx, outcome)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if canary.UpstreamToken != "" {
+		req.Header.Set(canary.AuthHeaderName, authValue(canary))
+	}
+	resp, err := client.Do(req)
+	outcome.CanaryLatencyMs = int(time.Since(started).Milliseconds())
+	outcome.GapMs = outcome.CanaryLatencyMs - outcome.BaselineLatencyMs
+	if err != nil {
+		outcome.CanaryError = err.Error()
+		t.persistCanaryPerf(ctx, outcome)
+		return
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	outcome.CanaryStatus = resp.StatusCode
+	if resp.StatusCode >= 400 {
+		outcome.CanaryError = "HTTP " + itoa(resp.StatusCode)
+	}
+	outcome.Detail = "path=" + path + " dual_path_percent=" + itoa(route.DualPathPercent)
+	t.persistCanaryPerf(ctx, outcome)
+}
+
+func (t *Traffic) persistCanaryPerf(ctx context.Context, o store.CanaryPerfOutcome) {
+	if _, err := t.Store.AddCanaryPerfOutcome(ctx, o); err != nil {
+		log.Printf("canary perf outcome: %v", err)
+	}
+	if t.OnFleetEvent != nil {
+		result := "ok"
+		if o.CanaryError != "" || o.CanaryStatus == 0 || o.CanaryStatus >= 400 {
+			result = "error"
+		}
+		t.OnFleetEvent(store.AuditEvent{
+			Actor:         "router",
+			Role:          "system",
+			Action:        "fleet_canary_perf",
+			TargetType:    "service",
+			TargetID:      o.CanaryServiceID,
+			Result:        result,
+			Detail:        "model=" + o.PublicModel + " gap_ms=" + itoa(o.GapMs) + " baseline_ms=" + itoa(o.BaselineLatencyMs) + " canary_ms=" + itoa(o.CanaryLatencyMs),
 			CorrelationID: o.CorrelationID,
 		})
 	}

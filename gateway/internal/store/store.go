@@ -508,6 +508,7 @@ func (s *Store) GetFleetSettings(ctx context.Context) (FleetSettings, error) {
 			COALESCE(response_cache_enabled, false), COALESCE(response_cache_ttl_seconds, 300), COALESCE(response_cache_max_entries, 1024),
 			COALESCE(soft_limits_enabled, false), COALESCE(soft_rpm_wait_ms, 60000),
 			COALESCE(priority_queue_enabled, true), COALESCE(queue_wait_vip_ms, 0), COALESCE(queue_wait_batch_ms, 0),
+			COALESCE(metrics_enabled, true), COALESCE(metrics_sample_size, 512),
 			updated_at
 		FROM fleet_settings WHERE id = 'default'
 	`).Scan(
@@ -520,6 +521,7 @@ func (s *Store) GetFleetSettings(ctx context.Context) (FleetSettings, error) {
 		&fs.ResponseCacheEnabled, &fs.ResponseCacheTTLSeconds, &fs.ResponseCacheMaxEntries,
 		&fs.SoftLimitsEnabled, &fs.SoftRPMWaitMs,
 		&fs.PriorityQueueEnabled, &fs.QueueWaitVIPMs, &fs.QueueWaitBatchMs,
+		&fs.MetricsEnabled, &fs.MetricsSampleSize,
 		&fs.UpdatedAt,
 	)
 	if err != nil {
@@ -554,6 +556,8 @@ func DefaultFleetSettings() FleetSettings {
 		PriorityQueueEnabled:    true,
 		QueueWaitVIPMs:          0,
 		QueueWaitBatchMs:        0,
+		MetricsEnabled:          true,
+		MetricsSampleSize:       512,
 	}
 }
 
@@ -611,6 +615,9 @@ func normalizeFleetSettings(fs FleetSettings) FleetSettings {
 	if fs.QueueWaitBatchMs < 0 {
 		fs.QueueWaitBatchMs = 0
 	}
+	if fs.MetricsSampleSize <= 0 {
+		fs.MetricsSampleSize = 512
+	}
 	return fs
 }
 
@@ -642,6 +649,8 @@ func (s *Store) UpdateFleetSettings(ctx context.Context, fs FleetSettings) (Flee
 			priority_queue_enabled = $22,
 			queue_wait_vip_ms = $23,
 			queue_wait_batch_ms = $24,
+			metrics_enabled = $25,
+			metrics_sample_size = $26,
 			updated_at = NOW()
 		WHERE id = 'default'
 		RETURNING id, routing_policy, inventory_ttl_seconds, queue_wait_ms, queue_max,
@@ -652,7 +661,8 @@ func (s *Store) UpdateFleetSettings(ctx context.Context, fs FleetSettings) (Flee
 			embed_batch_max, embed_batch_concurrency,
 			response_cache_enabled, response_cache_ttl_seconds, response_cache_max_entries,
 			soft_limits_enabled, soft_rpm_wait_ms,
-			priority_queue_enabled, queue_wait_vip_ms, queue_wait_batch_ms, updated_at
+			priority_queue_enabled, queue_wait_vip_ms, queue_wait_batch_ms,
+			metrics_enabled, metrics_sample_size, updated_at
 	`, fs.RoutingPolicy, fs.InventoryTTLSeconds, fs.QueueWaitMs, fs.QueueMax,
 		fs.StickyEnabled, fs.StickyTTLSeconds,
 		fs.WarmPoolEnabled, fs.WarmPoolSize, fs.WarmKeepAlive,
@@ -662,6 +672,7 @@ func (s *Store) UpdateFleetSettings(ctx context.Context, fs FleetSettings) (Flee
 		fs.ResponseCacheEnabled, fs.ResponseCacheTTLSeconds, fs.ResponseCacheMaxEntries,
 		fs.SoftLimitsEnabled, fs.SoftRPMWaitMs,
 		fs.PriorityQueueEnabled, fs.QueueWaitVIPMs, fs.QueueWaitBatchMs,
+		fs.MetricsEnabled, fs.MetricsSampleSize,
 	).Scan(
 		&fs.ID, &fs.RoutingPolicy, &fs.InventoryTTLSeconds, &fs.QueueWaitMs, &fs.QueueMax,
 		&fs.StickyEnabled, &fs.StickyTTLSeconds,
@@ -671,7 +682,8 @@ func (s *Store) UpdateFleetSettings(ctx context.Context, fs FleetSettings) (Flee
 		&fs.EmbedBatchMax, &fs.EmbedBatchConcurrency,
 		&fs.ResponseCacheEnabled, &fs.ResponseCacheTTLSeconds, &fs.ResponseCacheMaxEntries,
 		&fs.SoftLimitsEnabled, &fs.SoftRPMWaitMs,
-		&fs.PriorityQueueEnabled, &fs.QueueWaitVIPMs, &fs.QueueWaitBatchMs, &fs.UpdatedAt,
+		&fs.PriorityQueueEnabled, &fs.QueueWaitVIPMs, &fs.QueueWaitBatchMs,
+		&fs.MetricsEnabled, &fs.MetricsSampleSize, &fs.UpdatedAt,
 	)
 	return fs, err
 }

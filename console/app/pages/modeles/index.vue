@@ -240,7 +240,15 @@
         </label>
         <label class="check">
           <input v-model="canaryDraft.enabled" type="checkbox" />
-          Activé
+          Activé (trafic live)
+        </label>
+        <label class="check">
+          <input v-model="canaryDraft.dual_path_enabled" type="checkbox" />
+          Dual-path (mesure A/B avant bascule)
+        </label>
+        <label>
+          % dual-path
+          <input v-model.number="canaryDraft.dual_path_percent" type="number" min="0" max="100" />
         </label>
         <button class="btn btn-primary" type="button" :disabled="busy" @click="saveCanary">Enregistrer</button>
       </div>
@@ -251,15 +259,54 @@
         · err. canary <span class="tabular">{{ canary.metrics.canary_errors ?? 0 }}</span>
         · err. baseline <span class="tabular">{{ canary.metrics.baseline_errors ?? 0 }}</span>
       </p>
+      <p class="note" v-if="canary?.perf">
+        Dual-path gap p50 <span class="tabular">{{ Math.round(canary.perf.gap_ms_p50 || 0) }}</span> ms
+        · p95 <span class="tabular">{{ Math.round(canary.perf.gap_ms_p95 || 0) }}</span> ms
+        · reco <span class="mono">{{ canary.perf.recommendation || '—' }}</span>
+        · n=<span class="tabular">{{ canary.perf.total ?? 0 }}</span>
+      </p>
       <ul class="reps" v-if="canary?.routes?.length">
         <li v-for="r in canary.routes" :key="r.id">
           <span class="mono">{{ r.public_model }}</span>
           → <span class="mono">{{ r.canary_upstream_name }}</span>
           · {{ r.percent }} %
           · {{ r.enabled ? 'actif' : 'off' }}
+          <span v-if="r.dual_path_enabled"> · dual {{ r.dual_path_percent ?? 100 }} %</span>
           <button class="btn tiny-btn" type="button" :disabled="busy" @click="deleteCanary(r.public_model)">Supprimer</button>
         </li>
       </ul>
+    </section>
+
+    <section class="panel traffic" aria-labelledby="perf-metrics-title">
+      <h2 id="perf-metrics-title">Métriques TTFT / tokens/s</h2>
+      <p class="note">
+        Export Prometheus <span class="mono">/metrics</span> · OTel JSON <span class="mono">/v1/metrics</span>
+        · admin <span class="mono">/api/admin/perf-metrics</span>.
+      </p>
+      <div class="policy-form">
+        <label class="check">
+          <input v-model="draftMetricsEnabled" type="checkbox" />
+          Collecte p50/p95 par clé
+        </label>
+        <label>
+          Taille réservoir
+          <input v-model.number="draftMetricsSampleSize" type="number" min="32" max="10000" />
+        </label>
+        <button class="btn" type="button" :disabled="busy || !metricsDirty" @click="applyMetrics">
+          Enregistrer métriques
+        </button>
+      </div>
+      <ul class="reps" v-if="perfMetrics?.keys?.length">
+        <li v-for="k in perfMetrics.keys" :key="k.key_id">
+          <span class="mono">{{ k.key_label || k.key_id }}</span>
+          · TTFT p50 <span class="tabular">{{ Math.round(k.ttft_ms_p50 || 0) }}</span> ms
+          · p95 <span class="tabular">{{ Math.round(k.ttft_ms_p95 || 0) }}</span> ms
+          · tok/s p50 <span class="tabular">{{ Math.round(k.tokens_per_sec_p50 || 0) }}</span>
+          · p95 <span class="tabular">{{ Math.round(k.tokens_per_sec_p95 || 0) }}</span>
+          · n=<span class="tabular">{{ k.samples ?? 0 }}</span>
+        </li>
+      </ul>
+      <p class="note" v-else>Aucune observation encore (envoyer des complétions avec une clé cliente).</p>
     </section>
 
     <div class="filters">
@@ -358,7 +405,10 @@ const draftCacheMax = ref(1024)
 const draftSoftLimits = ref(false)
 const draftSoftRPMWait = ref(60000)
 const draftPriorityQueue = ref(true)
+const draftMetricsEnabled = ref(true)
+const draftMetricsSampleSize = ref(512)
 const warm = ref<any>(null)
+const perfMetrics = ref<any>(null)
 const pinDraft = ref({ service_id: '', upstream_name: 'code:latest' })
 const busy = ref(false)
 const actionError = ref('')
@@ -374,6 +424,8 @@ const canaryDraft = ref({
   canary_service_id: '',
   canary_upstream_name: 'code:canary',
   enabled: true,
+  dual_path_enabled: false,
+  dual_path_percent: 100,
 })
 
 const filtered = computed(() => {
@@ -415,6 +467,13 @@ const cacheVIPDirty = computed(() => {
     || draftSoftLimits.value !== !!data.value.soft_limits_enabled
     || Number(draftSoftRPMWait.value) !== Number(data.value.soft_rpm_wait_ms ?? 60000)
     || draftPriorityQueue.value !== (data.value.priority_queue_enabled !== false)
+})
+const metricsDirty = computed(() => {
+  if (!data.value && !perfMetrics.value) return false
+  const enabled = perfMetrics.value?.metrics_enabled ?? data.value?.metrics_enabled
+  const size = perfMetrics.value?.metrics_sample_size ?? data.value?.metrics_sample_size ?? 512
+  return draftMetricsEnabled.value !== (enabled !== false)
+    || Number(draftMetricsSampleSize.value) !== Number(size || 512)
 })
 
 const serviceOptions = computed(() => {
@@ -462,18 +521,20 @@ function formatTime(v?: string) {
 }
 
 async function refresh() {
-  const [models, sh, cy, fl, wp] = await Promise.all([
+  const [models, sh, cy, fl, wp, pm] = await Promise.all([
     api('/api/admin/models'),
     api('/api/admin/shadow'),
     api('/api/admin/canary'),
     api('/api/admin/fleet'),
     api('/api/admin/warm-pool'),
+    api('/api/admin/perf-metrics'),
   ])
   data.value = models
   shadow.value = sh
   canary.value = cy
   fleet.value = fl
   warm.value = wp
+  perfMetrics.value = pm
   env.value = data.value.environment
   draftPolicy.value = data.value.global_policy || 'min_load'
   draftStickyEnabled.value = data.value.sticky_enabled !== false
@@ -493,6 +554,8 @@ async function refresh() {
   draftSoftLimits.value = !!data.value.soft_limits_enabled
   draftSoftRPMWait.value = data.value.soft_rpm_wait_ms ?? 60000
   draftPriorityQueue.value = data.value.priority_queue_enabled !== false
+  draftMetricsEnabled.value = pm?.metrics_enabled !== false
+  draftMetricsSampleSize.value = pm?.metrics_sample_size || 512
   if (!shadowDraft.value.candidate_service_id && serviceOptions.value.length) {
     shadowDraft.value.candidate_service_id = serviceOptions.value[serviceOptions.value.length - 1]?.id || ''
   }
@@ -540,6 +603,25 @@ async function saveCanary() {
     await api('/api/admin/canary', {
       method: 'PUT',
       body: JSON.stringify(canaryDraft.value),
+    })
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function applyMetrics() {
+  busy.value = true
+  actionError.value = ''
+  try {
+    await api('/api/admin/perf-metrics', {
+      method: 'PUT',
+      body: JSON.stringify({
+        metrics_enabled: draftMetricsEnabled.value,
+        metrics_sample_size: Number(draftMetricsSampleSize.value) || 512,
+      }),
     })
     await refresh()
   } catch (e: any) {
