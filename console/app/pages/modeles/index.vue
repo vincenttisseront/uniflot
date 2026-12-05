@@ -90,8 +90,30 @@
           Enregistrer contexte
         </button>
       </div>
+      <div class="policy-form">
+        <label>
+          Stream coalesce (ms)
+          <input v-model.number="draftStreamCoalesceMs" type="number" min="0" max="2000" />
+        </label>
+        <label>
+          Write timeout (ms)
+          <input v-model.number="draftStreamWriteTimeout" type="number" min="0" max="60000" />
+        </label>
+        <label>
+          Embed batch max
+          <input v-model.number="draftEmbedBatchMax" type="number" min="1" max="512" />
+        </label>
+        <label>
+          Embed concurrency
+          <input v-model.number="draftEmbedConcurrency" type="number" min="1" max="32" />
+        </label>
+        <button class="btn" type="button" :disabled="busy || !streamEmbedDirty" @click="applyStreamEmbed">
+          Enregistrer stream / embeddings
+        </button>
+      </div>
       <p class="note">
-        Header réponse <span class="mono">X-Uniflot-Context</span> ;
+        Headers <span class="mono">X-Uniflot-Context</span>, <span class="mono">X-Uniflot-Stream</span>,
+        <span class="mono">X-Uniflot-Embed-Batch</span> ;
         pins warm via API <span class="mono">/api/admin/warm-pool/pin</span>.
       </p>
       <ul class="reps" v-if="warm?.pins?.length">
@@ -296,6 +318,10 @@ const draftWarmSize = ref(2)
 const draftWarmKeepAlive = ref('30m')
 const draftContextMode = ref('off')
 const draftContextMax = ref(8192)
+const draftStreamCoalesceMs = ref(25)
+const draftStreamWriteTimeout = ref(5000)
+const draftEmbedBatchMax = ref(32)
+const draftEmbedConcurrency = ref(4)
 const warm = ref<any>(null)
 const pinDraft = ref({ service_id: '', upstream_name: 'code:latest' })
 const busy = ref(false)
@@ -337,6 +363,13 @@ const contextDirty = computed(() => {
   if (!data.value) return false
   return String(draftContextMode.value || 'off') !== String(data.value.context_mode || 'off')
     || Number(draftContextMax.value) !== Number(data.value.context_max_tokens || 8192)
+})
+const streamEmbedDirty = computed(() => {
+  if (!data.value) return false
+  return Number(draftStreamCoalesceMs.value) !== Number(data.value.stream_coalesce_ms ?? 25)
+    || Number(draftStreamWriteTimeout.value) !== Number(data.value.stream_write_timeout_ms ?? 5000)
+    || Number(draftEmbedBatchMax.value) !== Number(data.value.embed_batch_max || 32)
+    || Number(draftEmbedConcurrency.value) !== Number(data.value.embed_batch_concurrency || 4)
 })
 
 const serviceOptions = computed(() => {
@@ -405,6 +438,10 @@ async function refresh() {
   draftWarmKeepAlive.value = data.value.warm_keep_alive || '30m'
   draftContextMode.value = data.value.context_mode || 'off'
   draftContextMax.value = data.value.context_max_tokens || 8192
+  draftStreamCoalesceMs.value = data.value.stream_coalesce_ms ?? 25
+  draftStreamWriteTimeout.value = data.value.stream_write_timeout_ms ?? 5000
+  draftEmbedBatchMax.value = data.value.embed_batch_max || 32
+  draftEmbedConcurrency.value = data.value.embed_batch_concurrency || 4
   if (!shadowDraft.value.candidate_service_id && serviceOptions.value.length) {
     shadowDraft.value.candidate_service_id = serviceOptions.value[serviceOptions.value.length - 1]?.id || ''
   }
@@ -547,6 +584,28 @@ async function applyContext() {
       body: JSON.stringify({
         context_mode: draftContextMode.value || 'off',
         context_max_tokens: Number(draftContextMax.value) || 8192,
+      }),
+    })
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function applyStreamEmbed() {
+  if (!data.value) return
+  busy.value = true
+  actionError.value = ''
+  try {
+    await api('/api/admin/stream-embed', {
+      method: 'PUT',
+      body: JSON.stringify({
+        stream_coalesce_ms: Number(draftStreamCoalesceMs.value) || 0,
+        stream_write_timeout_ms: Number(draftStreamWriteTimeout.value) || 0,
+        embed_batch_max: Number(draftEmbedBatchMax.value) || 32,
+        embed_batch_concurrency: Number(draftEmbedConcurrency.value) || 4,
       }),
     })
     await refresh()

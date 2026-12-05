@@ -174,9 +174,14 @@ type FleetSettings struct {
 	WarmPoolEnabled     bool          `json:"warm_pool_enabled"`
 	WarmPoolSize        int           `json:"warm_pool_size"`
 	WarmKeepAlive       string        `json:"warm_keep_alive"`
-	ContextMode         ContextMode   `json:"context_mode"`
-	ContextMaxTokens    int           `json:"context_max_tokens"`
-	UpdatedAt           time.Time     `json:"updated_at"`
+	ContextMode             ContextMode `json:"context_mode"`
+	ContextMaxTokens        int         `json:"context_max_tokens"`
+	StreamCoalesceMs        int         `json:"stream_coalesce_ms"`
+	StreamCoalesceMaxBytes  int         `json:"stream_coalesce_max_bytes"`
+	StreamWriteTimeoutMs    int         `json:"stream_write_timeout_ms"`
+	EmbedBatchMax           int         `json:"embed_batch_max"`
+	EmbedBatchConcurrency   int         `json:"embed_batch_concurrency"`
+	UpdatedAt               time.Time   `json:"updated_at"`
 }
 
 // WarmPin keeps a model resident (hot) on a given Ollama service.

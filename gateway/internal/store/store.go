@@ -503,6 +503,8 @@ func (s *Store) GetFleetSettings(ctx context.Context) (FleetSettings, error) {
 			COALESCE(sticky_enabled, true), COALESCE(sticky_ttl_seconds, 1800),
 			COALESCE(warm_pool_enabled, false), COALESCE(warm_pool_size, 2), COALESCE(warm_keep_alive, '30m'),
 			COALESCE(context_mode, 'off'), COALESCE(context_max_tokens, 8192),
+			COALESCE(stream_coalesce_ms, 25), COALESCE(stream_coalesce_max_bytes, 4096), COALESCE(stream_write_timeout_ms, 5000),
+			COALESCE(embed_batch_max, 32), COALESCE(embed_batch_concurrency, 4),
 			updated_at
 		FROM fleet_settings WHERE id = 'default'
 	`).Scan(
@@ -510,6 +512,8 @@ func (s *Store) GetFleetSettings(ctx context.Context) (FleetSettings, error) {
 		&fs.StickyEnabled, &fs.StickyTTLSeconds,
 		&fs.WarmPoolEnabled, &fs.WarmPoolSize, &fs.WarmKeepAlive,
 		&fs.ContextMode, &fs.ContextMaxTokens,
+		&fs.StreamCoalesceMs, &fs.StreamCoalesceMaxBytes, &fs.StreamWriteTimeoutMs,
+		&fs.EmbedBatchMax, &fs.EmbedBatchConcurrency,
 		&fs.UpdatedAt,
 	)
 	if err != nil {
@@ -521,16 +525,21 @@ func (s *Store) GetFleetSettings(ctx context.Context) (FleetSettings, error) {
 
 func DefaultFleetSettings() FleetSettings {
 	return FleetSettings{
-		ID:                  "default",
-		RoutingPolicy:       PolicyMinLoad,
-		InventoryTTLSeconds: DefaultInventoryTTLSeconds,
-		StickyEnabled:       true,
-		StickyTTLSeconds:    1800,
-		WarmPoolEnabled:     false,
-		WarmPoolSize:        2,
-		WarmKeepAlive:       "30m",
-		ContextMode:         ContextOff,
-		ContextMaxTokens:    8192,
+		ID:                     "default",
+		RoutingPolicy:          PolicyMinLoad,
+		InventoryTTLSeconds:    DefaultInventoryTTLSeconds,
+		StickyEnabled:          true,
+		StickyTTLSeconds:       1800,
+		WarmPoolEnabled:        false,
+		WarmPoolSize:           2,
+		WarmKeepAlive:          "30m",
+		ContextMode:            ContextOff,
+		ContextMaxTokens:       8192,
+		StreamCoalesceMs:       25,
+		StreamCoalesceMaxBytes: 4096,
+		StreamWriteTimeoutMs:   5000,
+		EmbedBatchMax:          32,
+		EmbedBatchConcurrency:  4,
 	}
 }
 
@@ -558,6 +567,21 @@ func normalizeFleetSettings(fs FleetSettings) FleetSettings {
 	if fs.ContextMaxTokens <= 0 {
 		fs.ContextMaxTokens = 8192
 	}
+	if fs.StreamCoalesceMs < 0 {
+		fs.StreamCoalesceMs = 0
+	}
+	if fs.StreamCoalesceMaxBytes <= 0 {
+		fs.StreamCoalesceMaxBytes = 4096
+	}
+	if fs.StreamWriteTimeoutMs < 0 {
+		fs.StreamWriteTimeoutMs = 0
+	}
+	if fs.EmbedBatchMax <= 0 {
+		fs.EmbedBatchMax = 32
+	}
+	if fs.EmbedBatchConcurrency <= 0 {
+		fs.EmbedBatchConcurrency = 4
+	}
 	return fs
 }
 
@@ -576,21 +600,32 @@ func (s *Store) UpdateFleetSettings(ctx context.Context, fs FleetSettings) (Flee
 			warm_keep_alive = $9,
 			context_mode = $10,
 			context_max_tokens = $11,
+			stream_coalesce_ms = $12,
+			stream_coalesce_max_bytes = $13,
+			stream_write_timeout_ms = $14,
+			embed_batch_max = $15,
+			embed_batch_concurrency = $16,
 			updated_at = NOW()
 		WHERE id = 'default'
 		RETURNING id, routing_policy, inventory_ttl_seconds, queue_wait_ms, queue_max,
 			sticky_enabled, sticky_ttl_seconds,
 			warm_pool_enabled, warm_pool_size, warm_keep_alive,
-			context_mode, context_max_tokens, updated_at
+			context_mode, context_max_tokens,
+			stream_coalesce_ms, stream_coalesce_max_bytes, stream_write_timeout_ms,
+			embed_batch_max, embed_batch_concurrency, updated_at
 	`, fs.RoutingPolicy, fs.InventoryTTLSeconds, fs.QueueWaitMs, fs.QueueMax,
 		fs.StickyEnabled, fs.StickyTTLSeconds,
 		fs.WarmPoolEnabled, fs.WarmPoolSize, fs.WarmKeepAlive,
 		fs.ContextMode, fs.ContextMaxTokens,
+		fs.StreamCoalesceMs, fs.StreamCoalesceMaxBytes, fs.StreamWriteTimeoutMs,
+		fs.EmbedBatchMax, fs.EmbedBatchConcurrency,
 	).Scan(
 		&fs.ID, &fs.RoutingPolicy, &fs.InventoryTTLSeconds, &fs.QueueWaitMs, &fs.QueueMax,
 		&fs.StickyEnabled, &fs.StickyTTLSeconds,
 		&fs.WarmPoolEnabled, &fs.WarmPoolSize, &fs.WarmKeepAlive,
-		&fs.ContextMode, &fs.ContextMaxTokens, &fs.UpdatedAt,
+		&fs.ContextMode, &fs.ContextMaxTokens,
+		&fs.StreamCoalesceMs, &fs.StreamCoalesceMaxBytes, &fs.StreamWriteTimeoutMs,
+		&fs.EmbedBatchMax, &fs.EmbedBatchConcurrency, &fs.UpdatedAt,
 	)
 	return fs, err
 }

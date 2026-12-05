@@ -312,8 +312,8 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleEmbed(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Model string `json:"model"`
-		Input any    `json:"input"`
+		Model  string `json:"model"`
+		Input  any    `json:"input"`
 		Prompt string `json:"prompt"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -326,10 +326,50 @@ func (s *server) handleEmbed(w http.ResponseWriter, r *http.Request) {
 	}
 	s.totalRequests.Add(1)
 	s.incModel(body.Model)
+
+	inputs := expandEmbedInputs(body.Input, body.Prompt)
+	embeddings := make([][]float64, 0, len(inputs))
+	for i, in := range inputs {
+		embeddings = append(embeddings, []float64{
+			float64(i) * 0.01,
+			float64(len(in)) * 0.001,
+			0.3,
+		})
+	}
+	if len(embeddings) == 0 {
+		embeddings = [][]float64{{0.1, 0.2, 0.3}}
+	}
 	writeJSON(w, map[string]any{
 		"model":      body.Model,
-		"embeddings": [][]float64{{0.1, 0.2, 0.3}},
+		"embeddings": embeddings,
 	})
+}
+
+func expandEmbedInputs(input any, prompt string) []string {
+	switch v := input.(type) {
+	case string:
+		if v != "" {
+			return []string{v}
+		}
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			switch s := item.(type) {
+			case string:
+				out = append(out, s)
+			default:
+				b, _ := json.Marshal(s)
+				out = append(out, string(b))
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	if prompt != "" {
+		return []string{prompt}
+	}
+	return nil
 }
 
 func (s *server) serveGeneration(w http.ResponseWriter, r *http.Request, model string, stream bool, kind string) {
