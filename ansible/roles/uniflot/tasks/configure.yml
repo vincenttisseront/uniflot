@@ -1,17 +1,79 @@
 ---
-- name: Build DATABASE_URL when not provided (URL-encode password)
+- name: Warn if uniflot_database_url override is set (common 28P01 cause)
+  when: uniflot_database_url | length > 0
+  ansible.builtin.debug:
+    msg: >-
+      uniflot_database_url is set explicitly (len={{ uniflot_database_url | length }}).
+      If it was built with an old password, gateway will get 28P01 even after a volume wipe.
+      Prefer leaving it empty so the role builds DATABASE_URL from uniflot_postgres_*.
+
+- name: URL-encode postgres password for URI (percent-encoding, not quote_plus)
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - import os, urllib.parse; print(urllib.parse.quote(os.environ["UNIFLOT_PG_PASS"], safe=""))
+  environment:
+    UNIFLOT_PG_PASS: "{{ uniflot_postgres_password }}"
+  register: uniflot_pg_pass_enc
+  changed_when: false
+  no_log: true
+
+- name: Build DATABASE_URL from postgres_* (host uniflot-db)
+  ansible.builtin.set_fact:
+    uniflot_database_url_built: >-
+      postgres://{{ uniflot_postgres_user }}:{{ uniflot_pg_pass_enc.stdout }}@uniflot-db:5432/{{ uniflot_postgres_db }}?sslmode={{ uniflot_postgres_sslmode }}
+
+- name: Select effective DATABASE_URL
   ansible.builtin.set_fact:
     uniflot_database_url_effective: >-
-      {{ uniflot_database_url
-         if (uniflot_database_url | length > 0)
-         else ('postgres://'
-               + uniflot_postgres_user + ':'
-               + (uniflot_postgres_password | urlencode) + '@postgres:5432/'
-               + uniflot_postgres_db
-               + '?sslmode=' + uniflot_postgres_sslmode) }}
+      {{ uniflot_database_url if (uniflot_database_url | length > 0) else uniflot_database_url_built }}
 
-# No notify/flush here: deploy.yml owns compose up. Notifying "Restart" caused
-# flush_handlers to up before uniflot_reset_data wipe (UNI-42 / 28P01 abort).
+- name: Assert built DATABASE_URL password decodes back to POSTGRES_PASSWORD
+  when: uniflot_database_url | length == 0
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import os, sys, urllib.parse
+        raw = os.environ["UNIFLOT_PG_PASS"]
+        url = os.environ["UNIFLOT_DB_URL"]
+        decoded = urllib.parse.unquote(urllib.parse.urlparse(url).password or "")
+        if decoded != raw:
+            sys.stderr.write(
+                "DATABASE_URL password decode mismatch: "
+                "raw_len=%d decoded_len=%d host=%s\n"
+                % (len(raw), len(decoded), urllib.parse.urlparse(url).hostname)
+            )
+            sys.exit(1)
+        print(
+            "ok raw_len=%d enc_len=%d host=%s"
+            % (len(raw), len(urllib.parse.urlparse(url).password or ""), urllib.parse.urlparse(url).hostname)
+        )
+  environment:
+    UNIFLOT_PG_PASS: "{{ uniflot_postgres_password }}"
+    UNIFLOT_DB_URL: "{{ uniflot_database_url_effective }}"
+  register: uniflot_db_url_check
+  changed_when: false
+  no_log: true
+
+- name: Publish DATABASE_URL encode check (lengths/host only)
+  when: uniflot_database_url | length == 0
+  ansible.builtin.debug:
+    msg: "{{ uniflot_db_url_check.stdout }}"
+
+- name: Record secret lengths for AWX diagnostics (no secret values)
+  ansible.builtin.debug:
+    msg:
+      postgres_password_len: "{{ uniflot_postgres_password | length }}"
+      session_secret_len: "{{ uniflot_session_secret | length }}"
+      database_url_len: "{{ uniflot_database_url_effective | length }}"
+      database_url_override: "{{ (uniflot_database_url | length > 0) | bool }}"
+      database_url_host: uniflot-db
+      reset_data: "{{ uniflot_reset_data | bool }}"
+
+# No notify/flush here: deploy.yml owns compose up (UNI-42).
 - name: Render Uniflot environment file
   ansible.builtin.template:
     src: env.j2
@@ -27,3 +89,31 @@
     owner: root
     group: root
     mode: "0600"
+
+- name: Compute redacted .env key inventory (lengths only)
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import os, pathlib
+        path = pathlib.Path(os.environ["UNIFLOT_ENV_PATH"])
+        print("env_file=%s" % path)
+        for line in path.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            if "=" not in s:
+                continue
+            key, _, val = s.partition("=")
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                val = val[1:-1]
+            print("%s len=%d" % (key, len(val)))
+  environment:
+    UNIFLOT_ENV_PATH: "{{ uniflot_deploy_root }}/{{ uniflot_env_file }}"
+  register: uniflot_env_lens
+  changed_when: false
+
+- name: Publish .env key lengths
+  ansible.builtin.debug:
+    var: uniflot_env_lens.stdout_lines

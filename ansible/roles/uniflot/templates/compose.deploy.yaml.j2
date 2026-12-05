@@ -29,9 +29,13 @@ services:
   postgres:
     image: {{ uniflot_postgres_image }}
     restart: unless-stopped
-    # Secrets via env_file only (no ${} interpolation — preserves `$` in passwords).
     env_file:
       - {{ uniflot_deploy_root }}/{{ uniflot_env_file }}
+    # Explicit Ansible-templated creds override env_file (avoids quote/parse drift vs DATABASE_URL).
+    environment:
+      POSTGRES_USER: {{ uniflot_postgres_user | to_json }}
+      POSTGRES_PASSWORD: {{ uniflot_postgres_password | to_json }}
+      POSTGRES_DB: {{ uniflot_postgres_db | to_json }}
 {% if uniflot_publish_host_ports | bool %}
     ports:
       - "5432:5432"
@@ -39,7 +43,10 @@ services:
     volumes:
       - uniflot_pg:/var/lib/postgresql/data
     networks:
-      - uniflot_internal
+      uniflot_internal:
+        aliases:
+          - postgres
+          - uniflot-db
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U {{ uniflot_postgres_user }} -d {{ uniflot_postgres_db }}"]
       interval: 5s
@@ -138,9 +145,11 @@ services:
       fake-mcp:
         condition: service_healthy
 {% endif %}
-    # Runtime env from .env only — avoid Compose ${VAR} remapping (breaks `$` in secrets).
     env_file:
       - {{ uniflot_deploy_root }}/{{ uniflot_env_file }}
+    # Pin DATABASE_URL from Ansible so it always matches POSTGRES_PASSWORD (host uniflot-db).
+    environment:
+      DATABASE_URL: {{ uniflot_database_url_effective | to_json }}
 {% if uniflot_publish_host_ports | bool %}
     ports:
       - "8080:8080"

@@ -1,12 +1,23 @@
 ---
-# IMPORTANT: do NOT flush_handlers / compose-up before reset_data.
-# configure.yml used to notify "Restart Uniflot stack"; flushing that first
-# caused up to fail on 28P01 and abort the play — wipe never ran (UNI-42).
+# IMPORTANT: wipe BEFORE any compose up (UNI-42). No flush_handlers/up beforehand.
 
 - name: Resolve Postgres Docker volume name
   ansible.builtin.set_fact:
     # compose project "uniflot" + volume key "uniflot_pg" → uniflot_uniflot_pg
     uniflot_pg_volume: "{{ uniflot_compose_project_name }}_uniflot_pg"
+
+- name: List Docker volumes before reset/up (diagnostics)
+  ansible.builtin.command:
+    argv: [docker, volume, ls, -q]
+  register: uniflot_vol_ls_before
+  changed_when: false
+
+- name: Show Uniflot-related volumes before wipe
+  ansible.builtin.debug:
+    msg: >-
+      volumes_before={{ uniflot_vol_ls_before.stdout_lines | select('search', 'uniflot') | list }}
+      expected_pg_volume={{ uniflot_pg_volume }}
+      reset_data={{ uniflot_reset_data | bool }}
 
 - name: Reset Uniflot Docker volumes when uniflot_reset_data=true
   when: uniflot_reset_data | bool
@@ -26,51 +37,80 @@
         chdir: "{{ uniflot_deploy_root }}"
       register: uniflot_reset_down
       changed_when: true
-      # rc 0 = ok; also accept missing project on brand-new host
       failed_when: >-
         uniflot_reset_down.rc != 0
         and ('no configuration file' not in (uniflot_reset_down.stderr | default('') | lower))
         and ('not found' not in (uniflot_reset_down.stderr | default('') | lower))
 
-    - name: Force-remove Postgres volume if it still exists
+    - name: Show docker compose down -v output
+      ansible.builtin.debug:
+        msg:
+          rc: "{{ uniflot_reset_down.rc }}"
+          stdout_lines: "{{ uniflot_reset_down.stdout_lines | default([]) }}"
+          stderr_lines: "{{ uniflot_reset_down.stderr_lines | default([]) }}"
+
+    - name: Collect any leftover Uniflot volumes after down -v
       ansible.builtin.command:
-        argv:
-          - docker
-          - volume
-          - rm
-          - "-f"
-          - "{{ uniflot_pg_volume }}"
-      register: uniflot_vol_rm
-      changed_when: uniflot_vol_rm.rc == 0
+        argv: [docker, volume, ls, -q]
+      register: uniflot_vol_ls_mid
+      changed_when: false
+
+    - name: Show leftover Uniflot volumes after down -v
+      ansible.builtin.debug:
+        msg: >-
+          leftover_after_down={{ uniflot_vol_ls_mid.stdout_lines | select('search', 'uniflot') | list }}
+
+    - name: Force-remove every leftover volume matching uniflot
+      ansible.builtin.command:
+        argv: [docker, volume, rm, -f, "{{ item }}"]
+      loop: "{{ uniflot_vol_ls_mid.stdout_lines | select('search', 'uniflot') | list }}"
+      register: uniflot_vol_rm_all
+      changed_when: true
       failed_when: false
 
-    - name: List Docker volumes (verify wipe)
+    - name: Show force-remove volume results
+      when: uniflot_vol_rm_all.results is defined
+      ansible.builtin.debug:
+        msg: "{{ uniflot_vol_rm_all.results | map(attribute='item') | list }}"
+
+    - name: List Docker volumes after wipe
       ansible.builtin.command:
-        argv:
-          - docker
-          - volume
-          - ls
-          - "-q"
+        argv: [docker, volume, ls, -q]
       register: uniflot_vol_ls
       changed_when: false
 
-    - name: Assert Postgres volume was wiped
+    - name: Show docker volume ls after wipe (full)
+      ansible.builtin.debug:
+        msg:
+          all_volumes: "{{ uniflot_vol_ls.stdout_lines | default([]) }}"
+          uniflot_volumes: "{{ uniflot_vol_ls.stdout_lines | select('search', 'uniflot') | list }}"
+
+    - name: Assert no Uniflot volumes remain
       ansible.builtin.assert:
         that:
           - uniflot_pg_volume not in (uniflot_vol_ls.stdout_lines | default([]))
+          - (uniflot_vol_ls.stdout_lines | select('search', 'uniflot') | list | length) == 0
         fail_msg: >-
-          uniflot_reset_data=true but volume '{{ uniflot_pg_volume }}' still exists
-          after down -v / volume rm. Inspect on host: docker volume ls | grep uniflot
-          stdout: {{ uniflot_vol_ls.stdout | default('') }}
+          uniflot_reset_data=true but Uniflot volumes remain:
+          {{ uniflot_vol_ls.stdout_lines | select('search', 'uniflot') | list }}.
           down stderr: {{ uniflot_reset_down.stderr | default('') }}
-        success_msg: "Wiped {{ uniflot_pg_volume }} (uniflot_reset_data)."
-
+        success_msg: "Wiped {{ uniflot_pg_volume }} and any other *uniflot* volumes (uniflot_reset_data)."
 
     - name: Remind operator to clear uniflot_reset_data
       ansible.builtin.debug:
         msg: >-
           Volumes wiped. Set uniflot_reset_data=false on the next AWX run
           to avoid deleting data again.
+
+- name: Fail fast if 28P01 likely without reset (volume exists, prior auth failures)
+  when:
+    - not (uniflot_reset_data | bool)
+    - uniflot_pg_volume in (uniflot_vol_ls_before.stdout_lines | default([]))
+  ansible.builtin.debug:
+    msg: >-
+      Volume {{ uniflot_pg_volume }} already exists and uniflot_reset_data=false.
+      Postgres will KEEP the password from first init. If you still see 28P01,
+      re-run ONCE with uniflot_reset_data=true (and leave uniflot_database_url empty).
 
 - name: Build Uniflot images from source
   ansible.builtin.command:
@@ -113,7 +153,9 @@
         argv: >-
           {{ _uniflot_compose_base
              + ['up', '-d', '--remove-orphans']
-             + (['--force-recreate'] if uniflot_force_recreate | bool else []) }}
+             + (['--force-recreate']
+                if (uniflot_force_recreate | bool or uniflot_reset_data | bool)
+                else []) }}
         chdir: "{{ uniflot_deploy_root }}"
       register: uniflot_compose_up
       changed_when: >-
@@ -121,6 +163,7 @@
         or ('Recreate' in (uniflot_compose_up.stderr | default('')))
         or ('Creating' in (uniflot_compose_up.stderr | default('')))
         or uniflot_force_recreate | bool
+        or uniflot_reset_data | bool
       vars:
         _uniflot_compose_base:
           - "{{ uniflot_compose_bin }}"
@@ -129,6 +172,38 @@
           - "{{ uniflot_compose_project_name }}"
           - "-f"
           - "{{ uniflot_deploy_root }}/{{ uniflot_compose_file }}"
+
+    - name: Verify live container password lengths match (no secret values)
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import json, os, subprocess, sys, urllib.parse
+            def pe(cid, var):
+                out = subprocess.check_output(
+                    ["docker", "exec", cid, "printenv", var], text=True
+                ).rstrip("\n")
+                return out
+            pg = pe("{{ uniflot_compose_project_name }}-postgres-1", "POSTGRES_PASSWORD")
+            url = pe("{{ uniflot_compose_project_name }}-gateway-1", "DATABASE_URL")
+            decoded = urllib.parse.unquote(urllib.parse.urlparse(url).password or "")
+            host = urllib.parse.urlparse(url).hostname
+            info = {
+                "postgres_password_len": len(pg),
+                "database_url_password_decoded_len": len(decoded),
+                "database_url_host": host,
+                "match": decoded == pg,
+            }
+            print(json.dumps(info))
+            if decoded != pg:
+                sys.exit(2)
+      register: uniflot_live_pw_check
+      changed_when: false
+
+    - name: Publish live password length check
+      ansible.builtin.debug:
+        msg: "{{ uniflot_live_pw_check.stdout | from_json }}"
   rescue:
     - name: Fetch gateway container logs
       ansible.builtin.command:
@@ -142,11 +217,42 @@
       changed_when: false
       failed_when: false
 
+    - name: Probe live password lengths after failure (no secret values)
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import json, subprocess, urllib.parse
+            def pe(cid, var):
+                try:
+                    return subprocess.check_output(
+                        ["docker", "exec", cid, "printenv", var], text=True
+                    ).rstrip("\n")
+                except Exception as exc:  # noqa: BLE001
+                    return "ERR:%s" % exc
+            pg = pe("{{ uniflot_compose_project_name }}-postgres-1", "POSTGRES_PASSWORD")
+            url = pe("{{ uniflot_compose_project_name }}-gateway-1", "DATABASE_URL")
+            if url.startswith("ERR:") or pg.startswith("ERR:"):
+                print(json.dumps({"postgres": pg, "database_url": url}))
+            else:
+                decoded = urllib.parse.unquote(urllib.parse.urlparse(url).password or "")
+                print(json.dumps({
+                    "postgres_password_len": len(pg),
+                    "database_url_password_decoded_len": len(decoded),
+                    "database_url_host": urllib.parse.urlparse(url).hostname,
+                    "match": decoded == pg,
+                }))
+      register: uniflot_live_pw_rescue
+      changed_when: false
+      failed_when: false
+
     - name: Detect Postgres password mismatch (SQLSTATE 28P01)
       ansible.builtin.set_fact:
         uniflot_pg_auth_failed: >-
           {{ ('28P01' in (uniflot_gateway_logs.stdout | default('') + uniflot_gateway_logs.stderr | default('')))
-             or ('password authentication failed' in (uniflot_gateway_logs.stdout | default('') + uniflot_gateway_logs.stderr | default(''))) }}
+             or ('password authentication failed' in (uniflot_gateway_logs.stdout | default('') + uniflot_gateway_logs.stderr | default('')))
+             or (uniflot_live_pw_check is defined and uniflot_live_pw_check.rc | default(0) != 0) }}
 
     - name: Fail with Postgres password-mismatch instructions
       when: uniflot_pg_auth_failed | bool
@@ -154,20 +260,22 @@
         msg: |
           GATEWAY UNHEALTHY — Postgres password mismatch (SQLSTATE 28P01).
 
-          Recreate/up without wiping the volume does NOT change the DB password.
-          Expected volume name: {{ uniflot_pg_volume | default(uniflot_compose_project_name ~ '_uniflot_pg') }}
+          Live env probe: {{ uniflot_live_pw_rescue.stdout | default(uniflot_live_pw_check.stdout | default('n/a')) }}
 
-          Do ONE of the following, then re-run AWX (sync latest main first):
+          Checklist:
+          1) Did this job print success_msg "Wiped uniflot_uniflot_pg..."? If NO/skipped, set uniflot_reset_data=true and re-run.
+          2) Leave uniflot_database_url EMPTY (role builds it from uniflot_postgres_password).
+          3) Confirm Extra Vars password_len matches Credential (see debug "secret lengths" + .env lens).
+          4) Paste back (redacted):
+             - AWX task output for wipe block (down -v + assert)
+             - docker volume ls
+             - first lines of /opt/uniflot/.env with values redacted but lengths kept
+               (job already prints key lens; host: sed 's/=.*/=***/' /opt/uniflot/.env | head)
+          5) On host if still stuck:
+             docker volume rm -f uniflot_uniflot_pg
+             docker exec uniflot-postgres-1 printenv POSTGRES_PASSWORD | wc -c
+             docker exec uniflot-gateway-1 printenv DATABASE_URL | wc -c
 
-          A) On the host:
-             cd {{ uniflot_deploy_root }} && docker compose -p {{ uniflot_compose_project_name }} -f {{ uniflot_compose_file }} down -v
-             docker volume rm -f {{ uniflot_pg_volume | default(uniflot_compose_project_name ~ '_uniflot_pg') }}
-             docker volume ls | grep uniflot   # must show nothing for that volume
-
-          B) AWX Extra Vars for a single run (then set back to false):
-             uniflot_reset_data: true
-
-          Keep the same uniflot_postgres_password afterwards.
           --- docker logs (tail) ---
           {{ uniflot_gateway_logs.stderr | default('') }}
           {{ uniflot_gateway_logs.stdout | default('') }}
@@ -178,10 +286,8 @@
         msg: |
           Uniflot stack failed (gateway unhealthy).
           compose stderr: {{ uniflot_compose_up.stderr | default('') }}
+          live env probe: {{ uniflot_live_pw_rescue.stdout | default('n/a') }}
           --- docker logs {{ uniflot_compose_project_name }}-gateway-1 (tail) ---
           {{ uniflot_gateway_logs.stderr | default('') }}
           {{ uniflot_gateway_logs.stdout | default('') }}
-          ---
-          On the host: docker logs {{ uniflot_compose_project_name }}-gateway-1
-          If logs show 28P01, wipe volume {{ uniflot_pg_volume | default(uniflot_compose_project_name ~ '_uniflot_pg') }} once
-          (down -v or uniflot_reset_data: true on synced main).
+

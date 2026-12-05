@@ -87,6 +87,29 @@ Crash in a few seconds (not a long health timeout) usually means the gateway pro
 > **UNI-42 bug (fixed):** older playbooks flushed a compose `up` handler *before* `reset_data`,
 > so a 28P01 failure aborted the play and the wipe never ran even when `uniflot_reset_data: true`.
 
+### Still 28P01 after wipe / fresh timestamps?
+
+Fresh container log timestamps only prove containers restarted — **not** that the Postgres volume was wiped or that `DATABASE_URL` matches `POSTGRES_PASSWORD`.
+
+1. In the AWX job log, confirm the assert **“Wiped uniflot_uniflot_pg…”** ran (not skipped). If the wipe block was skipped, `uniflot_reset_data` was false for that job.
+2. Ensure Extra Vars do **not** set `uniflot_database_url` (stale URL overrides the password → 28P01 even after wipe).
+3. Job debug must show:
+   - `postgres_password_len` / `database_url_len` / `database_url_override: false`
+   - `.env` key lengths (`POSTGRES_PASSWORD len=…`, `DATABASE_URL len=…`)
+   - encode check `ok raw_len=… enc_len=… host=uniflot-db`
+4. Paste back (redact secret *values*, keep lengths):
+   - AWX wipe task output (`down -v` + assert)
+   - `docker volume ls` (expect only a fresh `uniflot_uniflot_pg` *after* up, none right after wipe)
+   - `sed 's/=.*/=***/' /opt/uniflot/.env | head -40`
+5. On the host:
+   ```bash
+   docker volume ls | grep uniflot
+   docker exec uniflot-gateway-1 printenv DATABASE_URL | sed -E 's#(postgres://[^:]+:)[^@]+#\1***#'
+   docker exec uniflot-postgres-1 printenv POSTGRES_PASSWORD | wc -c
+   docker exec uniflot-gateway-1 printenv DATABASE_URL | wc -c
+   ```
+6. Sync AWX project to **latest main**, re-run **once** with `uniflot_reset_data: true` (and empty `uniflot_database_url`), then set it false.
+
 ### Minimal Extra Variables (Job Template)
 
 **Secrets** (Credential / Vault — required):
