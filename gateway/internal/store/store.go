@@ -226,6 +226,13 @@ func (s *Store) ListCapacityGroups(ctx context.Context) ([]CapacityGroup, error)
 	return out, rows.Err()
 }
 
+const serviceSelectColumns = `
+	id, host_id, name, kind, base_url, auth_header_name, auth_header_type,
+	upstream_token, capacity, capacity_group_id, weight, priority,
+	desired_state, health, last_probe_at, last_probe_detail,
+	suspended_until, consecutive_failures, mcp_protocol_version, created_at,
+	COALESCE(tls_skip_verify, false)`
+
 func (s *Store) UpsertService(ctx context.Context, svc Service) (Service, error) {
 	if svc.ID == "" {
 		svc.ID = uuid.NewString()
@@ -259,8 +266,8 @@ func (s *Store) UpsertService(ctx context.Context, svc Service) (Service, error)
 			id, host_id, name, kind, base_url, auth_header_name, auth_header_type,
 			upstream_token, capacity, capacity_group_id, weight, priority,
 			desired_state, health, last_probe_at, last_probe_detail,
-			suspended_until, consecutive_failures, mcp_protocol_version
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+			suspended_until, consecutive_failures, mcp_protocol_version, tls_skip_verify
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
 		ON CONFLICT (host_id, name) DO UPDATE SET
 			base_url = EXCLUDED.base_url,
 			auth_header_name = EXCLUDED.auth_header_name,
@@ -271,20 +278,19 @@ func (s *Store) UpsertService(ctx context.Context, svc Service) (Service, error)
 			weight = EXCLUDED.weight,
 			priority = EXCLUDED.priority,
 			kind = EXCLUDED.kind,
+			tls_skip_verify = EXCLUDED.tls_skip_verify,
 			mcp_protocol_version = COALESCE(NULLIF(EXCLUDED.mcp_protocol_version, ''), services.mcp_protocol_version)
-		RETURNING id, host_id, name, kind, base_url, auth_header_name, auth_header_type,
-			upstream_token, capacity, capacity_group_id, weight, priority,
-			desired_state, health, last_probe_at, last_probe_detail,
-			suspended_until, consecutive_failures, mcp_protocol_version, created_at
+		RETURNING `+serviceSelectColumns+`
 	`, svc.ID, svc.HostID, svc.Name, svc.Kind, svc.BaseURL, svc.AuthHeaderName, svc.AuthHeaderType,
 		svc.UpstreamToken, svc.Capacity, svc.CapacityGroupID, svc.Weight, svc.Priority,
 		svc.DesiredState, svc.Health, svc.LastProbeAt, svc.LastProbeDetail,
-		svc.SuspendedUntil, svc.ConsecutiveFailures, svc.MCPProtocolVersion,
+		svc.SuspendedUntil, svc.ConsecutiveFailures, svc.MCPProtocolVersion, svc.TLSSkipVerify,
 	).Scan(
 		&svc.ID, &svc.HostID, &svc.Name, &svc.Kind, &svc.BaseURL, &svc.AuthHeaderName, &svc.AuthHeaderType,
 		&svc.UpstreamToken, &svc.Capacity, &svc.CapacityGroupID, &svc.Weight, &svc.Priority,
 		&svc.DesiredState, &svc.Health, &svc.LastProbeAt, &svc.LastProbeDetail,
 		&svc.SuspendedUntil, &svc.ConsecutiveFailures, &svc.MCPProtocolVersion, &svc.CreatedAt,
+		&svc.TLSSkipVerify,
 	)
 	return svc, err
 }
@@ -298,12 +304,7 @@ func (s *Store) ListHosts(ctx context.Context) ([]Host, error) {
 }
 
 func (s *Store) ListServices(ctx context.Context) ([]Service, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, host_id, name, kind, base_url, auth_header_name, auth_header_type,
-			upstream_token, capacity, capacity_group_id, weight, priority,
-			desired_state, health, last_probe_at, last_probe_detail,
-			suspended_until, consecutive_failures, mcp_protocol_version, created_at
-		FROM services ORDER BY name`)
+	rows, err := s.pool.Query(ctx, `SELECT `+serviceSelectColumns+` FROM services ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -312,22 +313,12 @@ func (s *Store) ListServices(ctx context.Context) ([]Service, error) {
 }
 
 func (s *Store) GetService(ctx context.Context, id string) (Service, error) {
-	row := s.pool.QueryRow(ctx, `
-		SELECT id, host_id, name, kind, base_url, auth_header_name, auth_header_type,
-			upstream_token, capacity, capacity_group_id, weight, priority,
-			desired_state, health, last_probe_at, last_probe_detail,
-			suspended_until, consecutive_failures, mcp_protocol_version, created_at
-		FROM services WHERE id = $1`, id)
+	row := s.pool.QueryRow(ctx, `SELECT `+serviceSelectColumns+` FROM services WHERE id = $1`, id)
 	return scanService(row)
 }
 
 func (s *Store) ListMCPServices(ctx context.Context) ([]Service, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, host_id, name, kind, base_url, auth_header_name, auth_header_type,
-			upstream_token, capacity, capacity_group_id, weight, priority,
-			desired_state, health, last_probe_at, last_probe_detail,
-			suspended_until, consecutive_failures, mcp_protocol_version, created_at
-		FROM services WHERE kind = 'mcp' ORDER BY name`)
+	rows, err := s.pool.Query(ctx, `SELECT `+serviceSelectColumns+` FROM services WHERE kind = 'mcp' ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -336,12 +327,7 @@ func (s *Store) ListMCPServices(ctx context.Context) ([]Service, error) {
 }
 
 func (s *Store) GetMCPServiceByName(ctx context.Context, name string) (Service, error) {
-	row := s.pool.QueryRow(ctx, `
-		SELECT id, host_id, name, kind, base_url, auth_header_name, auth_header_type,
-			upstream_token, capacity, capacity_group_id, weight, priority,
-			desired_state, health, last_probe_at, last_probe_detail,
-			suspended_until, consecutive_failures, mcp_protocol_version, created_at
-		FROM services WHERE kind = 'mcp' AND name = $1`, name)
+	row := s.pool.QueryRow(ctx, `SELECT `+serviceSelectColumns+` FROM services WHERE kind = 'mcp' AND name = $1`, name)
 	return scanService(row)
 }
 
@@ -356,7 +342,8 @@ func (s *Store) GetServiceByHostAndName(ctx context.Context, hostName, serviceNa
 		SELECT s.id, s.host_id, s.name, s.kind, s.base_url, s.auth_header_name, s.auth_header_type,
 			s.upstream_token, s.capacity, s.capacity_group_id, s.weight, s.priority,
 			s.desired_state, s.health, s.last_probe_at, s.last_probe_detail,
-			s.suspended_until, s.consecutive_failures, s.mcp_protocol_version, s.created_at
+			s.suspended_until, s.consecutive_failures, s.mcp_protocol_version, s.created_at,
+			COALESCE(s.tls_skip_verify, false)
 		FROM services s
 		JOIN hosts h ON h.id = s.host_id
 		WHERE h.name = $1 AND s.name = $2
@@ -365,6 +352,7 @@ func (s *Store) GetServiceByHostAndName(ctx context.Context, hostName, serviceNa
 		&svc.UpstreamToken, &svc.Capacity, &svc.CapacityGroupID, &svc.Weight, &svc.Priority,
 		&svc.DesiredState, &svc.Health, &svc.LastProbeAt, &svc.LastProbeDetail,
 		&svc.SuspendedUntil, &svc.ConsecutiveFailures, &svc.MCPProtocolVersion, &svc.CreatedAt,
+		&svc.TLSSkipVerify,
 	)
 	if err != nil {
 		return Service{}, Host{}, err
@@ -389,6 +377,11 @@ func (s *Store) UpdateServiceSuspension(ctx context.Context, id string, until *t
 
 func (s *Store) UpdateUpstreamToken(ctx context.Context, id, token string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE services SET upstream_token = $2 WHERE id = $1`, id, token)
+	return err
+}
+
+func (s *Store) UpdateUpstreamTLSSkip(ctx context.Context, id string, skip bool) error {
+	_, err := s.pool.Exec(ctx, `UPDATE services SET tls_skip_verify = $2 WHERE id = $1`, id, skip)
 	return err
 }
 
@@ -1279,6 +1272,7 @@ func scanService(row scanner) (Service, error) {
 		&svc.UpstreamToken, &svc.Capacity, &svc.CapacityGroupID, &svc.Weight, &svc.Priority,
 		&svc.DesiredState, &svc.Health, &svc.LastProbeAt, &svc.LastProbeDetail,
 		&svc.SuspendedUntil, &svc.ConsecutiveFailures, &svc.MCPProtocolVersion, &svc.CreatedAt,
+		&svc.TLSSkipVerify,
 	)
 	return svc, err
 }

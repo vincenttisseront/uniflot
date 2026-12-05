@@ -16,6 +16,7 @@ import (
 
 	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
 	"github.com/vincenttisseront/uniflot/gateway/internal/connectors"
+	"github.com/vincenttisseront/uniflot/gateway/internal/httputil"
 	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
 	"github.com/vincenttisseront/uniflot/gateway/internal/metrics"
 	"github.com/vincenttisseront/uniflot/gateway/internal/oidc"
@@ -519,6 +520,8 @@ func (a *API) handleHostRoutes(w http.ResponseWriter, r *http.Request) {
 		a.handleAdmit(w, r, svc)
 	case action == "token" && r.Method == http.MethodPost:
 		a.handleUpdateToken(w, r, svc)
+	case action == "tls" && r.Method == http.MethodPost:
+		a.handleUpdateUpstreamTLS(w, r, svc)
 	case action == "stop" && r.Method == http.MethodPost:
 		a.handleRemote(w, r, svc, "stop")
 	case action == "restart" && r.Method == http.MethodPost:
@@ -727,6 +730,45 @@ func (a *API) handleUpdateToken(w http.ResponseWriter, r *http.Request, svc stor
 		"ok":        true,
 		"operation": op,
 		"note":      "Le jeton a été mis à jour sans redémarrer le service ni lever une maintenance.",
+	})
+}
+
+func (a *API) handleUpdateUpstreamTLS(w http.ResponseWriter, r *http.Request, svc store.Service) {
+	operator := r.Header.Get("X-Uniflot-User")
+	var body struct {
+		TLSSkipVerify bool `json:"tls_skip_verify"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, `{"error":"corps invalide"}`, http.StatusBadRequest)
+		return
+	}
+	if body.TLSSkipVerify && !httputil.AllowInsecureUpstreamTLS {
+		http.Error(w, `{"error":"TLS skip verify refusé (DEMO_MODE ou ALLOW_INSECURE_UPSTREAM_TLS=true requis)"}`, http.StatusBadRequest)
+		return
+	}
+	if err := a.Store.UpdateUpstreamTLSSkip(r.Context(), svc.ID, body.TLSSkipVerify); err != nil {
+		http.Error(w, `{"error":"échec mise à jour TLS"}`, http.StatusInternalServerError)
+		return
+	}
+	label := "désactivé"
+	if body.TLSSkipVerify {
+		label = "activé (équivalent curl -k)"
+	}
+	op, _ := a.Store.AddOperation(r.Context(), store.Operation{
+		ServiceID: svc.ID,
+		Action:    "TLS skip verify amont",
+		Operator:  operator,
+		Result:    label,
+		Detail:    "certificats auto-signés Ollama/MCP — lab uniquement",
+	})
+	if a.SyncNow != nil {
+		_ = a.SyncNow()
+	}
+	writeJSON(w, map[string]any{
+		"ok":              true,
+		"tls_skip_verify": body.TLSSkipVerify,
+		"operation":       op,
+		"note":            "Sondes et inférence utiliseront ce réglage immédiatement.",
 	})
 }
 
@@ -1845,6 +1887,7 @@ func publicService(svc store.Service) map[string]any {
 		"suspended_until":      svc.SuspendedUntil,
 		"consecutive_failures": svc.ConsecutiveFailures,
 		"mcp_protocol_version": svc.MCPProtocolVersion,
+		"tls_skip_verify":      svc.TLSSkipVerify,
 		"created_at":           svc.CreatedAt,
 	}
 }

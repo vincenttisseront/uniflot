@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
+	"github.com/vincenttisseront/uniflot/gateway/internal/httputil"
 	"github.com/vincenttisseront/uniflot/gateway/internal/metrics"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 	"github.com/vincenttisseront/uniflot/gateway/internal/trace"
@@ -316,7 +317,12 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	corrID := trace.CorrelationID(r.Context(), req.ID)
 
 	started := time.Now()
-	resp, err := p.HTTP.Do(upReq)
+	httpClient, err := httputil.ClientForService(p.HTTP, svc.TLSSkipVerify)
+	if err != nil {
+		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadGateway)
+		return
+	}
+	resp, err := httpClient.Do(upReq)
 	if err != nil {
 		log.Printf("upstream error service=%s model=%s: %v", svc.ID, meta.Model, err)
 		p.recordCanaryOutcome(r.Context(), meta.Model, canaryHit, cand, corrID, 0, int(time.Since(started).Milliseconds()), err.Error())
@@ -330,8 +336,8 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	// Shadow never blocks the client path; duplicate after primary status is known.
 	shadowHit := false
 	if p.Traffic != nil {
-		shadowHit = p.Traffic.MaybeShadow(r.Context(), p.HTTP, meta.Model, path, trimmedBody, svc, resp.StatusCode, latencyMs, corrID)
-		p.Traffic.MaybeDualPathCanary(r.Context(), p.HTTP, meta.Model, path, trimmedBody, svc, resp.StatusCode, latencyMs, corrID, canaryHit)
+		shadowHit = p.Traffic.MaybeShadow(r.Context(), httpClient, meta.Model, path, trimmedBody, svc, resp.StatusCode, latencyMs, corrID)
+		p.Traffic.MaybeDualPathCanary(r.Context(), httpClient, meta.Model, path, trimmedBody, svc, resp.StatusCode, latencyMs, corrID, canaryHit)
 	}
 
 	// No automatic retry after the request reached an upstream. No mid-stream server change.
@@ -498,7 +504,12 @@ func (p *Proxy) HandleShow(w http.ResponseWriter, r *http.Request) {
 		upReq.Header.Set(svc.AuthHeaderName, authValue(svc))
 	}
 	trace.ApplyUpstreamFromContext(r.Context(), upReq.Header)
-	resp, err := p.HTTP.Do(upReq)
+	httpClient, err := httputil.ClientForService(p.HTTP, svc.TLSSkipVerify)
+	if err != nil {
+		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadGateway)
+		return
+	}
+	resp, err := httpClient.Do(upReq)
 	if err != nil {
 		http.Error(w, `{"error":"upstream unreachable"}`, http.StatusBadGateway)
 		return
@@ -638,8 +649,9 @@ func ProbeUpstream(ctx context.Context, client *http.Client, svc store.Service) 
 }
 
 func ProbeUpstreamDetailed(ctx context.Context, client *http.Client, svc store.Service) ProbeResult {
-	if client == nil {
-		client = http.DefaultClient
+	httpClient, err := httputil.ClientForService(client, svc.TLSSkipVerify)
+	if err != nil {
+		return ProbeResult{Health: store.HealthUnhealthy, Detail: err.Error(), NetworkFail: true}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(svc.BaseURL, "/")+"/api/tags", nil)
 	if err != nil {
@@ -648,7 +660,7 @@ func ProbeUpstreamDetailed(ctx context.Context, client *http.Client, svc store.S
 	if svc.UpstreamToken != "" {
 		req.Header.Set(svc.AuthHeaderName, authValue(svc))
 	}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return ProbeResult{Health: store.HealthUnhealthy, Detail: err.Error(), NetworkFail: true}
 	}

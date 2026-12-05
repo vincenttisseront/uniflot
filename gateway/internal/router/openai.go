@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
+	"github.com/vincenttisseront/uniflot/gateway/internal/httputil"
 	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
 	"github.com/vincenttisseront/uniflot/gateway/internal/metrics"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
@@ -272,7 +273,11 @@ func (p *Proxy) doOllamaChat(
 	}
 	trace.ApplyUpstreamFromContext(r.Context(), upReq.Header)
 	started := time.Now()
-	resp, err := p.HTTP.Do(upReq)
+	httpClient, err := httputil.ClientForService(p.HTTP, svc.TLSSkipVerify)
+	if err != nil {
+		return nil, 0, err
+	}
+	resp, err := httpClient.Do(upReq)
 	latencyMs := int(time.Since(started).Milliseconds())
 	if err != nil {
 		return nil, latencyMs, err

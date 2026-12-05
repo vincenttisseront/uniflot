@@ -17,6 +17,7 @@ import (
 	"github.com/vincenttisseront/uniflot/gateway/internal/connectors"
 	"github.com/vincenttisseront/uniflot/gateway/internal/demo"
 	"github.com/vincenttisseront/uniflot/gateway/internal/discovery"
+	"github.com/vincenttisseront/uniflot/gateway/internal/httputil"
 	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
 	"github.com/vincenttisseront/uniflot/gateway/internal/metrics"
 	"github.com/vincenttisseront/uniflot/gateway/internal/oidc"
@@ -30,6 +31,7 @@ import (
 func main() {
 	_ = godotenv.Load()
 	cfg := config.Load()
+	httputil.AllowInsecureUpstreamTLS = cfg.AllowInsecureUpstreamTLS
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 

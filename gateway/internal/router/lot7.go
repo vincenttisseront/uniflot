@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vincenttisseront/uniflot/gateway/internal/httputil"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 	"github.com/vincenttisseront/uniflot/gateway/internal/trace"
 )
@@ -195,7 +196,14 @@ func (t *Traffic) runShadow(ctx context.Context, client *http.Client, publicMode
 		req.Header.Set(shadow.AuthHeaderName, authValue(shadow))
 	}
 	trace.ApplyUpstreamFromContext(ctx, req.Header)
-	resp, err := client.Do(req)
+	httpClient, cErr := httputil.ClientForService(client, shadow.TLSSkipVerify)
+	if cErr != nil {
+		outcome.ShadowError = cErr.Error()
+		outcome.Divergent = true
+		t.persistShadow(ctx, outcome)
+		return
+	}
+	resp, err := httpClient.Do(req)
 	outcome.ShadowLatencyMs = int(time.Since(started).Milliseconds())
 	if err != nil {
 		outcome.ShadowError = err.Error()
@@ -299,7 +307,13 @@ func (t *Traffic) runDualPath(ctx context.Context, client *http.Client, publicMo
 		req.Header.Set(canary.AuthHeaderName, authValue(canary))
 	}
 	trace.ApplyUpstreamFromContext(ctx, req.Header)
-	resp, err := client.Do(req)
+	httpClient, cErr := httputil.ClientForService(client, canary.TLSSkipVerify)
+	if cErr != nil {
+		outcome.CanaryError = cErr.Error()
+		t.persistCanaryPerf(ctx, outcome)
+		return
+	}
+	resp, err := httpClient.Do(req)
 	outcome.CanaryLatencyMs = int(time.Since(started).Milliseconds())
 	outcome.GapMs = outcome.CanaryLatencyMs - outcome.BaselineLatencyMs
 	if err != nil {

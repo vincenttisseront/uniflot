@@ -75,6 +75,23 @@
         </label>
         <button class="btn" type="button" :disabled="busy || !newToken" @click="renewToken">Enregistrer le jeton</button>
       </div>
+      <label class="tls-skip">
+        <input
+          type="checkbox"
+          :checked="!!detail.service.tls_skip_verify"
+          :disabled="busy"
+          @change="onTLSSkipChange"
+        />
+        <span>
+          Ignorer la vérification TLS amont
+          <span class="mono">(curl -k)</span>
+          — certificats auto-signés (lab)
+        </span>
+      </label>
+      <p class="note">
+        Requis pour OllamaBuntu HTTPS self-signed. Côté gateway : <span class="mono">DEMO_MODE</span>
+        ou <span class="mono">ALLOW_INSECURE_UPSTREAM_TLS=true</span>.
+      </p>
     </section>
 
     <section class="panel" v-if="detail">
@@ -321,6 +338,39 @@ async function renewToken() {
   }
 }
 
+function onTLSSkipChange(ev: Event) {
+  const on = !!(ev.target as HTMLInputElement).checked
+  toggleTLSSkip(on)
+}
+
+async function toggleTLSSkip(on: boolean) {
+  const label = on ? 'activer curl -k (TLS skip)' : 'désactiver curl -k'
+  const ok = window.confirm(
+    `${label} pour ${service.value} sur ${host.value} ?\nLab uniquement — ne pas utiliser en production sans CA de confiance.`,
+  )
+  if (!ok) {
+    await refresh()
+    return
+  }
+  busy.value = true
+  actionError.value = ''
+  try {
+    const res = await api<any>(`/api/admin/hosts/${host.value}/services/${service.value}/tls`, {
+      method: 'POST',
+      body: JSON.stringify({ tls_skip_verify: on }),
+    })
+    lastSteps.value = ['TLS amont', res.note || (on ? 'skip activé' : 'skip désactivé')]
+    toast.success(on ? 'TLS skip activé' : 'TLS skip désactivé', `${host.value} / ${service.value}`)
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+    toast.error('TLS skip', e.message)
+    await refresh()
+  } finally {
+    busy.value = false
+  }
+}
+
 async function remote(action: 'stop' | 'restart' | 'start') {
   if (!detail.value?.remote_configured) {
     actionError.value = 'Pilotage distant non configuré'
@@ -405,4 +455,9 @@ h3 { margin: 16px 0 8px; font-size: 0.95rem; }
 .token-form input {
   padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: #fff; color: var(--text); min-width: 220px;
 }
+.tls-skip {
+  display: flex; gap: 10px; align-items: flex-start; margin-top: var(--space-3);
+  font-size: 0.92rem; cursor: pointer;
+}
+.tls-skip input { margin-top: 3px; }
 </style>

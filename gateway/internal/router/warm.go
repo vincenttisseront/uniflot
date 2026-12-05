@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vincenttisseront/uniflot/gateway/internal/httputil"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 )
 
@@ -185,6 +186,10 @@ func modelLoaded(set map[string]struct{}, name string) bool {
 }
 
 func listLoadedModels(ctx context.Context, client *http.Client, svc store.Service) ([]string, error) {
+	httpClient, err := httputil.ClientForService(client, svc.TLSSkipVerify)
+	if err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(svc.BaseURL, "/")+"/api/ps", nil)
 	if err != nil {
 		return nil, err
@@ -192,7 +197,7 @@ func listLoadedModels(ctx context.Context, client *http.Client, svc store.Servic
 	if svc.UpstreamToken != "" {
 		req.Header.Set(svc.AuthHeaderName, authValue(svc))
 	}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -234,6 +239,10 @@ func warmModel(ctx context.Context, client *http.Client, svc store.Service, mode
 		"stream":     false,
 		"keep_alive": keepAlive,
 	})
+	httpClient, err := httputil.ClientForService(client, svc.TLSSkipVerify)
+	if err != nil {
+		return err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+"/api/chat", bytes.NewReader(payload))
 	if err != nil {
 		return err
@@ -242,7 +251,7 @@ func warmModel(ctx context.Context, client *http.Client, svc store.Service, mode
 	if svc.UpstreamToken != "" {
 		req.Header.Set(svc.AuthHeaderName, authValue(svc))
 	}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return err
 	}
