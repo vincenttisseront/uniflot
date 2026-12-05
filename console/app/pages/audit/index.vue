@@ -1,5 +1,6 @@
 <template>
   <div>
+    <UfBreadcrumb :crumbs="[{ label: 'Audit' }]" />
     <h1 class="display">Audit</h1>
     <p class="meta">
       Qui · quand · cible · résultat · identifiant de corrélation.

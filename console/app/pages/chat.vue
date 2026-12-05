@@ -24,6 +24,10 @@
             <span class="muted"> — {{ m.admission_label }}</span>
           </li>
         </ul>
+        <div class="ops-actions">
+          <NuxtLink class="btn" to="/flotte">Voir la flotte</NuxtLink>
+          <NuxtLink class="btn" to="/activite">Activité</NuxtLink>
+        </div>
       </div>
     </div>
 
@@ -412,6 +416,7 @@ onMounted(() => {
   background: color-mix(in srgb, var(--accent-amber) 12%, var(--surface-raised));
 }
 .ops-banner-inner { max-width: none; }
+.ops-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
 .ops-line { font-size: 0.95rem; }
 .ops-hint { margin-top: 6px; color: var(--muted); }
 .ops-maint {

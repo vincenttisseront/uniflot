@@ -1,8 +1,9 @@
 <template>
   <div class="flotte-page">
+    <UfBreadcrumb :crumbs="[{ label: 'Flotte' }]" />
     <header class="page-head">
       <h1 class="display">Flotte</h1>
-      <p class="meta">Dernière actualisation : {{ formatTime(data?.refreshed_at) }}</p>
+      <p class="meta">Dernière actualisation : {{ formatTime(data?.refreshed_at) }} · Europe/Paris</p>
     </header>
 
     <div class="filters">
@@ -29,9 +30,27 @@
           <option value="auth_refused">Jeton refusé</option>
         </select>
       </label>
+      <label class="checkbox-inline">
+        <input v-model="quarantineOnly" type="checkbox" />
+        Quarantaine
+      </label>
       <button class="btn" type="button" @click="resetFilters">Réinitialiser filtres</button>
+      <details class="cols-menu">
+        <summary class="btn">Colonnes</summary>
+        <div class="cols-list">
+          <label v-for="c in allColumns" :key="c.id"><input v-model="visibleCols" type="checkbox" :value="c.id" /> {{ c.label }}</label>
+        </div>
+      </details>
       <NuxtLink class="btn" to="/flotte/discover">Discover réseau</NuxtLink>
       <NuxtLink class="btn btn-primary" to="/flotte/onboarding">Onboarder un hôte</NuxtLink>
+    </div>
+
+    <div v-if="selectedHosts.length" class="bulk-bar">
+      <span class="tabular">{{ selectedHosts.length }} sélectionné(s)</span>
+      <button class="btn" type="button" :disabled="busyBulk || !!stale" @click="bulkAction('quarantine')">Quarantaine</button>
+      <button class="btn" type="button" :disabled="busyBulk || !!stale" @click="bulkAction('unquarantine')">Lever</button>
+      <button class="btn" type="button" :disabled="busyBulk || !!stale" @click="bulkAction('drain')">Drain</button>
+      <button class="btn btn-ghost" type="button" @click="selectedHosts = []">Annuler</button>
     </div>
 
     <!-- #6–9 / #28 Carte topologie live (mobile : topologie → liste) -->
@@ -40,15 +59,22 @@
         <h2 id="topo-title">Topologie live</h2>
         <ul class="legend" aria-label="Légende des états nœud">
           <li v-for="item in legend" :key="item.state">
-            <span
-              class="badge"
-              :class="[
-                `badge-node-${item.state}`,
-                item.state === 'healthy' ? 'node-pulse' : '',
-              ]"
+            <button
+              type="button"
+              class="legend-btn"
+              :aria-pressed="stateFilter === item.state ? 'true' : 'false'"
+              @click="toggleLegend(item.state)"
             >
-              {{ item.label }}
-            </span>
+              <span
+                class="badge"
+                :class="[
+                  `badge-node-${item.state}`,
+                  item.state === 'healthy' ? 'node-pulse' : '',
+                ]"
+              >
+                {{ item.label }}
+              </span>
+            </button>
           </li>
         </ul>
       </div>
@@ -80,6 +106,10 @@
             class="topo-node"
             :class="[`node-state-${n.state}`, { pulse: n.state === 'healthy' }]"
             :transform="`translate(${n.x}, ${n.y})`"
+            style="cursor:pointer"
+            @click="openHost(n.host_name || n.label)"
+            @mouseenter="topoTip = n"
+            @mouseleave="topoTip = null"
           >
             <circle class="node-ring" r="42" />
             <circle class="node-core" r="34" />
@@ -119,7 +149,10 @@
           </li>
         </ul>
       </div>
-      <p v-else class="note">Aucun nœud LLM dans la topologie pour l’instant.</p>
+      <p v-if="topoTip" class="topo-tip" role="status">
+        {{ topoTip.label }} · {{ topoTip.state_label }} · {{ topoTip.active }}/{{ topoTip.capacity }} · VRAM {{ Math.round((topoTip.vram_used_ratio || 0) * 100) }}%
+      </p>
+      <p v-else-if="!topoNodes.length" class="note">Aucun nœud LLM dans la topologie pour l’instant.</p>
     </section>
 
     <!-- #10 Heatmap 24h -->
@@ -160,46 +193,63 @@
         <table class="table" v-if="filteredHosts.length">
           <thead>
             <tr>
+              <th><input type="checkbox" :checked="allHostsSelected" @change="toggleAllHosts" aria-label="Tout sélectionner" /></th>
               <th>Hôte</th>
-              <th>Santé</th>
-              <th>Agent</th>
-              <th>Version</th>
-              <th>Capacité</th>
-              <th>CPU</th>
-              <th>GPU / driver</th>
-              <th>VRAM</th>
+              <th v-if="colOn('health')">Santé</th>
+              <th v-if="colOn('agent')">Agent</th>
+              <th v-if="colOn('version')">Version</th>
+              <th v-if="colOn('capacity')">Capacité</th>
+              <th v-if="colOn('cpu')">CPU</th>
+              <th v-if="colOn('gpu')">GPU / driver</th>
+              <th v-if="colOn('vram')">VRAM</th>
+              <th v-if="colOn('labels')">Labels</th>
               <th></th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="h in filteredHosts" :key="h.id" :class="{ quarantined: h.quarantined }">
+              <td><input type="checkbox" :value="h.name" v-model="selectedHosts" :aria-label="`Sélectionner ${h.name}`" /></td>
               <td>
                 <NuxtLink :to="`/flotte/${h.name}`">{{ h.name }}</NuxtLink>
+                <button class="btn btn-ghost pin-btn" type="button" :title="isPinned(h.name) ? 'Retirer des favoris' : 'Épingler'" @click="togglePin(h.name)">
+                  <UfIcon name="pin" />
+                </button>
                 <div v-if="h.quarantined" class="svc warn">Quarantaine{{ h.quarantine_reason ? ` · ${h.quarantine_reason}` : '' }}</div>
+                <div v-if="hostDrift(h)" class="svc warn">
+                  <button class="btn btn-ghost" type="button" @click="openDrift(h.name)">drift</button>
+                </div>
               </td>
-              <td class="num tabular">{{ h.health_score ?? '—' }}</td>
-              <td>
-                <span class="badge" :class="h.agent_reachable ? 'badge-ok' : h.agent_configured ? 'badge-warn' : ''">
+              <td v-if="colOn('health')"><UfHealthBadge :score="h.health_score" :quarantined="h.quarantined" /></td>
+              <td v-if="colOn('agent')">
+                <UfBadge :tone="h.agent_reachable ? 'ok' : h.agent_configured ? 'warn' : 'neutral'" :pulse="!!h.agent_reachable">
                   {{ h.agent_status_label }}
-                </span>
+                </UfBadge>
                 <div class="svc" v-if="h.heartbeat_at">heartbeat {{ formatTime(h.heartbeat_at) }}</div>
                 <div class="svc" v-if="h.last_error">{{ h.last_error }}</div>
               </td>
-              <td>{{ h.agent_version || '—' }}</td>
-              <td class="num">{{ h.declared_capacity || h.suggested_capacity || '—' }}</td>
-              <td>{{ h.cpu || '—' }}</td>
-              <td>{{ h.gpu || '—' }}<span v-if="h.driver"> · {{ h.driver }}</span><span v-if="h.gpu_vendor"> · {{ h.gpu_vendor }}</span></td>
-              <td>
+              <td v-if="colOn('version')">{{ h.agent_version || '—' }}</td>
+              <td v-if="colOn('capacity')" class="num">{{ h.declared_capacity || h.suggested_capacity || '—' }}</td>
+              <td v-if="colOn('cpu')">{{ h.cpu || '—' }}</td>
+              <td v-if="colOn('gpu')">{{ h.gpu || '—' }}<span v-if="h.driver"> · {{ h.driver }}</span><span v-if="h.gpu_vendor"> · {{ h.gpu_vendor }}</span></td>
+              <td v-if="colOn('vram')">
                 <div class="vram-inline compact">
                   <span class="vram-bar"><span :style="{ width: `${hostVramPct(h)}%` }" /></span>
                   <span class="tabular">{{ hostVramText(h) }}</span>
                 </div>
               </td>
-              <td><NuxtLink class="btn" :to="`/flotte/${h.name}`">Ops</NuxtLink></td>
+              <td v-if="colOn('labels')" class="mono">{{ formatLabels(h.labels) }}</td>
+              <td>
+                <button class="btn" type="button" @click="openHostRail(h)">Rail</button>
+                <NuxtLink class="btn" :to="`/flotte/${h.name}`">Ops</NuxtLink>
+              </td>
             </tr>
           </tbody>
         </table>
-        <p v-else class="note">Aucun agent hôte inventorié.</p>
+        <UfEmpty v-else title="Aucun agent hôte" hint="Ajustez les filtres ou onboarder un hôte.">
+          <template #actions>
+            <NuxtLink class="btn btn-primary" to="/flotte/onboarding">Onboarding</NuxtLink>
+          </template>
+        </UfEmpty>
       </div>
     </section>
 
@@ -273,15 +323,114 @@
 </template>
 
 <script setup lang="ts">
+const route = useRoute()
+const router = useRouter()
 const { api } = useApi()
 const toast = useToast()
+const { stale } = useStale()
+const { ws, togglePin, setFleetColumns } = useWorkspace()
 const env = useState<string | null>('env', () => null)
+const railHost = useState<any>('rail-host', () => null)
 const data = ref<any>(null)
-const q = ref('')
-const healthFilter = ref('')
-const stateFilter = ref('')
+const q = ref(typeof route.query.q === 'string' ? route.query.q : '')
+const healthFilter = ref(typeof route.query.health === 'string' ? route.query.health : '')
+const stateFilter = ref(typeof route.query.state === 'string' ? route.query.state : '')
+const quarantineOnly = ref(route.query.quarantine === '1')
 const draining = ref('')
 const actionError = ref('')
+const selectedHosts = ref<string[]>([])
+const busyBulk = ref(false)
+const topoTip = ref<any>(null)
+const allColumns = [
+  { id: 'health', label: 'Santé' },
+  { id: 'agent', label: 'Agent' },
+  { id: 'version', label: 'Version' },
+  { id: 'capacity', label: 'Capacité' },
+  { id: 'cpu', label: 'CPU' },
+  { id: 'gpu', label: 'GPU' },
+  { id: 'vram', label: 'VRAM' },
+  { id: 'labels', label: 'Labels' },
+]
+const visibleCols = ref<string[]>(ws.value.fleetColumns?.length ? [...ws.value.fleetColumns] : allColumns.map((c) => c.id))
+
+watch(visibleCols, (cols) => setFleetColumns(cols), { deep: true })
+
+function colOn(id: string) {
+  return visibleCols.value.includes(id)
+}
+function isPinned(name: string) {
+  return ws.value.pins.includes(name)
+}
+function formatLabels(labels: Record<string, string> | undefined) {
+  if (!labels || !Object.keys(labels).length) return '—'
+  return Object.entries(labels).map(([k, v]) => `${k}=${v}`).join(', ')
+}
+function hostDrift(h: any) {
+  return !!(h.drift_json && h.drift_json !== '[]')
+}
+function toggleLegend(state: string) {
+  stateFilter.value = stateFilter.value === state ? '' : state
+}
+function openHost(name?: string) {
+  if (!name) return
+  navigateTo(`/flotte/${name}`)
+}
+function openHostRail(h: any) {
+  railHost.value = h
+}
+function openDrift(name: string) {
+  navigateTo(`/flotte/${name}`)
+}
+const allHostsSelected = computed(() =>
+  filteredHosts.value.length > 0 && filteredHosts.value.every((h: any) => selectedHosts.value.includes(h.name)),
+)
+function toggleAllHosts(e: Event) {
+  const on = (e.target as HTMLInputElement).checked
+  selectedHosts.value = on ? filteredHosts.value.map((h: any) => h.name) : []
+}
+async function bulkAction(action: string) {
+  if (!selectedHosts.value.length) return
+  busyBulk.value = true
+  try {
+    // Apply per selected host labels match via hosts-bulk needs shared labels;
+    // fallback: call quarantine endpoint per host when no common labels.
+    for (const name of selectedHosts.value) {
+      if (action === 'drain') {
+        const svcs = (data.value?.services || []).filter((s: any) => s.host_name === name)
+        for (const s of svcs) {
+          await api(`/api/admin/hosts/${name}/services/${s.service_name}/drain`, { method: 'POST' }).catch(() =>
+            api(`/api/admin/services/${s.service_id}/drain`, { method: 'POST' }).catch(() => null),
+          )
+        }
+      } else {
+        await api(`/api/admin/hosts/${name}/quarantine`, {
+          method: 'POST',
+          body: JSON.stringify({
+            quarantined: action === 'quarantine',
+            reason: action === 'quarantine' ? 'bulk ops' : '',
+          }),
+        })
+      }
+    }
+    toast.success('Bulk', `${action} · ${selectedHosts.value.length} hôte(s)`)
+    selectedHosts.value = []
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+    toast.error('Bulk', e.message)
+  } finally {
+    busyBulk.value = false
+  }
+}
+
+watch([q, stateFilter, healthFilter, quarantineOnly], () => {
+  const query: Record<string, string> = {}
+  if (q.value) query.q = q.value
+  if (stateFilter.value) query.state = stateFilter.value
+  if (healthFilter.value) query.health = healthFilter.value
+  if (quarantineOnly.value) query.quarantine = '1'
+  router.replace({ query })
+})
 
 const legend = computed(() => data.value?.topology?.legend || [
   { state: 'healthy', label: 'Sain' },
@@ -316,6 +465,7 @@ const filtered = computed(() => {
 const filteredHosts = computed(() => {
   const list = data.value?.hosts || []
   return list.filter((h: any) => {
+    if (quarantineOnly.value && !h.quarantined) return false
     if (!q.value) return true
     const labels = h.labels ? Object.entries(h.labels).map(([k, v]) => `${k}=${v}`).join(' ') : ''
     const hay = `${h.name} ${h.gpu_vendor || ''} ${labels}`.toLowerCase()
@@ -444,6 +594,7 @@ function resetFilters() {
   q.value = ''
   healthFilter.value = ''
   stateFilter.value = ''
+  quarantineOnly.value = false
 }
 
 function admClass(a: string) {
@@ -495,6 +646,24 @@ onMounted(() => {
 
 <style scoped>
 .flotte-page { animation: topo-fade-in 0.45s ease-out both; }
+.legend-btn { border: 0; background: transparent; padding: 0; cursor: pointer; }
+.legend-btn[aria-pressed="true"] .badge { outline: 2px solid var(--focus); }
+.topo-tip { margin: 8px 0 0; color: var(--muted); font-size: 0.9rem; }
+.bulk-bar {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  margin-bottom: var(--space-3); padding: var(--space-3);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface-raised);
+}
+.cols-menu { position: relative; }
+.cols-menu summary { list-style: none; }
+.cols-list {
+  position: absolute; z-index: 20; margin-top: 4px; padding: 8px;
+  background: var(--surface-raised); border: 1px solid var(--border);
+  border-radius: var(--radius); display: grid; gap: 4px; min-width: 140px;
+}
+.checkbox-inline { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 0.9rem; }
+.pin-btn { padding: 2px 4px; min-height: 0; }
 .page-head { margin-bottom: var(--space-4); }
 h1 { margin: 0 0 4px; font-size: clamp(1.6rem, 2.4vw, 2rem); }
 h2 { margin: 0 0 12px; font-size: 1.05rem; font-family: var(--font-display); }

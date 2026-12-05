@@ -6,15 +6,7 @@
       <p class="lead">Presets IDE — pointer Cursor ou Continue sur la façade OpenAI de la passerelle.</p>
       <code class="hero-code" aria-label="One-liner OPENAI_BASE_URL">{{ oneLiner }}</code>
       <div class="hero-actions">
-        <button
-          class="btn copy-flash"
-          type="button"
-          :class="{ copied }"
-          data-flash="Copié ✓"
-          @click="copyOneLiner"
-        >
-          Copier
-        </button>
+        <UfCopyButton :text="oneLiner" label="Copier" primary />
       </div>
     </header>
 
@@ -37,7 +29,7 @@
           <div><span class="c">// Override OpenAI Base URL : activé</span></div>
         </div>
         <div class="ide-actions">
-          <button class="btn" type="button" @click="copyText(baseUrl, 'Base URL Cursor')">Copier base URL</button>
+          <UfCopyButton :text="baseUrl" label="Copier base URL" />
           <a class="btn" :href="cursorBlob" download="cursor-uniflot.json">Télécharger preset</a>
         </div>
       </article>
@@ -51,7 +43,7 @@
           <pre class="ide-json">{{ continueSnippet }}</pre>
         </div>
         <div class="ide-actions">
-          <button class="btn" type="button" @click="copyText(continueSnippet, 'Snippet Continue')">Copier snippet</button>
+          <UfCopyButton :text="continueSnippet" label="Copier snippet" />
           <a class="btn" :href="continueBlob" download="continue-uniflot.json">Télécharger preset</a>
         </div>
       </article>
@@ -76,8 +68,6 @@ const { api } = useApi()
 const toast = useToast()
 const data = ref<any>(null)
 const error = ref('')
-const copied = ref(false)
-let copyTimer: ReturnType<typeof setTimeout> | null = null
 
 const oneLiner = computed(() => data.value?.one_liner || 'OPENAI_BASE_URL=http://localhost:8080/v1')
 const baseUrl = computed(() => data.value?.openai_base_url || 'http://localhost:8080/v1')
@@ -113,22 +103,6 @@ const continueBlob = computed(() => {
   }, null, 2)
   return `data:application/json,${encodeURIComponent(json)}`
 })
-
-async function copyText(text: string, label: string) {
-  try {
-    await navigator.clipboard.writeText(text)
-    toast.success(`${label} copié`)
-  } catch {
-    toast.error('Copie impossible')
-  }
-}
-
-async function copyOneLiner() {
-  await copyText(oneLiner.value, 'OPENAI_BASE_URL')
-  copied.value = true
-  if (copyTimer) clearTimeout(copyTimer)
-  copyTimer = setTimeout(() => { copied.value = false }, 1300)
-}
 
 onMounted(async () => {
   try {

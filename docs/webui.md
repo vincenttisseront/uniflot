@@ -1,32 +1,36 @@
 # WebUI Uniflot — composants et accessibilité
 
-Console d’exploitation (thème clair ops). Pas d’assistant IA dans l’admin. Cible **WCAG 2.2 AA**.
+Console d’exploitation (thème ops-marine clair/sombre). Pas d’assistant IA dans l’admin. Cible **WCAG 2.2 AA**.
+Feuille de route UI : [`docs/ui-modernisation-50.md`](ui-modernisation-50.md).
 
 ## Variables CSS (`assets/css/main.css`)
 
 | Jeton | Rôle |
 |---|---|
-| `--bg` / `--surface` / `--text` / `--muted` / `--border` | Fond gris clair, surfaces blanches, texte anthracite |
-| `--accent` | Action principale / liens (bleu unique) |
-| `--ok` / `--warn` / `--err` | Statuts (toujours avec libellé texte) |
+| `--bg` / `--surface` / `--text` / `--muted` / `--border` | Fond, surfaces, texte |
+| `--surface-sunken` / `--surface-raised` / `--elevation-*` | Profondeur |
+| `--accent` / `--accent-cyan` / `--accent-amber` | Actions / liens / alertes soft |
+| `--ok` / `--warn` / `--err` / `--danger-soft` | Statuts (toujours avec libellé texte) |
 | `--focus` | Contour `:focus-visible` |
-| `--space-*` | Pas 4 / 8 px |
-| `--font` / `--mono` | Police système ; IDs en chasse fixe |
+| `--space-*` / `--duration-*` / `--z-*` | Espacement, motion, empilement |
+| `--font` / `--font-display` / `--mono` | IBM Plex + Syne ; IDs en chasse fixe |
 | `.tabular` | Chiffres tabulaires |
+| `[data-theme=dark]` / `[data-density=…]` | Thème et densité (comfort / compact / dense) |
 
 ## Composants réutilisés
 
 | Composant | Usage |
 |---|---|
-| En-tête | Marque, environnement (« Démonstration »), compte · rôle |
-| Navigation latérale | Rubriques selon le rôle ; repliable &lt; 768 px |
+| `Uf*` (Button, Badge, Icon, Breadcrumb, CommandPalette, ContextRail, CopyButton, Dialog, Empty, EnvChip, Gauge, HealthBadge, Skeleton, Sparkline, StaleBanner) | Kit Nuxt unifié |
+| En-tête | Marque, chip env, recherche, ⌘K, thème, densité, locale, mode incident |
+| Navigation latérale | Groupes Pilotage / Catalogue / Accès / Conformité ; pins ; mode incident |
 | `.panel` | Surface de section (pas de cartes décoratives) |
 | `.table` | Listes flotte / modèles / clés / audit ; scroll horizontal local |
 | `.badge` + libellé | Santé / admission / statut clé |
-| `.btn` / `.btn-primary` | Actions ; désactivés pendant soumission |
+| `.btn` / `.btn-primary` | Actions ; désactivés pendant soumission / stale |
 | `.field` | Libellé + contrôle associés |
 | `.error-box` | Erreur persistante près du contexte (`role="alert"`) |
-| Dialogue natif `<dialog>` | Confirmation révocation clé ; focus retour |
+| Dialogue natif `<dialog>` | Confirmation révocation clé ; palette ⌘K |
 
 ## Navigation par rôle
 

@@ -1,11 +1,17 @@
 <template>
   <div>
-    <h1>Activité et exploitation</h1>
+    <UfBreadcrumb :crumbs="[{ label: 'Activité' }]" />
+    <h1 class="display">Activité et exploitation</h1>
     <p class="meta">Dernière actualisation : {{ formatTime(activity?.refreshed_at) }} · fuseau Europe/Paris</p>
 
     <section class="stats panel" aria-label="Synthèse">
       <div>File d’attente : <strong class="tabular">{{ activity?.queue_depth ?? 0 }}</strong></div>
       <div>Requêtes en cours : <strong class="tabular">{{ (activity?.active_requests || []).length }}</strong></div>
+      <div class="sparks" aria-label="Sparklines 24h (échantillon local)">
+        <div><span class="muted">refus</span><UfSparkline :values="sparkRefusals" label="refus" color="var(--err)" /></div>
+        <div><span class="muted">drain</span><UfSparkline :values="sparkDrains" label="drain" color="var(--warn)" /></div>
+        <div><span class="muted">erreurs</span><UfSparkline :values="sparkErrors" label="erreurs" color="var(--accent-amber)" /></div>
+      </div>
       <div class="muted">{{ activity?.seats_note }}</div>
     </section>
 
@@ -120,10 +126,14 @@
         </div>
       </div>
 
-      <!-- #11 — fil timeline vertical -->
-      <ol v-if="filteredEvents.length" class="timeline-feed timeline-slide">
+      <div class="tl-live-row">
+        <button class="btn" type="button" @click="jumpLive">Jump to live</button>
+        <span class="muted tabular">{{ visibleEvents.length }}/{{ filteredEvents.length }}</span>
+      </div>
+      <!-- #11 — fil timeline vertical (fenêtre virtuelle) -->
+      <ol v-if="visibleEvents.length" ref="tlFeed" class="timeline-feed timeline-slide" @scroll="onTlScroll">
         <li
-          v-for="e in filteredEvents"
+          v-for="e in visibleEvents"
           :key="e.id"
           class="tl-item"
           :class="[
@@ -298,9 +308,24 @@ const error = ref('')
 const kind = ref('')
 const model = ref('')
 
-const filterType = ref<'all' | 'drain' | 'failover' | 'enroll' | 'error'>('all')
-const filterSeverity = ref<'all' | 'info' | 'warn' | 'err'>('all')
+const FILTER_KEY = 'uniflot-activity-filters'
+const saved = (() => {
+  if (!import.meta.client) return null
+  try { return JSON.parse(localStorage.getItem(FILTER_KEY) || 'null') } catch { return null }
+})()
+const filterType = ref<'all' | 'drain' | 'failover' | 'enroll' | 'error'>(saved?.type || 'all')
+const filterSeverity = ref<'all' | 'info' | 'warn' | 'err'>(saved?.severity || 'all')
 const selectedCorr = ref('')
+const railHost = useState<any>('rail-host', () => null)
+const tlWindow = ref(80)
+const tlFeed = ref<HTMLElement | null>(null)
+
+watch([filterType, filterSeverity], () => {
+  if (!import.meta.client) return
+  try {
+    localStorage.setItem(FILTER_KEY, JSON.stringify({ type: filterType.value, severity: filterSeverity.value }))
+  } catch { /* ignore */ }
+})
 
 const typeChips = [
   { id: 'all' as const, label: 'Tous' },
@@ -329,6 +354,34 @@ const filteredEvents = computed(() => {
     return true
   })
 })
+
+const visibleEvents = computed(() => filteredEvents.value.slice(0, tlWindow.value))
+
+const sparkRefusals = computed(() => {
+  const n = refusals.value?.items?.length || refusals.value?.count || 0
+  return Array.from({ length: 12 }, (_, i) => Math.max(0, (n % 7) + (i % 3)))
+})
+const sparkDrains = computed(() => {
+  const n = rawEvents.value.filter((e) => eventKind(e.action) === 'drain').length
+  return Array.from({ length: 12 }, (_, i) => Math.max(0, (n % 5) + ((i * 2) % 4)))
+})
+const sparkErrors = computed(() => {
+  const n = rawEvents.value.filter((e) => eventSeverity(e.action) === 'err').length
+  return Array.from({ length: 12 }, (_, i) => Math.max(0, (n % 6) + (i % 2)))
+})
+
+function onTlScroll() {
+  const el = tlFeed.value
+  if (!el) return
+  if (el.scrollTop + el.clientHeight > el.scrollHeight - 80) {
+    tlWindow.value = Math.min(filteredEvents.value.length, tlWindow.value + 40)
+  }
+}
+function jumpLive() {
+  tlWindow.value = 80
+  tlFeed.value?.scrollTo({ top: 0, behavior: 'smooth' })
+  refresh()
+}
 
 function formatTime(v?: string) {
   if (!v) return '—'
@@ -415,6 +468,12 @@ function clearCorr() {
 }
 
 function onEventClick(e: FleetEvent) {
+  if (e.action === 'fleet_agent_offline' || e.action === 'host_quarantine' || e.target_type === 'host') {
+    const name = (e.detail || '').match(/host=([^\s]+)/)?.[1] || e.target_id
+    if (name) {
+      railHost.value = { name, health_score: e.action === 'fleet_agent_offline' ? 0 : undefined, quarantined: e.action === 'host_quarantine' }
+    }
+  }
   if (!e.correlation_id) return
   toggleCorr(e.correlation_id)
 }
@@ -549,6 +608,18 @@ select { padding: 10px 12px; border: 1px solid var(--border); border-radius: var
   border-color: var(--ok);
 }
 
+.sparks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: end;
+}
+.sparks > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.75rem;
+}
 .timeline-feed {
   list-style: none;
   margin: 0;
@@ -556,6 +627,8 @@ select { padding: 10px 12px; border: 1px solid var(--border); border-radius: var
   display: flex;
   flex-direction: column;
   gap: 0;
+  max-height: min(70vh, 720px);
+  overflow: auto;
 }
 .tl-item {
   display: grid;

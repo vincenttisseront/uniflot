@@ -1,5 +1,6 @@
 <template>
   <div>
+    <UfBreadcrumb :crumbs="[{ label: 'Modèles' }]" />
     <h1>Modèles et routage</h1>
     <p class="meta">Dernière actualisation : {{ formatTime(data?.refreshed_at) }}</p>
 
@@ -377,10 +378,52 @@
         <input v-model="q" placeholder="code" />
       </label>
       <button class="btn" type="button" @click="q = ''">Réinitialiser</button>
+      <button
+        class="btn"
+        type="button"
+        :aria-pressed="ws.modelsView === 'grid' ? 'true' : 'false'"
+        @click="setModelsView(ws.modelsView === 'list' ? 'grid' : 'list')"
+      >
+        Vue {{ ws.modelsView === 'list' ? 'grille' : 'liste' }}
+      </button>
       <button class="btn" type="button" :disabled="busy" @click="syncNow">Synchroniser maintenant</button>
     </div>
 
-    <div class="panel table-wrap">
+    <div v-if="ws.modelsView === 'grid'" class="model-grid" role="list">
+      <article v-for="m in filtered" :key="m.public_name" class="model-card" role="listitem">
+        <h3 class="mono">{{ m.public_name }}</h3>
+        <p class="note">{{ m.engine }} · {{ shortDigest(m.digest) }}</p>
+        <p>
+          {{ policyLabel(m.policy) }}
+          <span v-if="m.policy_override" class="badge badge-warn">dérogation</span>
+        </p>
+        <ul class="reps">
+          <li v-for="r in m.replicas" :key="r.service_id + r.upstream_name">
+            <NuxtLink :to="`/flotte/${r.host_name}/services/${r.service_name}`">
+              {{ r.host_name }}/{{ r.service_name }}
+            </NuxtLink>
+            · <span class="tabular">{{ r.active }}/{{ r.capacity }}</span>
+          </li>
+        </ul>
+        <label class="tiny">
+          Dérogation
+          <select
+            :value="m.policy_override ? m.policy : ''"
+            :disabled="busy"
+            @change="onOverrideChange(m, $event)"
+          >
+            <option value="">Hériter (globale)</option>
+            <option value="min_load">Charge minimale</option>
+            <option value="vram_load">Charge + VRAM</option>
+            <option value="priority">Priorité + secours</option>
+            <option value="weighted">Pondérée</option>
+          </select>
+        </label>
+      </article>
+      <p v-if="!filtered.length" class="muted">Aucun modèle dans le catalogue fédéré.</p>
+    </div>
+
+    <div v-else class="panel table-wrap">
       <table class="table">
         <thead>
           <tr>
@@ -443,6 +486,7 @@
 
 <script setup lang="ts">
 const { api } = useApi()
+const { ws, setModelsView } = useWorkspace()
 const env = useState<string | null>('env', () => null)
 const data = ref<any>(null)
 const shadow = ref<any>(null)
@@ -961,6 +1005,19 @@ select, input {
 .filters {
   display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-bottom: var(--space-4);
 }
+.model-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+.model-card {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.model-card h3 { margin: 0 0 6px; font-size: 1rem; }
 .table-wrap { overflow-x: auto; padding: 0; }
 .table { margin: 0; }
 .table th, .table td { padding-left: 12px; padding-right: 12px; }

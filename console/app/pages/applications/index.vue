@@ -1,5 +1,6 @@
 <template>
   <div>
+    <UfBreadcrumb :crumbs="[{ label: 'Applications' }]" />
     <h1>Applications, accès et clés</h1>
     <p class="meta">
       Empreinte uniquement — jamais la valeur secrète. Distinguez <strong>Suspendre</strong> (réversible) et
@@ -21,7 +22,11 @@
       <h2>Créer une clé</h2>
       <KeyFields v-model="form" :catalog="scopeCatalog" />
       <button class="btn btn-primary" type="submit" :disabled="busy">Créer</button>
-      <p v-if="createdOnce" class="warn">Valeur secrète (affichée une seule fois) : <code class="mono">{{ createdOnce }}</code></p>
+      <p v-if="createdOnce" class="warn">
+        Valeur secrète (affichée une seule fois) :
+        <code class="mono">{{ createdOnce }}</code>
+        <UfCopyButton :text="createdOnce" label="Copier la clé" />
+      </p>
     </form>
 
     <div class="table-wrap panel">
