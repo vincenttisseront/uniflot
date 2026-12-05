@@ -3,6 +3,8 @@ package auth
 import (
 	"net/http"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/vincenttisseront/uniflot/gateway/internal/quota"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
@@ -10,8 +12,22 @@ import (
 
 type RefusalRecorder func(kind, reason string, info *ClientKeyInfo, status int)
 
+// SoftQuotaPolicy replaces hard RPM 429s with a bounded wait (lot 14).
+type SoftQuotaPolicy struct {
+	Enabled bool
+	MaxWait time.Duration
+}
+
+// SoftQuotaSource supplies the live soft-quota policy (admin can toggle at runtime).
+type SoftQuotaSource func() SoftQuotaPolicy
+
 // RequireClientKeyQuota authenticates the client key then enforces per-key RPM before upstream.
 func (a *Auth) RequireClientKeyQuota(limiter *quota.Limiter, record RefusalRecorder, next http.HandlerFunc) http.HandlerFunc {
+	return a.RequireClientKeyQuotaSoft(limiter, nil, record, next)
+}
+
+// RequireClientKeyQuotaSoft is RequireClientKeyQuota with optional soft RPM waits.
+func (a *Auth) RequireClientKeyQuotaSoft(limiter *quota.Limiter, soft SoftQuotaSource, record RefusalRecorder, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		key := extractClientKey(r)
 		info, ok := a.LookupKey(key)
@@ -45,19 +61,65 @@ func (a *Auth) RequireClientKeyQuota(limiter *quota.Limiter, record RefusalRecor
 			return
 		}
 		if limiter != nil {
-			allowed, retry := limiter.Allow(info.ID, info.RPMLimit)
-			if !allowed {
-				if record != nil {
-					record("client_quota", "quota application dépassé", &info, http.StatusTooManyRequests)
+			policy := SoftQuotaPolicy{}
+			if soft != nil {
+				policy = soft()
+			}
+			if policy.Enabled && policy.MaxWait > 0 {
+				allowed, waited, retry := limiter.SoftAllow(r.Context(), info.ID, info.RPMLimit, policy.MaxWait)
+				if waited {
+					w.Header().Set("X-Uniflot-Quota", "soft_wait")
 				}
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("Retry-After", strconv.Itoa(retry))
-				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = w.Write([]byte(`{"error":"quota application dépassé","kind":"client_quota"}`))
-				return
+				if !allowed {
+					if record != nil {
+						record("client_quota", "quota application dépassé", &info, http.StatusTooManyRequests)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Retry-After", strconv.Itoa(retry))
+					w.Header().Set("X-Uniflot-Quota", "soft_exhausted")
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = w.Write([]byte(`{"error":"quota application dépassé","kind":"client_quota"}`))
+					return
+				}
+			} else {
+				allowed, retry := limiter.Allow(info.ID, info.RPMLimit)
+				if !allowed {
+					if record != nil {
+						record("client_quota", "quota application dépassé", &info, http.StatusTooManyRequests)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Retry-After", strconv.Itoa(retry))
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = w.Write([]byte(`{"error":"quota application dépassé","kind":"client_quota"}`))
+					return
+				}
 			}
 		}
 		ctx := ContextWithClientKey(r.Context(), &info)
 		next(w, r.WithContext(ctx))
 	}
+}
+
+// SoftQuotaHolder is a mutex-guarded SoftQuotaPolicy for runtime updates.
+type SoftQuotaHolder struct {
+	mu sync.RWMutex
+	p  SoftQuotaPolicy
+}
+
+func (h *SoftQuotaHolder) Get() SoftQuotaPolicy {
+	if h == nil {
+		return SoftQuotaPolicy{}
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.p
+}
+
+func (h *SoftQuotaHolder) Set(p SoftQuotaPolicy) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.p = p
+	h.mu.Unlock()
 }

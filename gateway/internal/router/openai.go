@@ -67,9 +67,32 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	priority := ParsePriorityClass(r)
+	w.Header().Set("X-Uniflot-Priority", priority.HeaderValue())
+
+	cachePol := p.cachePolicySnapshot()
+	cacheKey := ""
+	if cachePol.Enabled {
+		if req.Stream {
+			w.Header().Set("X-Uniflot-Cache", CacheBypass)
+		} else {
+			cacheKey = PromptCacheKey(req.Model, body)
+			if hit, ok := p.Cache.Get(cacheKey); ok {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Uniflot-Cache", CacheHit)
+				w.WriteHeader(hit.StatusCode)
+				_, _ = w.Write(hit.Body)
+				return
+			}
+			w.Header().Set("X-Uniflot-Cache", CacheMiss)
+		}
+	} else {
+		w.Header().Set("X-Uniflot-Cache", CacheDisabled)
+	}
+
 	rights := rightsFromRequest(r)
 	sessionID := r.Header.Get("X-Uniflot-Session")
-	live, cand, canaryHit, sticky, err := p.acquirePrimary(r.Context(), req.Model, rights, sessionID)
+	live, cand, canaryHit, sticky, err := p.acquirePrimary(r.Context(), req.Model, rights, sessionID, priority)
 	if err != nil {
 		writeOpenAIRouteError(w, err)
 		return
@@ -159,7 +182,7 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		if content == "" {
 			content = ollama.Response
 		}
-		writeJSON(w, map[string]any{
+		payload, _ := json.Marshal(map[string]any{
 			"id":      id,
 			"object":  "chat.completion",
 			"created": created,
@@ -173,6 +196,16 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 				"finish_reason": "stop",
 			}},
 		})
+		if cacheKey != "" {
+			p.Cache.Put(cacheKey, CachedResponse{
+				StatusCode:  http.StatusOK,
+				ContentType: "application/json",
+				Body:        payload,
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
 		return
 	}
 

@@ -22,6 +22,7 @@ type Proxy struct {
 	Traffic      *Traffic               // optional: shadow + canary (lot 7)
 	OnFleetEvent func(store.AuditEvent) // optional: failover / upstream errors
 	HostNames    func(ctx context.Context, serviceID string) (hostName string, desired store.DesiredState)
+	Cache        *ResponseCache         // optional: semantic response cache (lot 14)
 
 	contextMu        sync.RWMutex
 	contextMode      store.ContextMode
@@ -48,6 +49,7 @@ func NewProxy(sel *Selector) *Proxy {
 			BatchMax:         32,
 			BatchConcurrency: 4,
 		},
+		Cache: NewResponseCache(CachePolicy{}),
 		HTTP: &http.Client{
 			Timeout: 0, // streaming
 		},
@@ -117,6 +119,25 @@ func (p *Proxy) embedPolicySnapshot() EmbedPolicy {
 	p.embedMu.RLock()
 	defer p.embedMu.RUnlock()
 	return normalizeEmbedPolicy(p.embedPolicy)
+}
+
+// SetCachePolicy configures semantic response cache (lot 14 #7).
+func (p *Proxy) SetCachePolicy(policy CachePolicy) {
+	if p == nil {
+		return
+	}
+	if p.Cache == nil {
+		p.Cache = NewResponseCache(policy)
+		return
+	}
+	p.Cache.Configure(policy)
+}
+
+func (p *Proxy) cachePolicySnapshot() CachePolicy {
+	if p == nil || p.Cache == nil {
+		return CachePolicy{}
+	}
+	return p.Cache.Policy()
 }
 
 // WriteOpsHeaders exposes routing + admission for console chat banner (CORS must expose them).
@@ -221,9 +242,36 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 		return
 	}
 
+	priority := ParsePriorityClass(r)
+	w.Header().Set("X-Uniflot-Priority", priority.HeaderValue())
+
+	streaming := BodyRequestsStream(body)
+	cachePol := p.cachePolicySnapshot()
+	cacheKey := ""
+	if cachePol.Enabled {
+		if streaming {
+			w.Header().Set("X-Uniflot-Cache", CacheBypass)
+		} else {
+			cacheKey = PromptCacheKey(meta.Model, body)
+			if hit, ok := p.Cache.Get(cacheKey); ok {
+				w.Header().Set("Content-Type", hit.ContentType)
+				if hit.ContentType == "" {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				w.Header().Set("X-Uniflot-Cache", CacheHit)
+				w.WriteHeader(hit.StatusCode)
+				_, _ = w.Write(hit.Body)
+				return
+			}
+			w.Header().Set("X-Uniflot-Cache", CacheMiss)
+		}
+	} else {
+		w.Header().Set("X-Uniflot-Cache", CacheDisabled)
+	}
+
 	rights := rightsFromRequest(r)
 	sessionID := r.Header.Get("X-Uniflot-Session")
-	req, cand, canaryHit, sticky, err := p.acquirePrimary(r.Context(), meta.Model, rights, sessionID)
+	req, cand, canaryHit, sticky, err := p.acquirePrimary(r.Context(), meta.Model, rights, sessionID, priority)
 	if err != nil {
 		writeRouteError(w, err)
 		return
@@ -280,8 +328,21 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	if canaryHit {
 		w.Header().Set("X-Uniflot-Canary", "1")
 	}
-	w.WriteHeader(resp.StatusCode)
 
+	if !streaming && cacheKey != "" && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			http.Error(w, `{"error":"upstream read failed"}`, http.StatusBadGateway)
+			return
+		}
+		ct := resp.Header.Get("Content-Type")
+		p.Cache.Put(cacheKey, CachedResponse{StatusCode: resp.StatusCode, ContentType: ct, Body: raw})
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(raw)
+		return
+	}
+
+	w.WriteHeader(resp.StatusCode)
 	if err := PipeUpstreamStream(w, resp.Body, cancelUp, streamPol); err != nil && err != io.EOF {
 		if err != ErrSlowClient && err != ErrStreamBufferFull {
 			log.Printf("stream end err request=%s after=%s: %v", req.ID, time.Since(started), err)
@@ -291,7 +352,7 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	}
 }
 
-func (p *Proxy) acquirePrimary(ctx context.Context, publicModel string, rights ClientRights, sessionID string) (*LiveRequest, Candidate, bool, StickyOutcome, error) {
+func (p *Proxy) acquirePrimary(ctx context.Context, publicModel string, rights ClientRights, sessionID string, class PriorityClass) (*LiveRequest, Candidate, bool, StickyOutcome, error) {
 	if p.Traffic != nil {
 		if cand, hit, _, err := p.Traffic.MaybeCanary(ctx, publicModel); err == nil && hit {
 			req, err := p.Selector.AcquireCandidate(ctx, publicModel, cand)
@@ -306,7 +367,7 @@ func (p *Proxy) acquirePrimary(ctx context.Context, publicModel string, rights C
 			log.Printf("canary lookup: %v", err)
 		}
 	}
-	req, cand, sticky, err := p.Selector.AcquireForModelRightsSticky(ctx, publicModel, rights, sessionID)
+	req, cand, sticky, err := p.Selector.AcquireForModelRightsStickyClass(ctx, publicModel, rights, sessionID, class)
 	return req, cand, false, sticky, err
 }
 

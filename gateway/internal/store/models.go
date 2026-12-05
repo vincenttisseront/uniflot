@@ -181,6 +181,14 @@ type FleetSettings struct {
 	StreamWriteTimeoutMs    int         `json:"stream_write_timeout_ms"`
 	EmbedBatchMax           int         `json:"embed_batch_max"`
 	EmbedBatchConcurrency   int         `json:"embed_batch_concurrency"`
+	ResponseCacheEnabled    bool        `json:"response_cache_enabled"`
+	ResponseCacheTTLSeconds int         `json:"response_cache_ttl_seconds"`
+	ResponseCacheMaxEntries int         `json:"response_cache_max_entries"`
+	SoftLimitsEnabled       bool        `json:"soft_limits_enabled"`
+	SoftRPMWaitMs           int         `json:"soft_rpm_wait_ms"`
+	PriorityQueueEnabled    bool        `json:"priority_queue_enabled"`
+	QueueWaitVIPMs          int         `json:"queue_wait_vip_ms"`
+	QueueWaitBatchMs        int         `json:"queue_wait_batch_ms"`
 	UpdatedAt               time.Time   `json:"updated_at"`
 }
 

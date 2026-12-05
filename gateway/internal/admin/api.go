@@ -36,6 +36,7 @@ type API struct {
 	PublicBase   string // public gateway base URL for MCP client addresses
 	OIDC         *oidc.Client
 	Limiter      *quota.Limiter
+	SoftQuota    *auth.SoftQuotaHolder // lot 14 soft RPM
 	OnKeys       func()
 	OnFleetEvent func(store.AuditEvent) // optional hook (tests / dual sinks)
 }
@@ -63,6 +64,7 @@ func (a *API) Mount(mux *http.ServeMux) {
 	a.mountLot7(mux, ops)
 	a.mountLot12(mux, ops)
 	a.mountLot13(mux, ops)
+	a.mountLot14(mux, ops)
 }
 
 func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -247,6 +249,10 @@ func (a *API) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"stream_write_timeout_ms":   settings.StreamWriteTimeoutMs,
 		"embed_batch_max":           settings.EmbedBatchMax,
 		"embed_batch_concurrency":   settings.EmbedBatchConcurrency,
+		"response_cache_enabled":    settings.ResponseCacheEnabled,
+		"response_cache_ttl_seconds": settings.ResponseCacheTTLSeconds,
+		"soft_limits_enabled":       settings.SoftLimitsEnabled,
+		"priority_queue_enabled":    settings.PriorityQueueEnabled,
 		"inventory_ttl_seconds":     settings.InventoryTTLSeconds,
 	})
 }
@@ -1184,10 +1190,18 @@ func (a *API) handleModels(w http.ResponseWriter, r *http.Request) {
 		"stream_coalesce_ms":        settings.StreamCoalesceMs,
 		"stream_coalesce_max_bytes": settings.StreamCoalesceMaxBytes,
 		"stream_write_timeout_ms":   settings.StreamWriteTimeoutMs,
-		"embed_batch_max":           settings.EmbedBatchMax,
-		"embed_batch_concurrency":   settings.EmbedBatchConcurrency,
-		"models":                    out,
-		"overrides":                 overrides,
+		"embed_batch_max":            settings.EmbedBatchMax,
+		"embed_batch_concurrency":    settings.EmbedBatchConcurrency,
+		"response_cache_enabled":     settings.ResponseCacheEnabled,
+		"response_cache_ttl_seconds": settings.ResponseCacheTTLSeconds,
+		"response_cache_max_entries": settings.ResponseCacheMaxEntries,
+		"soft_limits_enabled":        settings.SoftLimitsEnabled,
+		"soft_rpm_wait_ms":           settings.SoftRPMWaitMs,
+		"priority_queue_enabled":     settings.PriorityQueueEnabled,
+		"queue_wait_vip_ms":          settings.QueueWaitVIPMs,
+		"queue_wait_batch_ms":        settings.QueueWaitBatchMs,
+		"models":                     out,
+		"overrides":                  overrides,
 	})
 }
 
@@ -1265,8 +1279,16 @@ func (a *API) handleRouting(w http.ResponseWriter, r *http.Request) {
 			StreamCoalesceMs       *int    `json:"stream_coalesce_ms"`
 			StreamCoalesceMaxBytes *int    `json:"stream_coalesce_max_bytes"`
 			StreamWriteTimeoutMs   *int    `json:"stream_write_timeout_ms"`
-			EmbedBatchMax          *int    `json:"embed_batch_max"`
-			EmbedBatchConcurrency  *int    `json:"embed_batch_concurrency"`
+			EmbedBatchMax           *int    `json:"embed_batch_max"`
+			EmbedBatchConcurrency   *int    `json:"embed_batch_concurrency"`
+			ResponseCacheEnabled    *bool   `json:"response_cache_enabled"`
+			ResponseCacheTTLSeconds *int    `json:"response_cache_ttl_seconds"`
+			ResponseCacheMaxEntries *int    `json:"response_cache_max_entries"`
+			SoftLimitsEnabled       *bool   `json:"soft_limits_enabled"`
+			SoftRPMWaitMs           *int    `json:"soft_rpm_wait_ms"`
+			PriorityQueueEnabled    *bool   `json:"priority_queue_enabled"`
+			QueueWaitVIPMs          *int    `json:"queue_wait_vip_ms"`
+			QueueWaitBatchMs        *int    `json:"queue_wait_batch_ms"`
 		}
 		if err := json.Unmarshal(body, &patch); err != nil {
 			http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
@@ -1328,21 +1350,49 @@ func (a *API) handleRouting(w http.ResponseWriter, r *http.Request) {
 		if patch.EmbedBatchConcurrency != nil && *patch.EmbedBatchConcurrency > 0 {
 			cur.EmbedBatchConcurrency = *patch.EmbedBatchConcurrency
 		}
+		if patch.ResponseCacheEnabled != nil {
+			cur.ResponseCacheEnabled = *patch.ResponseCacheEnabled
+		}
+		if patch.ResponseCacheTTLSeconds != nil && *patch.ResponseCacheTTLSeconds > 0 {
+			cur.ResponseCacheTTLSeconds = *patch.ResponseCacheTTLSeconds
+		}
+		if patch.ResponseCacheMaxEntries != nil && *patch.ResponseCacheMaxEntries > 0 {
+			cur.ResponseCacheMaxEntries = *patch.ResponseCacheMaxEntries
+		}
+		if patch.SoftLimitsEnabled != nil {
+			cur.SoftLimitsEnabled = *patch.SoftLimitsEnabled
+		}
+		if patch.SoftRPMWaitMs != nil && *patch.SoftRPMWaitMs >= 0 {
+			cur.SoftRPMWaitMs = *patch.SoftRPMWaitMs
+		}
+		if patch.PriorityQueueEnabled != nil {
+			cur.PriorityQueueEnabled = *patch.PriorityQueueEnabled
+		}
+		if patch.QueueWaitVIPMs != nil && *patch.QueueWaitVIPMs >= 0 {
+			cur.QueueWaitVIPMs = *patch.QueueWaitVIPMs
+		}
+		if patch.QueueWaitBatchMs != nil && *patch.QueueWaitBatchMs >= 0 {
+			cur.QueueWaitBatchMs = *patch.QueueWaitBatchMs
+		}
 		updated, err := a.Store.UpdateFleetSettings(r.Context(), cur)
 		if err != nil {
 			http.Error(w, `{"error":"échec mise à jour"}`, http.StatusInternalServerError)
 			return
 		}
 		a.Fleet.SetOptions(router.FleetOptions{
-			Policy:    updated.RoutingPolicy,
-			QueueWait: time.Duration(updated.QueueWaitMs) * time.Millisecond,
-			QueueMax:  updated.QueueMax,
+			Policy:               updated.RoutingPolicy,
+			QueueWait:            time.Duration(updated.QueueWaitMs) * time.Millisecond,
+			QueueMax:             updated.QueueMax,
+			PriorityQueueEnabled: updated.PriorityQueueEnabled,
+			QueueWaitVIP:         time.Duration(updated.QueueWaitVIPMs) * time.Millisecond,
+			QueueWaitBatch:       time.Duration(updated.QueueWaitBatchMs) * time.Millisecond,
 		})
 		if a.Proxy != nil && a.Proxy.Selector != nil && a.Proxy.Selector.Sticky != nil {
 			a.Proxy.Selector.Sticky.Configure(updated.StickyEnabled, time.Duration(updated.StickyTTLSeconds)*time.Second)
 		}
 		a.applyContextSettings(updated)
 		a.applyLot13Settings(updated)
+		a.applyLot14Settings(updated)
 		writeJSON(w, updated)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

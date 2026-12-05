@@ -162,6 +162,28 @@ func (s *Selector) syncStickySettings(ctx context.Context) {
 	s.Sticky.Configure(fs.StickyEnabled, ttl)
 }
 
+func (s *Selector) syncQueueSettings(ctx context.Context) {
+	if s == nil || s.Fleet == nil || s.Policy == nil {
+		return
+	}
+	fs, err := s.Policy.GetFleetSettings(ctx)
+	if err != nil {
+		return
+	}
+	s.Fleet.SetOptions(fleetOptionsFromSettings(fs))
+}
+
+func fleetOptionsFromSettings(fs store.FleetSettings) FleetOptions {
+	return FleetOptions{
+		Policy:               fs.RoutingPolicy,
+		QueueWait:            time.Duration(fs.QueueWaitMs) * time.Millisecond,
+		QueueMax:             fs.QueueMax,
+		PriorityQueueEnabled: fs.PriorityQueueEnabled,
+		QueueWaitVIP:         time.Duration(fs.QueueWaitVIPMs) * time.Millisecond,
+		QueueWaitBatch:       time.Duration(fs.QueueWaitBatchMs) * time.Millisecond,
+	}
+}
+
 func (s *Selector) policyFor(ctx context.Context, publicModel string) store.RoutingPolicy {
 	policy := store.PolicyMinLoad
 	if s.Policy == nil {
@@ -169,11 +191,7 @@ func (s *Selector) policyFor(ctx context.Context, publicModel string) store.Rout
 	}
 	if fs, err := s.Policy.GetFleetSettings(ctx); err == nil && fs.RoutingPolicy != "" {
 		policy = fs.RoutingPolicy
-		s.Fleet.SetOptions(FleetOptions{
-			Policy:    fs.RoutingPolicy,
-			QueueWait: time.Duration(fs.QueueWaitMs) * time.Millisecond,
-			QueueMax:  fs.QueueMax,
-		})
+		s.Fleet.SetOptions(fleetOptionsFromSettings(fs))
 	}
 	if overrides, err := s.Policy.ListModelOverrides(ctx); err == nil {
 		for _, o := range overrides {
@@ -224,8 +242,14 @@ func (s *Selector) AcquireForModelRights(ctx context.Context, publicModel string
 
 // AcquireForModelRightsSticky applies optional KV-cache session affinity before policy pick.
 func (s *Selector) AcquireForModelRightsSticky(ctx context.Context, publicModel string, rights ClientRights, sessionID string) (*LiveRequest, Candidate, StickyOutcome, error) {
+	return s.AcquireForModelRightsStickyClass(ctx, publicModel, rights, sessionID, PriorityVIP)
+}
+
+// AcquireForModelRightsStickyClass adds VIP/batch priority for the admission queue (lot 14).
+func (s *Selector) AcquireForModelRightsStickyClass(ctx context.Context, publicModel string, rights ClientRights, sessionID string, class PriorityClass) (*LiveRequest, Candidate, StickyOutcome, error) {
 	out := StickyOutcome{SessionID: NormalizeSessionID(sessionID), Status: StickyDisabled}
 	s.syncStickySettings(ctx)
+	s.syncQueueSettings(ctx)
 
 	cands, known, err := s.ResolveFor(ctx, publicModel, rights)
 	if err != nil {
@@ -259,7 +283,7 @@ func (s *Selector) AcquireForModelRightsSticky(ctx context.Context, publicModel 
 		}
 	}
 
-	req, err := s.Fleet.AcquireWaitPrefer(ctx, publicModel, cands, policy, prefer)
+	req, err := s.Fleet.AcquireWaitPreferClass(ctx, publicModel, cands, policy, prefer, class)
 	if err != nil {
 		return nil, Candidate{}, out, err
 	}

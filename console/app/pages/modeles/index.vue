@@ -111,9 +111,39 @@
           Enregistrer stream / embeddings
         </button>
       </div>
+      <div class="policy-form">
+        <label class="check">
+          <input v-model="draftCacheEnabled" type="checkbox" />
+          Cache sémantique (TTL, hash prompt + modèle)
+        </label>
+        <label>
+          TTL cache (s)
+          <input v-model.number="draftCacheTTL" type="number" min="30" max="86400" />
+        </label>
+        <label>
+          Max entrées
+          <input v-model.number="draftCacheMax" type="number" min="16" max="100000" />
+        </label>
+        <label class="check">
+          <input v-model="draftSoftLimits" type="checkbox" />
+          Limites soft RPM (attente au lieu de 429 sec)
+        </label>
+        <label>
+          Soft RPM wait (ms)
+          <input v-model.number="draftSoftRPMWait" type="number" min="0" max="600000" />
+        </label>
+        <label class="check">
+          <input v-model="draftPriorityQueue" type="checkbox" />
+          File VIP / batch
+        </label>
+        <button class="btn" type="button" :disabled="busy || !cacheVIPDirty" @click="applyCacheVIP">
+          Enregistrer cache / VIP
+        </button>
+      </div>
       <p class="note">
         Headers <span class="mono">X-Uniflot-Context</span>, <span class="mono">X-Uniflot-Stream</span>,
-        <span class="mono">X-Uniflot-Embed-Batch</span> ;
+        <span class="mono">X-Uniflot-Embed-Batch</span>, <span class="mono">X-Uniflot-Cache</span>,
+        <span class="mono">X-Uniflot-Priority</span> ;
         pins warm via API <span class="mono">/api/admin/warm-pool/pin</span>.
       </p>
       <ul class="reps" v-if="warm?.pins?.length">
@@ -322,6 +352,12 @@ const draftStreamCoalesceMs = ref(25)
 const draftStreamWriteTimeout = ref(5000)
 const draftEmbedBatchMax = ref(32)
 const draftEmbedConcurrency = ref(4)
+const draftCacheEnabled = ref(false)
+const draftCacheTTL = ref(300)
+const draftCacheMax = ref(1024)
+const draftSoftLimits = ref(false)
+const draftSoftRPMWait = ref(60000)
+const draftPriorityQueue = ref(true)
 const warm = ref<any>(null)
 const pinDraft = ref({ service_id: '', upstream_name: 'code:latest' })
 const busy = ref(false)
@@ -370,6 +406,15 @@ const streamEmbedDirty = computed(() => {
     || Number(draftStreamWriteTimeout.value) !== Number(data.value.stream_write_timeout_ms ?? 5000)
     || Number(draftEmbedBatchMax.value) !== Number(data.value.embed_batch_max || 32)
     || Number(draftEmbedConcurrency.value) !== Number(data.value.embed_batch_concurrency || 4)
+})
+const cacheVIPDirty = computed(() => {
+  if (!data.value) return false
+  return draftCacheEnabled.value !== !!data.value.response_cache_enabled
+    || Number(draftCacheTTL.value) !== Number(data.value.response_cache_ttl_seconds || 300)
+    || Number(draftCacheMax.value) !== Number(data.value.response_cache_max_entries || 1024)
+    || draftSoftLimits.value !== !!data.value.soft_limits_enabled
+    || Number(draftSoftRPMWait.value) !== Number(data.value.soft_rpm_wait_ms ?? 60000)
+    || draftPriorityQueue.value !== (data.value.priority_queue_enabled !== false)
 })
 
 const serviceOptions = computed(() => {
@@ -442,6 +487,12 @@ async function refresh() {
   draftStreamWriteTimeout.value = data.value.stream_write_timeout_ms ?? 5000
   draftEmbedBatchMax.value = data.value.embed_batch_max || 32
   draftEmbedConcurrency.value = data.value.embed_batch_concurrency || 4
+  draftCacheEnabled.value = !!data.value.response_cache_enabled
+  draftCacheTTL.value = data.value.response_cache_ttl_seconds || 300
+  draftCacheMax.value = data.value.response_cache_max_entries || 1024
+  draftSoftLimits.value = !!data.value.soft_limits_enabled
+  draftSoftRPMWait.value = data.value.soft_rpm_wait_ms ?? 60000
+  draftPriorityQueue.value = data.value.priority_queue_enabled !== false
   if (!shadowDraft.value.candidate_service_id && serviceOptions.value.length) {
     shadowDraft.value.candidate_service_id = serviceOptions.value[serviceOptions.value.length - 1]?.id || ''
   }
@@ -606,6 +657,30 @@ async function applyStreamEmbed() {
         stream_write_timeout_ms: Number(draftStreamWriteTimeout.value) || 0,
         embed_batch_max: Number(draftEmbedBatchMax.value) || 32,
         embed_batch_concurrency: Number(draftEmbedConcurrency.value) || 4,
+      }),
+    })
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function applyCacheVIP() {
+  if (!data.value) return
+  busy.value = true
+  actionError.value = ''
+  try {
+    await api('/api/admin/cache-vip', {
+      method: 'PUT',
+      body: JSON.stringify({
+        response_cache_enabled: !!draftCacheEnabled.value,
+        response_cache_ttl_seconds: Number(draftCacheTTL.value) || 300,
+        response_cache_max_entries: Number(draftCacheMax.value) || 1024,
+        soft_limits_enabled: !!draftSoftLimits.value,
+        soft_rpm_wait_ms: Number(draftSoftRPMWait.value) || 0,
+        priority_queue_enabled: !!draftPriorityQueue.value,
       }),
     })
     await refresh()

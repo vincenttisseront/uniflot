@@ -15,6 +15,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 11** : sticky KV-cache (`X-Uniflot-Session`) + routage `vram_load` (score charge + VRAM libre).
 - **Lot 12** : warm pool (pin/unpin, N modèles chauds / nœud) + truncation contexte (`sliding` / `summary`).
 - **Lot 13** : streaming backpressure / chunk coalescing + `POST /v1/embeddings` batché.
+- **Lot 14** : cache sémantique de réponses (TTL, hash prompt + modèle) + limites soft RPM / file VIP vs batch.
 
 ## Démarrage démo (sans GPU)
 
@@ -131,6 +132,14 @@ bash scripts/demo-lot13.sh
 ```
 
 Configure coalesce / timeout / `embed_batch_max`, vérifie `X-Uniflot-Stream: coalesce` sur le SSE et `X-Uniflot-Embed-Batch: 3/2` sur `/v1/embeddings`.
+
+Lot 14 (cache sémantique + soft limits / VIP) :
+
+```bash
+bash scripts/demo-lot14.sh
+```
+
+Active le cache TTL + soft RPM + file VIP/batch, vérifie `X-Uniflot-Cache: miss` → `hit` et `X-Uniflot-Priority` (`vip` chat / `batch` embeddings).
 
 ## Tests automatisés
 

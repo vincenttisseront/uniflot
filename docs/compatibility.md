@@ -73,12 +73,21 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 | Batch embeddings | `POST /v1/embeddings` ; découpe `embed_batch_max` + parallélisme `embed_batch_concurrency` vers `/api/embed` ; header `X-Uniflot-Embed-Batch: inputs/batches` | Testé lot 13 |
 | Admin | `GET\|PUT /api/admin/stream-embed` (+ champs sur `/api/admin/routing`) | Testé lot 13 |
 
+## Cache & files VIP (lot 14)
+
+| Mécanisme | Détail | Statut |
+|---|---|---|
+| Cache sémantique | Clé `sha256(model + prompt)` ; TTL / max entrées ; non-stream seulement ; header `X-Uniflot-Cache` = `hit`/`miss`/`bypass`/`disabled` | Testé lot 14 |
+| Soft RPM | `soft_limits_enabled` : attente bornée (`soft_rpm_wait_ms`) au lieu d’un 429 immédiat ; `X-Uniflot-Quota` = `soft_wait` / `soft_exhausted` | Testé lot 14 |
+| File VIP / batch | Header `X-Uniflot-Priority: vip\|interactive\|batch` ; embeddings défaut `batch` ; VIP servi avant batch sous saturation | Testé lot 14 |
+| Admin | `GET\|PUT /api/admin/cache-vip` (+ champs sur `/api/admin/routing`) | Testé lot 14 |
+
 ## Codes d’erreur routage
 
 | Situation | HTTP | `kind` / corps |
 |---|---|---|
-| Quota application | 429 | `client_quota` |
-| Flotte saturée / file | 429 | `fleet saturated` (+ journal `fleet_saturated`) |
+| Quota application | 429 | `client_quota` (soft : après attente `soft_rpm_wait_ms`) |
+| Flotte saturée / file | 429 | `fleet saturated` (+ journal `fleet_saturated`) ; VIP prioritaire si file activée |
 | Modèle sans réplique | 503 | no healthy replica |
 | Modèle inconnu / interdit | 404 | model not found |
 | Clé suspendue | 403 | `suspended_key` |
