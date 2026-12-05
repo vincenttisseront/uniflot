@@ -180,7 +180,7 @@ function formatDateTime(v?: string) {
 
 function eventBadgeClass(action: string) {
   if (action === 'fleet_drain' || action === 'fleet_error') return 'badge-warn'
-  if (action === 'fleet_failover' || action === 'fleet_shadow' || action === 'fleet_canary') return 'badge-warn'
+  if (action === 'fleet_failover' || action === 'fleet_shadow' || action === 'fleet_canary' || action === 'fleet_sticky_failover') return 'badge-warn'
   if (action === 'fleet_admit' || action === 'fleet_enroll') return 'badge-ok'
   return ''
 }

@@ -56,6 +56,7 @@ type AgentHardware struct {
 	GPUSummary     string     `json:"gpu_summary"`
 	GPUDriver      string     `json:"gpu_driver"`
 	GPUVRAMMBTotal int        `json:"gpu_vram_mb_total"`
+	GPUVRAMMBFree  int        `json:"gpu_vram_mb_free"`
 	GPUs           []AgentGPU `json:"gpus"`
 }
 

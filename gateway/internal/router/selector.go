@@ -20,10 +20,19 @@ type PolicySource interface {
 	GetCapacityGroup(ctx context.Context, id string) (store.CapacityGroup, error)
 }
 
+// HostVRAMSource supplies GPU inventory for vram_load scoring (optional).
+type HostVRAMSource interface {
+	ListHosts(ctx context.Context) ([]store.Host, error)
+}
+
 type Selector struct {
 	Store   storeInventory
 	Fleet   *Fleet
 	Policy  PolicySource // optional; defaults to min_load when nil
+	Hosts   HostVRAMSource
+	Sticky  *StickyStore
+	// OnStickyFailover optional timeline hook when affinity remaps after a miss.
+	OnStickyFailover func(sessionID, publicModel, fromService, toService string)
 }
 
 // narrow interface to ease testing with fakes
@@ -112,7 +121,45 @@ func (s *Selector) ResolveFor(ctx context.Context, publicModel string, rights Cl
 			Priority:     svc.Priority,
 		})
 	}
+	s.enrichVRAM(ctx, cands)
 	return cands, known, nil
+}
+
+func (s *Selector) enrichVRAM(ctx context.Context, cands []Candidate) {
+	if s == nil || s.Hosts == nil || len(cands) == 0 {
+		return
+	}
+	hosts, err := s.Hosts.ListHosts(ctx)
+	if err != nil {
+		return
+	}
+	byID := map[string]store.Host{}
+	for _, h := range hosts {
+		byID[h.ID] = h
+	}
+	for i := range cands {
+		if cands[i].Service.HostID == nil {
+			continue
+		}
+		h, ok := byID[*cands[i].Service.HostID]
+		if !ok {
+			continue
+		}
+		cands[i].VRAMTotalMB = h.GPUVRAMMB
+		cands[i].VRAMFreeMB = h.GPUVRAMFreeMB
+	}
+}
+
+func (s *Selector) syncStickySettings(ctx context.Context) {
+	if s == nil || s.Sticky == nil || s.Policy == nil {
+		return
+	}
+	fs, err := s.Policy.GetFleetSettings(ctx)
+	if err != nil {
+		return
+	}
+	ttl := time.Duration(fs.StickyTTLSeconds) * time.Second
+	s.Sticky.Configure(fs.StickyEnabled, ttl)
 }
 
 func (s *Selector) policyFor(ctx context.Context, publicModel string) store.RoutingPolicy {
@@ -171,9 +218,18 @@ func (s *Selector) AcquireCandidate(ctx context.Context, publicModel string, can
 }
 
 func (s *Selector) AcquireForModelRights(ctx context.Context, publicModel string, rights ClientRights) (*LiveRequest, Candidate, error) {
+	req, cand, _, err := s.AcquireForModelRightsSticky(ctx, publicModel, rights, "")
+	return req, cand, err
+}
+
+// AcquireForModelRightsSticky applies optional KV-cache session affinity before policy pick.
+func (s *Selector) AcquireForModelRightsSticky(ctx context.Context, publicModel string, rights ClientRights, sessionID string) (*LiveRequest, Candidate, StickyOutcome, error) {
+	out := StickyOutcome{SessionID: NormalizeSessionID(sessionID), Status: StickyDisabled}
+	s.syncStickySettings(ctx)
+
 	cands, known, err := s.ResolveFor(ctx, publicModel, rights)
 	if err != nil {
-		return nil, Candidate{}, err
+		return nil, Candidate{}, out, err
 	}
 	if !known {
 		// Distinguish unknown vs forbidden: if model exists in inventory but not allowed.
@@ -181,29 +237,57 @@ func (s *Selector) AcquireForModelRights(ctx context.Context, publicModel string
 		for _, m := range all {
 			if ModelMatches(m.PublicName, publicModel) || ModelMatches(m.UpstreamName, publicModel) {
 				if !ModelAllowed(m.PublicName, rights.Scope, rights.Allowed) {
-					return nil, Candidate{}, ErrForbidden
+					return nil, Candidate{}, out, ErrForbidden
 				}
 			}
 		}
-		return nil, Candidate{}, ErrModelUnknown
+		return nil, Candidate{}, out, ErrModelUnknown
 	}
 	if len(cands) == 0 && known {
 		// Known but no replica after rights filter → treat as forbidden if rights restricted.
 		if rights.Scope == store.ScopeModels || rights.Scope == store.ScopeGroup {
-			return nil, Candidate{}, ErrForbidden
+			return nil, Candidate{}, out, ErrForbidden
 		}
 	}
 	policy := s.policyFor(ctx, publicModel)
-	req, err := s.Fleet.AcquireWait(ctx, publicModel, cands, policy)
-	if err != nil {
-		return nil, Candidate{}, err
-	}
-	for _, c := range cands {
-		if c.Service.ID == req.ServiceID {
-			return req, c, nil
+
+	prefer := ""
+	stickyOn := s.Sticky != nil && s.Sticky.Enabled()
+	if stickyOn {
+		if b, ok := s.Sticky.Lookup(out.SessionID, publicModel); ok {
+			prefer = b.ServiceID
 		}
 	}
-	return req, Candidate{}, nil
+
+	req, err := s.Fleet.AcquireWaitPrefer(ctx, publicModel, cands, policy, prefer)
+	if err != nil {
+		return nil, Candidate{}, out, err
+	}
+
+	out.ServiceID = req.ServiceID
+	if !stickyOn {
+		out.Status = StickyDisabled
+	} else if prefer != "" && req.ServiceID == prefer {
+		out.Status = StickyHit
+		s.Sticky.Bind(out.SessionID, publicModel, req.ServiceID)
+	} else if prefer != "" {
+		out.Status = StickyMiss
+		out.PreviousServiceID = prefer
+		s.Sticky.Bind(out.SessionID, publicModel, req.ServiceID)
+		if s.OnStickyFailover != nil {
+			s.OnStickyFailover(out.SessionID, publicModel, prefer, req.ServiceID)
+		}
+	} else {
+		out.Status = StickyNew
+		s.Sticky.Bind(out.SessionID, publicModel, req.ServiceID)
+	}
+
+	for _, c := range cands {
+		if c.Service.ID == req.ServiceID {
+			return req, c, out, nil
+		}
+	}
+	return req, Candidate{}, out, nil
 }
 
 func (s *Selector) Catalogue(ctx context.Context, rights ClientRights) ([]PublicModel, error) {

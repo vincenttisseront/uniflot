@@ -18,6 +18,7 @@ type MemoryInventory struct {
 	mu             sync.RWMutex
 	services       map[string]store.Service
 	models         []store.ModelReplica
+	hosts          map[string]store.Host
 	settings       store.FleetSettings
 	overrides      []store.ModelRoutingOverride
 	groups         map[string]store.CapacityGroup
@@ -31,10 +32,13 @@ func NewMemoryInventory(services []store.Service, models []store.ModelReplica) *
 	m := &MemoryInventory{
 		services: map[string]store.Service{},
 		models:   append([]store.ModelReplica{}, models...),
+		hosts:    map[string]store.Host{},
 		settings: store.FleetSettings{
 			ID:                  "default",
 			RoutingPolicy:       store.PolicyMinLoad,
 			InventoryTTLSeconds: store.DefaultInventoryTTLSeconds,
+			StickyEnabled:       true,
+			StickyTTLSeconds:    1800,
 		},
 		groups: map[string]store.CapacityGroup{},
 	}
@@ -118,6 +122,31 @@ func (m *MemoryInventory) SetRoutingPolicy(p store.RoutingPolicy) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.settings.RoutingPolicy = p
+}
+
+func (m *MemoryInventory) SetSticky(enabled bool, ttlSeconds int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.settings.StickyEnabled = enabled
+	if ttlSeconds > 0 {
+		m.settings.StickyTTLSeconds = ttlSeconds
+	}
+}
+
+func (m *MemoryInventory) ListHosts(context.Context) ([]store.Host, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]store.Host, 0, len(m.hosts))
+	for _, h := range m.hosts {
+		out = append(out, h)
+	}
+	return out, nil
+}
+
+func (m *MemoryInventory) SetHost(h store.Host) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.hosts[h.ID] = h
 }
 
 func (m *MemoryInventory) SetQueue(waitMs, max int) {

@@ -62,7 +62,7 @@ curl -s http://127.0.0.1:9100/healthz
 | Méthode | Chemin | Rôle |
 |---|---|---|
 | GET | `/healthz` | santé agent (sans auth) |
-| GET | `/v1/agent` | heartbeat, version, capacité déclarée, CPU/GPU/VRAM/drivers |
+| GET | `/v1/agent` | heartbeat, version, capacité déclarée, CPU/GPU/VRAM total+libre/drivers |
 | GET | `/v1/services` | liste allow-list + états |
 | GET | `/v1/services/{name}` | statut |
 | POST | `/v1/services/{name}/start\|stop\|restart` | action → `operation_id` |

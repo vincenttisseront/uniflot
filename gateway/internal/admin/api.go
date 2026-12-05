@@ -234,6 +234,8 @@ func (a *API) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"queue_depth":           a.Fleet.QueueDepth(),
 		"gpu":                   fleetGPUSummary(hosts),
 		"routing_policy":        settings.RoutingPolicy,
+		"sticky_enabled":        settings.StickyEnabled,
+		"sticky_ttl_seconds":    settings.StickyTTLSeconds,
 		"inventory_ttl_seconds": settings.InventoryTTLSeconds,
 	})
 }
@@ -1161,6 +1163,8 @@ func (a *API) handleModels(w http.ResponseWriter, r *http.Request) {
 		"global_policy":         settings.RoutingPolicy,
 		"inventory_ttl_seconds": settings.InventoryTTLSeconds,
 		"inventory_ttl_note":    "En cas d’échec de synchronisation partiel, le dernier inventaire connu est conservé pendant ce TTL (secondes), sans vider les autres serveurs.",
+		"sticky_enabled":        settings.StickyEnabled,
+		"sticky_ttl_seconds":    settings.StickyTTLSeconds,
 		"models":                out,
 		"overrides":             overrides,
 	})
@@ -1217,7 +1221,7 @@ func (a *API) handleRouting(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{
 			"settings":  settings,
 			"overrides": overrides,
-			"policies":  []string{"min_load", "priority", "weighted"},
+			"policies":  []string{"min_load", "priority", "weighted", "vram_load"},
 		})
 	case http.MethodPut, http.MethodPost:
 		body, err := io.ReadAll(r.Body)
@@ -1230,6 +1234,8 @@ func (a *API) handleRouting(w http.ResponseWriter, r *http.Request) {
 			InventoryTTLSeconds int    `json:"inventory_ttl_seconds"`
 			QueueWaitMs         int    `json:"queue_wait_ms"`
 			QueueMax            int    `json:"queue_max"`
+			StickyEnabled       *bool  `json:"sticky_enabled"`
+			StickyTTLSeconds    *int   `json:"sticky_ttl_seconds"`
 		}
 		if err := json.Unmarshal(body, &patch); err != nil {
 			http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
@@ -1248,6 +1254,12 @@ func (a *API) handleRouting(w http.ResponseWriter, r *http.Request) {
 		if patch.QueueMax >= 0 {
 			cur.QueueMax = patch.QueueMax
 		}
+		if patch.StickyEnabled != nil {
+			cur.StickyEnabled = *patch.StickyEnabled
+		}
+		if patch.StickyTTLSeconds != nil && *patch.StickyTTLSeconds > 0 {
+			cur.StickyTTLSeconds = *patch.StickyTTLSeconds
+		}
 		updated, err := a.Store.UpdateFleetSettings(r.Context(), cur)
 		if err != nil {
 			http.Error(w, `{"error":"échec mise à jour"}`, http.StatusInternalServerError)
@@ -1258,6 +1270,9 @@ func (a *API) handleRouting(w http.ResponseWriter, r *http.Request) {
 			QueueWait: time.Duration(updated.QueueWaitMs) * time.Millisecond,
 			QueueMax:  updated.QueueMax,
 		})
+		if a.Proxy != nil && a.Proxy.Selector != nil && a.Proxy.Selector.Sticky != nil {
+			a.Proxy.Selector.Sticky.Configure(updated.StickyEnabled, time.Duration(updated.StickyTTLSeconds)*time.Second)
+		}
 		writeJSON(w, updated)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

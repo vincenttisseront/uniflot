@@ -67,7 +67,8 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	}
 
 	rights := rightsFromRequest(r)
-	live, cand, canaryHit, err := p.acquirePrimary(r.Context(), req.Model, rights)
+	sessionID := r.Header.Get("X-Uniflot-Session")
+	live, cand, canaryHit, sticky, err := p.acquirePrimary(r.Context(), req.Model, rights, sessionID)
 	if err != nil {
 		writeOpenAIRouteError(w, err)
 		return
@@ -122,7 +123,7 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	}
 
 	p.RecordFailoverIfNeeded(r.Context(), req.Model, svc.ID, live.ID)
-	p.WriteOpsHeaders(w, r.Context(), svc, live.ID)
+	p.WriteOpsHeadersSticky(w, r.Context(), svc, live.ID, sticky)
 	if canaryHit {
 		w.Header().Set("X-Uniflot-Canary", "1")
 	}

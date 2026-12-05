@@ -18,6 +18,7 @@
           Nouvelle politique
           <select v-model="draftPolicy">
             <option value="min_load">Charge minimale (défaut)</option>
+            <option value="vram_load">Charge + VRAM libre</option>
             <option value="priority">Priorité avec secours</option>
             <option value="weighted">Rotation pondérée</option>
           </select>
@@ -31,6 +32,27 @@
           Appliquer
         </button>
       </div>
+      <div class="policy-form">
+        <label class="check">
+          <input v-model="draftStickyEnabled" type="checkbox" />
+          Sticky KV-cache (affinité session → nœud)
+        </label>
+        <label>
+          TTL sticky (s)
+          <input v-model.number="draftStickyTTL" type="number" min="60" max="86400" />
+        </label>
+        <button
+          class="btn"
+          type="button"
+          :disabled="busy || !stickyDirty"
+          @click="applySticky"
+        >
+          Enregistrer sticky
+        </button>
+      </div>
+      <p class="note">
+        Clients : renvoyer <span class="mono">X-Uniflot-Session</span> pour coller au même nœud sain (KV-cache / TTFT).
+      </p>
       <p v-if="pendingChange" class="pending">
         Avant application : <span class="mono">{{ policyLabel(data.global_policy) }}</span>
         → <span class="mono">{{ policyLabel(draftPolicy) }}</span>
@@ -178,6 +200,7 @@
                 >
                   <option value="">Hériter (globale)</option>
                   <option value="min_load">Charge minimale</option>
+                  <option value="vram_load">Charge + VRAM</option>
                   <option value="priority">Priorité + secours</option>
                   <option value="weighted">Pondérée</option>
                 </select>
@@ -204,6 +227,8 @@ const canary = ref<any>(null)
 const fleet = ref<any>(null)
 const q = ref('')
 const draftPolicy = ref('min_load')
+const draftStickyEnabled = ref(true)
+const draftStickyTTL = ref(1800)
 const busy = ref(false)
 const actionError = ref('')
 const shadowDraft = ref({
@@ -228,6 +253,11 @@ const filtered = computed(() => {
 })
 
 const pendingChange = computed(() => data.value && draftPolicy.value !== data.value.global_policy)
+const stickyDirty = computed(() => {
+  if (!data.value) return false
+  return draftStickyEnabled.value !== !!data.value.sticky_enabled
+    || Number(draftStickyTTL.value) !== Number(data.value.sticky_ttl_seconds || 1800)
+})
 
 const serviceOptions = computed(() => {
   const services = fleet.value?.services || []
@@ -250,6 +280,7 @@ function shortID(id?: string) {
 function policyLabel(p: string) {
   switch (p) {
     case 'min_load': return 'Charge minimale'
+    case 'vram_load': return 'Charge + VRAM libre'
     case 'priority': return 'Priorité avec secours'
     case 'weighted': return 'Rotation pondérée'
     default: return p || '—'
@@ -285,6 +316,8 @@ async function refresh() {
   fleet.value = fl
   env.value = data.value.environment
   draftPolicy.value = data.value.global_policy || 'min_load'
+  draftStickyEnabled.value = data.value.sticky_enabled !== false
+  draftStickyTTL.value = data.value.sticky_ttl_seconds || 1800
   if (!shadowDraft.value.candidate_service_id && serviceOptions.value.length) {
     shadowDraft.value.candidate_service_id = serviceOptions.value[serviceOptions.value.length - 1]?.id || ''
   }
@@ -363,6 +396,26 @@ async function applyGlobal() {
     await api('/api/admin/routing', {
       method: 'PUT',
       body: JSON.stringify({ routing_policy: draftPolicy.value }),
+    })
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function applySticky() {
+  if (!data.value) return
+  busy.value = true
+  actionError.value = ''
+  try {
+    await api('/api/admin/routing', {
+      method: 'PUT',
+      body: JSON.stringify({
+        sticky_enabled: draftStickyEnabled.value,
+        sticky_ttl_seconds: Number(draftStickyTTL.value) || 1800,
+      }),
     })
     await refresh()
   } catch (e: any) {

@@ -219,9 +219,16 @@ func Seed(ctx context.Context, st *store.Store, cfg SeedConfig) error {
 		InventoryTTLSeconds: store.DefaultInventoryTTLSeconds,
 		QueueWaitMs:         0,
 		QueueMax:            0,
+		StickyEnabled:       true,
+		StickyTTLSeconds:    1800,
 	})
 
-	log.Printf("demo seed: hosts A/B/mcp keys=fleet+redaction+quota(%drpm) users=admin/operateur/chat/secours", cfg.QuotaRPM)
+	// Synthetic GPU inventory for vram_load demos (no real GPU in Compose).
+	// A is tighter on free VRAM than B so charge+VRAM prefers B when loads are equal.
+	_ = st.UpdateHostVRAM(ctx, hostA.ID, 24576, 8192)
+	_ = st.UpdateHostVRAM(ctx, hostB.ID, 24576, 20480)
+
+	log.Printf("demo seed: hosts A/B/mcp keys=fleet+redaction+quota(%drpm) users=admin/operateur/chat/secours sticky+vram")
 	return nil
 }
 
