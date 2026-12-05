@@ -53,6 +53,68 @@
       <p class="note">
         Clients : renvoyer <span class="mono">X-Uniflot-Session</span> pour coller au même nœud sain (KV-cache / TTFT).
       </p>
+      <div class="policy-form">
+        <label class="check">
+          <input v-model="draftWarmEnabled" type="checkbox" />
+          Warm pool (garder N modèles chauds / nœud)
+        </label>
+        <label>
+          N modèles
+          <input v-model.number="draftWarmSize" type="number" min="1" max="16" />
+        </label>
+        <label>
+          keep_alive
+          <input v-model="draftWarmKeepAlive" placeholder="30m" class="mono" />
+        </label>
+        <button class="btn" type="button" :disabled="busy || !warmDirty" @click="applyWarm">
+          Enregistrer warm pool
+        </button>
+        <button class="btn" type="button" :disabled="busy" @click="reconcileWarm">
+          Réconcilier
+        </button>
+      </div>
+      <div class="policy-form">
+        <label>
+          Truncation contexte
+          <select v-model="draftContextMode">
+            <option value="off">off</option>
+            <option value="sliding">sliding window</option>
+            <option value="summary">summary</option>
+          </select>
+        </label>
+        <label>
+          Max tokens amont
+          <input v-model.number="draftContextMax" type="number" min="256" max="128000" />
+        </label>
+        <button class="btn" type="button" :disabled="busy || !contextDirty" @click="applyContext">
+          Enregistrer contexte
+        </button>
+      </div>
+      <p class="note">
+        Header réponse <span class="mono">X-Uniflot-Context</span> ;
+        pins warm via API <span class="mono">/api/admin/warm-pool/pin</span>.
+      </p>
+      <ul class="reps" v-if="warm?.pins?.length">
+        <li v-for="p in warm.pins" :key="p.id">
+          Pin <span class="mono">{{ p.upstream_name }}</span>
+          · service <span class="mono">{{ shortID(p.service_id) }}</span>
+          <button class="btn tiny-btn" type="button" :disabled="busy" @click="unpinWarm(p)">Unpin</button>
+        </li>
+      </ul>
+      <div class="policy-form" v-if="serviceOptions.length">
+        <label>
+          Pin modèle
+          <input v-model="pinDraft.upstream_name" placeholder="code:latest" class="mono" />
+        </label>
+        <label>
+          Service
+          <select v-model="pinDraft.service_id">
+            <option value="">— choisir —</option>
+            <option v-for="s in serviceOptions" :key="'w-' + s.id" :value="s.id">{{ s.label }}</option>
+          </select>
+        </label>
+        <button class="btn btn-primary" type="button" :disabled="busy" @click="pinWarm">Pin</button>
+      </div>
       <p v-if="pendingChange" class="pending">
         Avant application : <span class="mono">{{ policyLabel(data.global_policy) }}</span>
         → <span class="mono">{{ policyLabel(draftPolicy) }}</span>
@@ -229,6 +291,13 @@ const q = ref('')
 const draftPolicy = ref('min_load')
 const draftStickyEnabled = ref(true)
 const draftStickyTTL = ref(1800)
+const draftWarmEnabled = ref(false)
+const draftWarmSize = ref(2)
+const draftWarmKeepAlive = ref('30m')
+const draftContextMode = ref('off')
+const draftContextMax = ref(8192)
+const warm = ref<any>(null)
+const pinDraft = ref({ service_id: '', upstream_name: 'code:latest' })
 const busy = ref(false)
 const actionError = ref('')
 const shadowDraft = ref({
@@ -257,6 +326,17 @@ const stickyDirty = computed(() => {
   if (!data.value) return false
   return draftStickyEnabled.value !== !!data.value.sticky_enabled
     || Number(draftStickyTTL.value) !== Number(data.value.sticky_ttl_seconds || 1800)
+})
+const warmDirty = computed(() => {
+  if (!data.value) return false
+  return draftWarmEnabled.value !== !!data.value.warm_pool_enabled
+    || Number(draftWarmSize.value) !== Number(data.value.warm_pool_size || 2)
+    || String(draftWarmKeepAlive.value || '30m') !== String(data.value.warm_keep_alive || '30m')
+})
+const contextDirty = computed(() => {
+  if (!data.value) return false
+  return String(draftContextMode.value || 'off') !== String(data.value.context_mode || 'off')
+    || Number(draftContextMax.value) !== Number(data.value.context_max_tokens || 8192)
 })
 
 const serviceOptions = computed(() => {
@@ -304,25 +384,35 @@ function formatTime(v?: string) {
 }
 
 async function refresh() {
-  const [models, sh, cy, fl] = await Promise.all([
+  const [models, sh, cy, fl, wp] = await Promise.all([
     api('/api/admin/models'),
     api('/api/admin/shadow'),
     api('/api/admin/canary'),
     api('/api/admin/fleet'),
+    api('/api/admin/warm-pool'),
   ])
   data.value = models
   shadow.value = sh
   canary.value = cy
   fleet.value = fl
+  warm.value = wp
   env.value = data.value.environment
   draftPolicy.value = data.value.global_policy || 'min_load'
   draftStickyEnabled.value = data.value.sticky_enabled !== false
   draftStickyTTL.value = data.value.sticky_ttl_seconds || 1800
+  draftWarmEnabled.value = !!data.value.warm_pool_enabled
+  draftWarmSize.value = data.value.warm_pool_size || 2
+  draftWarmKeepAlive.value = data.value.warm_keep_alive || '30m'
+  draftContextMode.value = data.value.context_mode || 'off'
+  draftContextMax.value = data.value.context_max_tokens || 8192
   if (!shadowDraft.value.candidate_service_id && serviceOptions.value.length) {
     shadowDraft.value.candidate_service_id = serviceOptions.value[serviceOptions.value.length - 1]?.id || ''
   }
   if (!canaryDraft.value.canary_service_id && serviceOptions.value.length) {
     canaryDraft.value.canary_service_id = serviceOptions.value[serviceOptions.value.length - 1]?.id || ''
+  }
+  if (!pinDraft.value.service_id && serviceOptions.value.length) {
+    pinDraft.value.service_id = serviceOptions.value[0]?.id || ''
   }
 }
 
@@ -416,6 +506,93 @@ async function applySticky() {
         sticky_enabled: draftStickyEnabled.value,
         sticky_ttl_seconds: Number(draftStickyTTL.value) || 1800,
       }),
+    })
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function applyWarm() {
+  if (!data.value) return
+  busy.value = true
+  actionError.value = ''
+  try {
+    await api('/api/admin/warm-pool', {
+      method: 'PUT',
+      body: JSON.stringify({
+        warm_pool_enabled: draftWarmEnabled.value,
+        warm_pool_size: Number(draftWarmSize.value) || 2,
+        warm_keep_alive: draftWarmKeepAlive.value || '30m',
+        reconcile: true,
+      }),
+    })
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function applyContext() {
+  if (!data.value) return
+  busy.value = true
+  actionError.value = ''
+  try {
+    await api('/api/admin/warm-pool', {
+      method: 'PUT',
+      body: JSON.stringify({
+        context_mode: draftContextMode.value || 'off',
+        context_max_tokens: Number(draftContextMax.value) || 8192,
+      }),
+    })
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function reconcileWarm() {
+  busy.value = true
+  actionError.value = ''
+  try {
+    await api('/api/admin/warm-pool/reconcile', { method: 'POST' })
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function pinWarm() {
+  busy.value = true
+  actionError.value = ''
+  try {
+    await api('/api/admin/warm-pool/pin', {
+      method: 'POST',
+      body: JSON.stringify(pinDraft.value),
+    })
+    await refresh()
+  } catch (e: any) {
+    actionError.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function unpinWarm(p: any) {
+  busy.value = true
+  actionError.value = ''
+  try {
+    await api('/api/admin/warm-pool/unpin', {
+      method: 'POST',
+      body: JSON.stringify({ id: p.id, service_id: p.service_id, upstream_name: p.upstream_name }),
     })
     await refresh()
   } catch (e: any) {

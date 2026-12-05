@@ -75,8 +75,14 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	}
 	defer p.Selector.Fleet.Release(live.ServiceID, live.ID)
 
-	ollamaMsgs := make([]map[string]string, 0, len(req.Messages))
+	msgs := make([]ChatMessage, 0, len(req.Messages))
 	for _, m := range req.Messages {
+		msgs = append(msgs, ChatMessage{Role: m.Role, Content: m.Content})
+	}
+	mode, maxTok := p.contextPolicy()
+	ctxRes := TruncateMessages(msgs, mode, maxTok)
+	ollamaMsgs := make([]map[string]string, 0, len(ctxRes.Messages))
+	for _, m := range ctxRes.Messages {
 		ollamaMsgs = append(ollamaMsgs, map[string]string{"role": m.Role, "content": m.Content})
 	}
 	stream := req.Stream
@@ -85,8 +91,12 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		"messages": ollamaMsgs,
 		"stream":   stream,
 	})
-	// Original client body for shadow (public model name preserved).
-	shadowBody := body
+	// Shadow uses truncated body with public model name preserved.
+	shadowPayload, _ := json.Marshal(map[string]any{
+		"model":    req.Model,
+		"messages": ollamaMsgs,
+		"stream":   stream,
+	})
 
 	svc := cand.Service
 	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+"/api/chat", bytes.NewReader(upstreamPayload))
@@ -111,7 +121,7 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		b, _ := io.ReadAll(resp.Body)
 		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, live.ID, resp.StatusCode, latencyMs, strings.TrimSpace(string(b)))
 		if p.Traffic != nil {
-			p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowBody, svc, resp.StatusCode, latencyMs, live.ID)
+			p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, live.ID)
 		}
 		http.Error(w, fmt.Sprintf(`{"error":{"message":%q,"type":"upstream_error"}}`, strings.TrimSpace(string(b))), resp.StatusCode)
 		return
@@ -119,11 +129,12 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 
 	p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, live.ID, resp.StatusCode, latencyMs, "")
 	if p.Traffic != nil {
-		p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowBody, svc, resp.StatusCode, latencyMs, live.ID)
+		p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, live.ID)
 	}
 
 	p.RecordFailoverIfNeeded(r.Context(), req.Model, svc.ID, live.ID)
 	p.WriteOpsHeadersSticky(w, r.Context(), svc, live.ID, sticky)
+	w.Header().Set("X-Uniflot-Context", contextHeaderValue(ctxRes))
 	if canaryHit {
 		w.Header().Set("X-Uniflot-Canary", "1")
 	}

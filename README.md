@@ -13,6 +13,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 9** : catalogue MCP flotte unifié `/mcp`, audit des `tools/call` (args redactés) et circuit breaker MCP par backend.
 - **Lot 10** : restrictions fines sur clés clientes (modèles, services/tools MCP, IPs, fenêtres UTC) + mapping groupes OIDC vers rôles console.
 - **Lot 11** : sticky KV-cache (`X-Uniflot-Session`) + routage `vram_load` (score charge + VRAM libre).
+- **Lot 12** : warm pool (pin/unpin, N modèles chauds / nœud) + truncation contexte (`sliding` / `summary`).
 
 ## Démarrage démo (sans GPU)
 
@@ -114,6 +115,14 @@ bash scripts/demo-lot11.sh
 
 Active `vram_load` + sticky, vérifie `X-Uniflot-Session` / `X-Uniflot-Sticky` (`new` → `hit` → `miss` après drain), l’événement timeline `fleet_sticky_failover`, et la préférence du nœud à VRAM libre la plus haute.
 
+Lot 12 (warm pool + truncation) :
+
+```bash
+bash scripts/demo-lot12.sh
+```
+
+Active le warm pool + pin, réconcilie (`keep_alive`), et vérifie `X-Uniflot-Context: sliding…` sous plafond tokens.
+
 ## Tests automatisés
 
 ```bash
@@ -130,6 +139,6 @@ Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/host-agent.md`, `docs/lot
 - `host-agent/` — binaire `uniflot-host-agent` (API restreinte sur l’hôte)
 - `console/` — Nuxt 4.6.4
 - `fake-ollama/`, `fake-mcp/`
-- Migrations `001`…`011_lot11`
+- Migrations `001`…`012_lot12`
 
 Limite V1 : une instance gateway ; compteurs / quotas / drainage en mémoire processus.

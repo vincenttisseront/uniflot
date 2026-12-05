@@ -19,6 +19,7 @@ type SyncLoop struct {
 	Fleet        *router.Fleet
 	Client       *http.Client
 	HostAgent    *connectors.HostAgentController
+	WarmPool     *router.WarmPool
 	OnFleetEvent func(store.AuditEvent)
 }
 
@@ -199,6 +200,9 @@ func (s *SyncLoop) RunOnce(ctx context.Context) error {
 
 	_ = settings
 	_ = rawBySvc
+	if s.WarmPool != nil {
+		_ = s.WarmPool.Reconcile(ctx)
+	}
 	return nil
 }
 
