@@ -15,8 +15,6 @@
       - "{{ uniflot_compose_args }}"
       - "--project-name"
       - "{{ uniflot_compose_project_name }}"
-      - "--env-file"
-      - "{{ uniflot_deploy_root }}/{{ uniflot_env_file }}"
       - "-f"
       - "{{ uniflot_deploy_root }}/{{ uniflot_compose_file }}"
 
@@ -35,31 +33,55 @@
       - "{{ uniflot_compose_args }}"
       - "--project-name"
       - "{{ uniflot_compose_project_name }}"
-      - "--env-file"
-      - "{{ uniflot_deploy_root }}/{{ uniflot_env_file }}"
       - "-f"
       - "{{ uniflot_deploy_root }}/{{ uniflot_compose_file }}"
 
-- name: Start Uniflot stack (idempotent up -d)
-  ansible.builtin.command:
-    argv: >-
-      {{ _uniflot_compose_base
-         + ['up', '-d', '--remove-orphans']
-         + (['--force-recreate'] if uniflot_force_recreate | bool else []) }}
-    chdir: "{{ uniflot_deploy_root }}"
-  register: uniflot_compose_up
-  changed_when: >-
-    ('Started' in (uniflot_compose_up.stderr | default('')))
-    or ('Recreate' in (uniflot_compose_up.stderr | default('')))
-    or ('Creating' in (uniflot_compose_up.stderr | default('')))
-    or uniflot_force_recreate | bool
-  vars:
-    _uniflot_compose_base:
-      - "{{ uniflot_compose_bin }}"
-      - "{{ uniflot_compose_args }}"
-      - "--project-name"
-      - "{{ uniflot_compose_project_name }}"
-      - "--env-file"
-      - "{{ uniflot_deploy_root }}/{{ uniflot_env_file }}"
-      - "-f"
-      - "{{ uniflot_deploy_root }}/{{ uniflot_compose_file }}"
+- name: Bring stack up and surface gateway logs on failure
+  block:
+    - name: Start Uniflot stack (idempotent up -d)
+      ansible.builtin.command:
+        argv: >-
+          {{ _uniflot_compose_base
+             + ['up', '-d', '--remove-orphans']
+             + (['--force-recreate'] if uniflot_force_recreate | bool else []) }}
+        chdir: "{{ uniflot_deploy_root }}"
+      register: uniflot_compose_up
+      changed_when: >-
+        ('Started' in (uniflot_compose_up.stderr | default('')))
+        or ('Recreate' in (uniflot_compose_up.stderr | default('')))
+        or ('Creating' in (uniflot_compose_up.stderr | default('')))
+        or uniflot_force_recreate | bool
+      vars:
+        _uniflot_compose_base:
+          - "{{ uniflot_compose_bin }}"
+          - "{{ uniflot_compose_args }}"
+          - "--project-name"
+          - "{{ uniflot_compose_project_name }}"
+          - "-f"
+          - "{{ uniflot_deploy_root }}/{{ uniflot_compose_file }}"
+  rescue:
+    - name: Fetch gateway container logs
+      ansible.builtin.command:
+        argv:
+          - docker
+          - logs
+          - "--tail"
+          - "80"
+          - "{{ uniflot_compose_project_name }}-gateway-1"
+      register: uniflot_gateway_logs
+      changed_when: false
+      failed_when: false
+
+    - name: Fail with gateway diagnostics
+      ansible.builtin.fail:
+        msg: |
+          Uniflot stack failed (gateway unhealthy).
+          compose stderr: {{ uniflot_compose_up.stderr | default('') }}
+          --- docker logs {{ uniflot_compose_project_name }}-gateway-1 (tail) ---
+          {{ uniflot_gateway_logs.stderr | default('') }}
+          {{ uniflot_gateway_logs.stdout | default('') }}
+          ---
+          On the host: docker logs {{ uniflot_compose_project_name }}-gateway-1
+          If you changed DB password after a previous attempt, reset volume once:
+            cd /opt/uniflot && docker compose -p uniflot -f compose.deploy.yaml down -v
+          Then re-run the AWX job (after syncing this playbook fix).

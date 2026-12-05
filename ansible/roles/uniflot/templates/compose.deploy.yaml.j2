@@ -29,10 +29,9 @@ services:
   postgres:
     image: {{ uniflot_postgres_image }}
     restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+    # Secrets via env_file only (no ${} interpolation — preserves `$` in passwords).
+    env_file:
+      - {{ uniflot_deploy_root }}/{{ uniflot_env_file }}
 {% if uniflot_publish_host_ports | bool %}
     ports:
       - "5432:5432"
@@ -42,7 +41,7 @@ services:
     networks:
       - uniflot_internal
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      test: ["CMD-SHELL", "pg_isready -U {{ uniflot_postgres_user }} -d {{ uniflot_postgres_db }}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -139,27 +138,9 @@ services:
       fake-mcp:
         condition: service_healthy
 {% endif %}
+    # Runtime env from .env only — avoid Compose ${VAR} remapping (breaks `$` in secrets).
     env_file:
       - {{ uniflot_deploy_root }}/{{ uniflot_env_file }}
-    environment:
-      GATEWAY_LISTEN: ${GATEWAY_LISTEN}
-      DATABASE_URL: ${DATABASE_URL}
-      DEMO_MODE: ${DEMO_MODE}
-      ENVIRONMENT_LABEL: ${ENVIRONMENT_LABEL}
-      PUBLIC_GATEWAY_URL: ${PUBLIC_GATEWAY_URL}
-      CORS_ORIGIN: ${CORS_ORIGIN}
-      HEALTH_INTERVAL: ${HEALTH_INTERVAL}
-      SYNC_INTERVAL: ${SYNC_INTERVAL}
-      MIGRATIONS_PATH: ${MIGRATIONS_PATH}
-      SESSION_SECRET: ${SESSION_SECRET}
-      LOCAL_AUTH_ENABLED: ${LOCAL_AUTH_ENABLED}
-      OIDC_ENABLED: ${OIDC_ENABLED}
-      OIDC_MOCK: ${OIDC_MOCK}
-      OIDC_ISSUER: ${OIDC_ISSUER}
-      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID}
-      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET}
-      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI}
-      OIDC_SCOPES: ${OIDC_SCOPES}
 {% if uniflot_publish_host_ports | bool %}
     ports:
       - "8080:8080"
@@ -173,7 +154,8 @@ services:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
       interval: 5s
       timeout: 3s
-      retries: 15
+      retries: 20
+      start_period: 30s
 {% if uniflot_traefik_enabled | bool %}
     labels:
       - traefik.enable=true
@@ -239,7 +221,7 @@ services:
     build:
       context: {{ src }}/console
       args:
-        NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE}
+        NUXT_PUBLIC_API_BASE: "{{ uniflot_console_api_base }}"
 {% endif %}
     image: {{ uniflot_console_image }}
     restart: unless-stopped
@@ -247,7 +229,7 @@ services:
       gateway:
         condition: service_healthy
     environment:
-      NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE}
+      NUXT_PUBLIC_API_BASE: "{{ uniflot_console_api_base }}"
       HOST: 0.0.0.0
       PORT: "{{ uniflot_console_port }}"
 {% if uniflot_publish_host_ports | bool %}

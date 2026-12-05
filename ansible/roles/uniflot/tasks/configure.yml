@@ -1,12 +1,12 @@
 ---
-- name: Build DATABASE_URL when not provided
+- name: Build DATABASE_URL when not provided (URL-encode password)
   ansible.builtin.set_fact:
     uniflot_database_url_effective: >-
       {{ uniflot_database_url
          if (uniflot_database_url | length > 0)
          else ('postgres://'
                + uniflot_postgres_user + ':'
-               + uniflot_postgres_password + '@postgres:5432/'
+               + (uniflot_postgres_password | urlencode) + '@postgres:5432/'
                + uniflot_postgres_db
                + '?sslmode=' + uniflot_postgres_sslmode) }}
 
@@ -25,5 +25,5 @@
     dest: "{{ uniflot_deploy_root }}/{{ uniflot_compose_file }}"
     owner: root
     group: root
-    mode: "0644"
+    mode: "0600"
   notify: Restart Uniflot stack
