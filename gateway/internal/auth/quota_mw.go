@@ -10,7 +10,8 @@ import (
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 )
 
-type RefusalRecorder func(kind, reason string, info *ClientKeyInfo, status int)
+// RefusalRecorder records a typed client refusal. r may be used for correlation headers (lot 18).
+type RefusalRecorder func(r *http.Request, kind, reason string, info *ClientKeyInfo, status int)
 
 // SoftQuotaPolicy replaces hard RPM 429s with a bounded wait (lot 14).
 type SoftQuotaPolicy struct {
@@ -45,14 +46,14 @@ func (a *Auth) RequireClientKeyQuotaSoftNotify(limiter *quota.Limiter, soft Soft
 		}
 		if info.Status == store.KeyRevoked {
 			if record != nil {
-				record("revoked_key", "clé révoquée", &info, http.StatusUnauthorized)
+				record(r, "revoked_key", "clé révoquée", &info, http.StatusUnauthorized)
 			}
 			http.Error(w, `{"error":"clé révoquée","kind":"revoked_key"}`, http.StatusUnauthorized)
 			return
 		}
 		if info.Status == store.KeySuspended {
 			if record != nil {
-				record("suspended_key", "clé suspendue", &info, http.StatusForbidden)
+				record(r, "suspended_key", "clé suspendue", &info, http.StatusForbidden)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
@@ -61,7 +62,7 @@ func (a *Auth) RequireClientKeyQuotaSoftNotify(limiter *quota.Limiter, soft Soft
 		}
 		if denied := EvaluateKeyRestrictions(r, &info, a.now()); denied != nil {
 			if record != nil {
-				record(denied.Kind, denied.Err, &info, denied.Status)
+				record(r, denied.Kind, denied.Err, &info, denied.Status)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(denied.Status)
@@ -83,7 +84,7 @@ func (a *Auth) RequireClientKeyQuotaSoftNotify(limiter *quota.Limiter, soft Soft
 				}
 				if !allowed {
 					if record != nil {
-						record("client_quota", "quota application dépassé", &info, http.StatusTooManyRequests)
+						record(r, "client_quota", "quota application dépassé", &info, http.StatusTooManyRequests)
 					}
 					w.Header().Set("Content-Type", "application/json")
 					w.Header().Set("Retry-After", strconv.Itoa(retry))
@@ -99,7 +100,7 @@ func (a *Auth) RequireClientKeyQuotaSoftNotify(limiter *quota.Limiter, soft Soft
 				allowed, retry := limiter.Allow(info.ID, info.RPMLimit)
 				if !allowed {
 					if record != nil {
-						record("client_quota", "quota application dépassé", &info, http.StatusTooManyRequests)
+						record(r, "client_quota", "quota application dépassé", &info, http.StatusTooManyRequests)
 					}
 					w.Header().Set("Content-Type", "application/json")
 					w.Header().Set("Retry-After", strconv.Itoa(retry))

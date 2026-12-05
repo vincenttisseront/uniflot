@@ -18,6 +18,7 @@ import (
 
 	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
+	"github.com/vincenttisseront/uniflot/gateway/internal/trace"
 )
 
 // ProtocolVersion is the Streamable HTTP revision explicitly tested with the demo client/server.
@@ -116,6 +117,7 @@ func (p *Proxy) Handle(w http.ResponseWriter, r *http.Request) {
 				Result:         "breaker_open",
 				DurationMs:     0,
 				ArgsRedacted:   redactArgsString(toolArgsFromParams(env.Params)),
+				CorrelationID:  trace.FromContext(r.Context()).RequestID,
 			})
 		}
 		return
@@ -133,6 +135,7 @@ func (p *Proxy) Handle(w http.ResponseWriter, r *http.Request) {
 		BackendService: svc.Name,
 		BackendTool:    toolName,
 		ArgsRedacted:   redactArgsString(args),
+		CorrelationID:  trace.FromContext(r.Context()).RequestID,
 	}
 	p.proxyToService(w, r, svc, body, env.Method, &call)
 }
@@ -251,6 +254,7 @@ func (p *Proxy) handleFleetToolCall(w http.ResponseWriter, r *http.Request, _ []
 			Result:         "breaker_open",
 			DurationMs:     0,
 			ArgsRedacted:   redactArgsString(params.Arguments),
+			CorrelationID:  trace.FromContext(r.Context()).RequestID,
 		})
 		return
 	}
@@ -264,6 +268,7 @@ func (p *Proxy) handleFleetToolCall(w http.ResponseWriter, r *http.Request, _ []
 		BackendService: selected.BackendService,
 		BackendTool:    selected.BackendTool,
 		ArgsRedacted:   redactArgsString(params.Arguments),
+		CorrelationID:  trace.FromContext(r.Context()).RequestID,
 	}
 	p.proxyToService(w, r, svc, body, env.Method, &call)
 }
@@ -355,6 +360,7 @@ func (p *Proxy) proxyToService(w http.ResponseWriter, r *http.Request, svc store
 	if svc.UpstreamToken != "" {
 		upReq.Header.Set(svc.AuthHeaderName, authHeaderValue(svc))
 	}
+	trace.ApplyUpstreamFromContext(r.Context(), upReq.Header)
 
 	started := time.Now()
 	resp, err := p.httpClient().Do(upReq)
@@ -599,8 +605,9 @@ func (p *Proxy) applyCORS(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Vary", "Origin")
 	}
 	if r.Method == http.MethodOptions {
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Request-Id, traceparent, tracestate")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, traceparent, tracestate, X-Uniflot-MCP-Service, X-Uniflot-MCP-Protocol")
 		w.WriteHeader(http.StatusNoContent)
 		return false
 	}
@@ -744,6 +751,9 @@ func (p *Proxy) recordToolCall(ctx context.Context, info *auth.ClientKeyInfo, ca
 	}
 	if call.ArgsRedacted == "" {
 		call.ArgsRedacted = "{}"
+	}
+	if call.CorrelationID == "" {
+		call.CorrelationID = trace.FromContext(ctx).RequestID
 	}
 	_, _ = sink.AddMCPToolCall(ctx, call)
 }
