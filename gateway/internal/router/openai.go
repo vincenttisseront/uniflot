@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vincenttisseront/uniflot/gateway/internal/metrics"
+	"github.com/vincenttisseront/uniflot/gateway/internal/trace"
 )
 
 // HandleOpenAIModels implements GET /v1/models from the federated catalogue.
@@ -120,10 +121,12 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	if svc.UpstreamToken != "" {
 		upReq.Header.Set(svc.AuthHeaderName, authValue(svc))
 	}
+	trace.ApplyUpstreamFromContext(r.Context(), upReq.Header)
+	corrID := trace.CorrelationID(r.Context(), live.ID)
 	started := time.Now()
 	resp, err := p.HTTP.Do(upReq)
 	if err != nil {
-		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, live.ID, 0, int(time.Since(started).Milliseconds()), err.Error())
+		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, corrID, 0, int(time.Since(started).Milliseconds()), err.Error())
 		http.Error(w, `{"error":{"message":"upstream unreachable","type":"server_error"}}`, http.StatusBadGateway)
 		return
 	}
@@ -131,18 +134,18 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	latencyMs := int(time.Since(started).Milliseconds())
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(resp.Body)
-		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, live.ID, resp.StatusCode, latencyMs, strings.TrimSpace(string(b)))
+		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, corrID, resp.StatusCode, latencyMs, strings.TrimSpace(string(b)))
 		if p.Traffic != nil {
-			p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, live.ID)
+			p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, corrID)
 		}
 		http.Error(w, fmt.Sprintf(`{"error":{"message":%q,"type":"upstream_error"}}`, strings.TrimSpace(string(b))), resp.StatusCode)
 		return
 	}
 
-	p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, live.ID, resp.StatusCode, latencyMs, "")
+	p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, corrID, resp.StatusCode, latencyMs, "")
 	if p.Traffic != nil {
-		p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, live.ID)
-		p.Traffic.MaybeDualPathCanary(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, live.ID, canaryHit)
+		p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, corrID)
+		p.Traffic.MaybeDualPathCanary(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, corrID, canaryHit)
 	}
 
 	streamPol := p.streamPolicySnapshot()

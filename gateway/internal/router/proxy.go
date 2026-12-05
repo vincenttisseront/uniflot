@@ -15,6 +15,7 @@ import (
 	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
 	"github.com/vincenttisseront/uniflot/gateway/internal/metrics"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
+	"github.com/vincenttisseront/uniflot/gateway/internal/trace"
 )
 
 type Proxy struct {
@@ -216,7 +217,7 @@ func (p *Proxy) RecordFailoverIfNeeded(ctx context.Context, publicModel, chosenI
 		TargetID:      chosenID,
 		Result:        "routed",
 		Detail:        "model=" + publicModel + " host=" + host + " skipped=" + strings.Join(skipped, ","),
-		CorrelationID: requestID,
+		CorrelationID: trace.CorrelationID(ctx, requestID),
 	})
 }
 
@@ -297,23 +298,25 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	if svc.UpstreamToken != "" {
 		upReq.Header.Set(svc.AuthHeaderName, authValue(svc))
 	}
+	trace.ApplyUpstreamFromContext(r.Context(), upReq.Header)
+	corrID := trace.CorrelationID(r.Context(), req.ID)
 
 	started := time.Now()
 	resp, err := p.HTTP.Do(upReq)
 	if err != nil {
 		log.Printf("upstream error service=%s model=%s: %v", svc.ID, meta.Model, err)
-		p.recordCanaryOutcome(r.Context(), meta.Model, canaryHit, cand, req.ID, 0, int(time.Since(started).Milliseconds()), err.Error())
+		p.recordCanaryOutcome(r.Context(), meta.Model, canaryHit, cand, corrID, 0, int(time.Since(started).Milliseconds()), err.Error())
 		http.Error(w, `{"error":"upstream unreachable"}`, http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
 
 	latencyMs := int(time.Since(started).Milliseconds())
-	p.recordCanaryOutcome(r.Context(), meta.Model, canaryHit, cand, req.ID, resp.StatusCode, latencyMs, "")
+	p.recordCanaryOutcome(r.Context(), meta.Model, canaryHit, cand, corrID, resp.StatusCode, latencyMs, "")
 	// Shadow never blocks the client path; duplicate after primary status is known.
 	if p.Traffic != nil {
-		p.Traffic.MaybeShadow(r.Context(), p.HTTP, meta.Model, path, trimmedBody, svc, resp.StatusCode, latencyMs, req.ID)
-		p.Traffic.MaybeDualPathCanary(r.Context(), p.HTTP, meta.Model, path, trimmedBody, svc, resp.StatusCode, latencyMs, req.ID, canaryHit)
+		p.Traffic.MaybeShadow(r.Context(), p.HTTP, meta.Model, path, trimmedBody, svc, resp.StatusCode, latencyMs, corrID)
+		p.Traffic.MaybeDualPathCanary(r.Context(), p.HTTP, meta.Model, path, trimmedBody, svc, resp.StatusCode, latencyMs, corrID, canaryHit)
 	}
 
 	// No automatic retry after the request reached an upstream. No mid-stream server change.
@@ -476,6 +479,7 @@ func (p *Proxy) HandleShow(w http.ResponseWriter, r *http.Request) {
 	if svc.UpstreamToken != "" {
 		upReq.Header.Set(svc.AuthHeaderName, authValue(svc))
 	}
+	trace.ApplyUpstreamFromContext(r.Context(), upReq.Header)
 	resp, err := p.HTTP.Do(upReq)
 	if err != nil {
 		http.Error(w, `{"error":"upstream unreachable"}`, http.StatusBadGateway)

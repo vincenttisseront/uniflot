@@ -42,6 +42,8 @@ type server struct {
 	forceStatus   int      // optional override for next tags (0 = normal)
 	rejectAuth    bool
 	loaded        map[string]loadedModel // warm pool residency
+	lastHeaders   map[string]string      // inbound headers from last generation/embed (lot 18)
+	lastPath      string
 }
 
 func main() {
@@ -79,6 +81,7 @@ func main() {
 	mux.HandleFunc("/api/embeddings", s.auth(s.handleEmbed))
 	mux.HandleFunc("/api/version", s.auth(s.handleVersion))
 	mux.HandleFunc("/debug/stats", s.handleStats)
+	mux.HandleFunc("/debug/last-headers", s.handleLastHeaders)
 	mux.HandleFunc("/debug/loaded", s.handleLoaded)
 	mux.HandleFunc("/debug/add-model", s.handleAddModel)
 	mux.HandleFunc("/debug/set-digest", s.handleSetDigest)
@@ -128,8 +131,42 @@ func (s *server) auth(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
+		s.captureHeaders(r)
 		next(w, r)
 	}
+}
+
+func (s *server) captureHeaders(r *http.Request) {
+	path := r.URL.Path
+	if !(strings.HasSuffix(path, "/api/chat") || strings.HasSuffix(path, "/api/generate") ||
+		strings.HasSuffix(path, "/api/embed") || strings.HasSuffix(path, "/api/embeddings") ||
+		strings.HasSuffix(path, "/api/show")) {
+		return
+	}
+	keep := []string{"X-Request-Id", "X-Request-ID", "traceparent", "tracestate", "Authorization", "Content-Type"}
+	out := map[string]string{}
+	for _, k := range keep {
+		if v := r.Header.Get(k); v != "" {
+			out[k] = v
+		}
+	}
+	s.mu.Lock()
+	s.lastHeaders = out
+	s.lastPath = path
+	s.mu.Unlock()
+}
+
+func (s *server) handleLastHeaders(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	hdrs := map[string]string{}
+	for k, v := range s.lastHeaders {
+		hdrs[k] = v
+	}
+	writeJSON(w, map[string]any{
+		"path":    s.lastPath,
+		"headers": hdrs,
+	})
 }
 
 func (s *server) handleTags(w http.ResponseWriter, _ *http.Request) {

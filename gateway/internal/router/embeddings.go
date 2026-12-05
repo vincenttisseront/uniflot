@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/vincenttisseront/uniflot/gateway/internal/trace"
 )
 
 // EmbedPolicy controls gateway-side /v1/embeddings batching (lot 13).
@@ -190,6 +192,7 @@ func (p *Proxy) callOllamaEmbed(ctx context.Context, cand Candidate, inputs []st
 	if svc.UpstreamToken != "" {
 		upReq.Header.Set(svc.AuthHeaderName, authValue(svc))
 	}
+	trace.ApplyUpstreamFromContext(ctx, upReq.Header)
 	client := p.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: 60 * time.Second}

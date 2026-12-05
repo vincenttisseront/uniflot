@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
+	"github.com/vincenttisseront/uniflot/gateway/internal/trace"
 )
 
 // TrafficStore backs shadow/canary config and outcome persistence.
@@ -191,6 +192,7 @@ func (t *Traffic) runShadow(ctx context.Context, client *http.Client, publicMode
 	if shadow.UpstreamToken != "" {
 		req.Header.Set(shadow.AuthHeaderName, authValue(shadow))
 	}
+	trace.ApplyUpstreamFromContext(ctx, req.Header)
 	resp, err := client.Do(req)
 	outcome.ShadowLatencyMs = int(time.Since(started).Milliseconds())
 	if err != nil {
@@ -294,6 +296,7 @@ func (t *Traffic) runDualPath(ctx context.Context, client *http.Client, publicMo
 	if canary.UpstreamToken != "" {
 		req.Header.Set(canary.AuthHeaderName, authValue(canary))
 	}
+	trace.ApplyUpstreamFromContext(ctx, req.Header)
 	resp, err := client.Do(req)
 	outcome.CanaryLatencyMs = int(time.Since(started).Milliseconds())
 	outcome.GapMs = outcome.CanaryLatencyMs - outcome.BaselineLatencyMs

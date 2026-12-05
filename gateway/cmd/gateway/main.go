@@ -16,12 +16,14 @@ import (
 	"github.com/vincenttisseront/uniflot/gateway/internal/config"
 	"github.com/vincenttisseront/uniflot/gateway/internal/connectors"
 	"github.com/vincenttisseront/uniflot/gateway/internal/demo"
+	"github.com/vincenttisseront/uniflot/gateway/internal/discovery"
 	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
 	"github.com/vincenttisseront/uniflot/gateway/internal/metrics"
 	"github.com/vincenttisseront/uniflot/gateway/internal/oidc"
 	"github.com/vincenttisseront/uniflot/gateway/internal/quota"
 	"github.com/vincenttisseront/uniflot/gateway/internal/router"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
+	"github.com/vincenttisseront/uniflot/gateway/internal/trace"
 	"github.com/vincenttisseront/uniflot/gateway/internal/webhooks"
 )
 
@@ -260,7 +262,7 @@ func main() {
 		},
 	}
 
-	recordRefusal := func(kind, reason string, info *auth.ClientKeyInfo, status int) {
+	recordRefusal := func(r *http.Request, kind, reason string, info *auth.ClientKeyInfo, status int) {
 		ev := store.RefusalEvent{
 			Kind:       kind,
 			Reason:     reason,
@@ -269,6 +271,9 @@ func main() {
 		if info != nil {
 			ev.KeyID = info.ID
 			ev.KeyLabel = info.Label
+		}
+		if r != nil {
+			ev.CorrelationID = trace.FromContext(r.Context()).RequestID
 		}
 		_, _ = st.AddRefusalEvent(context.Background(), ev)
 	}
@@ -292,6 +297,12 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	mux.HandleFunc("/.well-known/uniflot.json", discovery.Handler(discovery.Options{
+		PublicBase:  cfg.PublicBase,
+		Environment: cfg.EnvironmentLabel,
+		Models:      st,
+		Settings:    st,
+	}))
 	mux.HandleFunc("/metrics", perfMetrics.HandlePrometheus)
 	mux.HandleFunc("/v1/metrics", perfMetrics.HandleOTel)
 
@@ -318,7 +329,7 @@ func main() {
 
 	api.Mount(mux)
 
-	handler := withCORS(cfg.CORSOrigin, mux)
+	handler := withCORS(cfg.CORSOrigin, trace.Middleware(mux))
 	srv := &http.Server{Addr: cfg.ListenAddr, Handler: handler}
 
 	go func() {
@@ -338,9 +349,10 @@ func main() {
 // refusalWriter records fleet_saturated / queue_full when the router returns 429.
 type refusalWriter struct {
 	http.ResponseWriter
-	st     *store.Store
-	status int
-	info   *auth.ClientKeyInfo
+	st            *store.Store
+	status        int
+	info          *auth.ClientKeyInfo
+	correlationID string
 }
 
 func (w *refusalWriter) WriteHeader(code int) {
@@ -348,9 +360,7 @@ func (w *refusalWriter) WriteHeader(code int) {
 	if code == http.StatusTooManyRequests {
 		kind := "fleet_saturated"
 		reason := "flotte saturée"
-		hdr := w.Header().Get("Content-Type")
-		_ = hdr
-		ev := store.RefusalEvent{Kind: kind, Reason: reason, HTTPStatus: code}
+		ev := store.RefusalEvent{Kind: kind, Reason: reason, HTTPStatus: code, CorrelationID: w.correlationID}
 		if w.info != nil {
 			ev.KeyID = w.info.ID
 			ev.KeyLabel = w.info.Label
@@ -369,7 +379,12 @@ func (w *refusalWriter) Flush() {
 func wrapFleetRefusal(next http.HandlerFunc, st *store.Store, _ *router.Fleet) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		info := auth.ClientKeyFromContext(r.Context())
-		next(&refusalWriter{ResponseWriter: w, st: st, info: info}, r)
+		next(&refusalWriter{
+			ResponseWriter: w,
+			st:             st,
+			info:           info,
+			correlationID:  trace.FromContext(r.Context()).RequestID,
+		}, r)
 	}
 }
 
@@ -388,9 +403,9 @@ func withCORS(origin string, next http.Handler) http.Handler {
 		if o != "" {
 			w.Header().Set("Access-Control-Allow-Origin", o)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Uniflot-Session, X-Uniflot-Priority")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Uniflot-Session, X-Uniflot-Priority, X-Request-Id, traceparent, tracestate")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary, X-Uniflot-Session, X-Uniflot-Sticky, X-Uniflot-Context, X-Uniflot-Stream, X-Uniflot-Embed-Batch, X-Uniflot-Cache, X-Uniflot-Priority, X-Uniflot-Quota, X-Uniflot-OpenAI-Compat")
+			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary, X-Uniflot-Session, X-Uniflot-Sticky, X-Uniflot-Context, X-Uniflot-Stream, X-Uniflot-Embed-Batch, X-Uniflot-Cache, X-Uniflot-Priority, X-Uniflot-Quota, X-Uniflot-OpenAI-Compat, X-Request-Id, traceparent, tracestate")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

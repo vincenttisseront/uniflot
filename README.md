@@ -19,6 +19,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 15** : métriques p50/p95 TTFT & tokens/s par clé (Prometheus `/metrics` + OTel `/v1/metrics`) + canary dual-path (écart latence A/B avant bascule).
 - **Lot 16** : SDK clients officiels Python/TypeScript (drop-in OpenAI) + compat OpenAI étendue (`tools`, `response_format` JSON, embeddings).
 - **Lot 17** : webhooks flotte (`node_drain`, `model_unavailable`, `quota_soft`) + presets IDE Cursor/Continue/OpenWebUI (`OPENAI_BASE_URL`).
+- **Lot 18** : discovery machine-readable `/.well-known/uniflot.json` + passthrough `X-Request-Id` / `traceparent` (Ollama + audit MCP).
 
 ## Démarrage démo (sans GPU)
 
@@ -170,23 +171,29 @@ bash scripts/demo-lot17.sh
 
 One-liner proxy : `OPENAI_BASE_URL=http://localhost:8080/v1` — presets dans `presets/` et `docs/ide-presets.md`. Admin : `GET|POST /api/admin/webhooks`, `GET /api/admin/ide-presets`. Événements : `node_drain`, `model_unavailable`, `quota_soft` (HMAC `X-Uniflot-Signature`).
 
+Lot 18 (discovery + request ID / trace) :
+
+```bash
+bash scripts/demo-lot18.sh
+```
+
+Vérifie `GET /.well-known/uniflot.json` (modèles, caps MCP, limites, protocoles), l’écho `X-Request-Id` / `traceparent` sur chat + OpenAI, et le passthrough amont (`fake-ollama /debug/last-headers`). L’audit MCP stocke `correlation_id` = `X-Request-Id`.
+
 ## Tests automatisés
 
 ```bash
-cd gateway && go test ./internal/connectors/ ./internal/admin/ ./internal/router/ ./internal/mcp/ ./internal/auth/ ./internal/quota/ ./internal/oidc/ ./internal/metrics/ -count=1
+cd gateway && go test ./internal/connectors/ ./internal/admin/ ./internal/router/ ./internal/mcp/ ./internal/auth/ ./internal/quota/ ./internal/oidc/ ./internal/metrics/ ./internal/discovery/ ./internal/trace/ ./internal/webhooks/ -count=1
 cd host-agent && go test ./... -count=1
 cd console && pnpm install && pnpm run build
 cd sdk/python && pip install -e '.[dev]' && pytest -q
 cd sdk/typescript && npm install && npm test && npm run build
-# lot 17 webhooks
-cd gateway && go test ./internal/webhooks/ -count=1
 ```
 
 Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/ide-presets.md`, `docs/host-agent.md`, `docs/lot5-recette.md`, `sdk/python/README.md`, `sdk/typescript/README.md`.
 
 ## Architecture
 
-- `gateway/` — Go (routeur, admin RBAC, OIDC mock, quotas, audit, webhooks, connecteur host-agent)
+- `gateway/` — Go (routeur, admin RBAC, OIDC mock, quotas, audit, webhooks, discovery, connecteur host-agent)
 - `host-agent/` — binaire `uniflot-host-agent` (API restreinte sur l’hôte)
 - `console/` — Nuxt 4.6.4
 - `sdk/python`, `sdk/typescript` — clients officiels OpenAI drop-in

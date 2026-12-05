@@ -21,6 +21,7 @@ import (
 	"github.com/vincenttisseront/uniflot/gateway/internal/auth"
 	"github.com/vincenttisseront/uniflot/gateway/internal/mcp"
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
+	"github.com/vincenttisseront/uniflot/gateway/internal/trace"
 )
 
 type memMCP struct {
@@ -326,7 +327,8 @@ func TestUnifiedFleetCatalogueNamespacesDuplicateToolsAndAuditsCalls(t *testing.
 	req2 := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(callBody))
 	req2.Header.Set("Authorization", "Bearer fleet-key")
 	req2.Header.Set("Content-Type", "application/json")
-	mux.ServeHTTP(rec2, req2)
+	req2.Header.Set("X-Request-Id", "mcp-corr-1")
+	trace.Middleware(mux).ServeHTTP(rec2, req2)
 	if rec2.Code != 200 {
 		t.Fatalf("fleet tools/call: %d %s", rec2.Code, rec2.Body.String())
 	}
@@ -341,6 +343,9 @@ func TestUnifiedFleetCatalogueNamespacesDuplicateToolsAndAuditsCalls(t *testing.
 	}
 	if !strings.Contains(inv.audit[0].ArgsRedacted, "[REDACTED]") {
 		t.Fatalf("expected redacted args, got %s", inv.audit[0].ArgsRedacted)
+	}
+	if inv.audit[0].CorrelationID != "mcp-corr-1" {
+		t.Fatalf("expected correlation_id mcp-corr-1, got %q", inv.audit[0].CorrelationID)
 	}
 }
 

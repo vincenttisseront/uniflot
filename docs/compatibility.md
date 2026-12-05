@@ -136,3 +136,14 @@ Livraison : `POST` JSON `{id,type,created_at,data}` ; en-têtes `X-Uniflot-Event
 ## Presets IDE (lot 17)
 
 One-liner : `OPENAI_BASE_URL=<gateway>/v1` — voir `docs/ide-presets.md` et `presets/{cursor,continue,open-webui}.*`. Admin : `GET /api/admin/ide-presets`.
+
+## Discovery & corrélation (lot 18)
+
+| Surface | Détail | Statut |
+|---|---|---|
+| `GET /.well-known/uniflot.json` | Public ; `schema_version`, modèles flotte, caps MCP (`2025-03-26`), limites (`queue_*`, soft RPM, priorités), protocoles OpenAI/Ollama/MCP | Testé lot 18 |
+| `X-Request-Id` | Inbound → écho réponse + amont Ollama/MCP ; généré si absent | Testé lot 18 |
+| `traceparent` / `tracestate` | Passthrough uniquement (jamais synthétisés) | Testé lot 18 |
+| `X-Uniflot-Request` | Siège gateway (`req_<uuid>`) — distinct du request id client | Inchangé |
+| Audit MCP | `mcp_tool_calls.correlation_id` = `X-Request-Id` | Testé lot 18 |
+| Refus | `refusal_events.correlation_id` renseigné depuis le même header | Testé lot 18 |
