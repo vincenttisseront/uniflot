@@ -252,19 +252,81 @@
         </label>
         <button class="btn btn-primary" type="button" :disabled="busy" @click="saveCanary">Enregistrer</button>
       </div>
-      <p class="note" v-if="canary?.metrics">
-        Total <span class="tabular">{{ canary.metrics.total ?? 0 }}</span>
-        · canary <span class="tabular">{{ canary.metrics.canary ?? 0 }}</span>
-        · baseline <span class="tabular">{{ canary.metrics.baseline ?? 0 }}</span>
-        · err. canary <span class="tabular">{{ canary.metrics.canary_errors ?? 0 }}</span>
-        · err. baseline <span class="tabular">{{ canary.metrics.baseline_errors ?? 0 }}</span>
-      </p>
-      <p class="note" v-if="canary?.perf">
-        Dual-path gap p50 <span class="tabular">{{ Math.round(canary.perf.gap_ms_p50 || 0) }}</span> ms
+      <!-- #23 — diff canary A/B latence / qualité côte-à-côte -->
+      <div class="ab-diff" v-if="canary?.metrics || canary?.perf" aria-label="Comparaison A/B baseline vs canary">
+        <div class="ab-pane baseline">
+          <h3 class="ab-title">Baseline (A)</h3>
+          <div class="ab-metric">
+            <span class="k">Requêtes</span>
+            <span class="v">{{ canary?.metrics?.baseline ?? 0 }}</span>
+          </div>
+          <div class="ab-metric">
+            <span class="k">Latence moy.</span>
+            <span class="v">{{ Math.round(canary?.metrics?.avg_baseline_ms || canary?.perf?.baseline_ms_p50 || 0) }} ms</span>
+          </div>
+          <div class="ab-metric">
+            <span class="k">Latence p50</span>
+            <span class="v">{{ Math.round(canary?.perf?.baseline_ms_p50 || 0) }} ms</span>
+          </div>
+          <div class="ab-metric">
+            <span class="k">Latence p95</span>
+            <span class="v">{{ Math.round(canary?.perf?.baseline_ms_p95 || 0) }} ms</span>
+          </div>
+          <div class="ab-metric">
+            <span class="k">Erreurs</span>
+            <span class="v">{{ canary?.metrics?.baseline_errors ?? 0 }}</span>
+          </div>
+          <div class="ab-metric">
+            <span class="k">Taux d’erreur</span>
+            <span class="v">{{ formatRate(canary?.metrics?.baseline_error_rate) }}</span>
+          </div>
+        </div>
+        <div class="ab-vs" aria-hidden="true">A/B</div>
+        <div class="ab-pane canary">
+          <h3 class="ab-title">Canary (B)</h3>
+          <div class="ab-metric">
+            <span class="k">Requêtes</span>
+            <span class="v">{{ canary?.metrics?.canary ?? 0 }}</span>
+          </div>
+          <div class="ab-metric">
+            <span class="k">Latence moy.</span>
+            <span class="v">{{ Math.round(canary?.metrics?.avg_canary_ms || canary?.perf?.canary_ms_p50 || 0) }} ms</span>
+          </div>
+          <div class="ab-metric">
+            <span class="k">Latence p50</span>
+            <span class="v">{{ Math.round(canary?.perf?.canary_ms_p50 || 0) }} ms</span>
+          </div>
+          <div class="ab-metric">
+            <span class="k">Latence p95</span>
+            <span class="v">{{ Math.round(canary?.perf?.canary_ms_p95 || 0) }} ms</span>
+          </div>
+          <div class="ab-metric">
+            <span class="k">Erreurs</span>
+            <span class="v">{{ canary?.metrics?.canary_errors ?? 0 }}</span>
+          </div>
+          <div class="ab-metric">
+            <span class="k">Taux d’erreur</span>
+            <span class="v">{{ formatRate(canary?.metrics?.canary_error_rate) }}</span>
+          </div>
+        </div>
+      </div>
+      <p class="note gap-line" v-if="canary?.perf">
+        Écart dual-path p50 <span class="tabular">{{ Math.round(canary.perf.gap_ms_p50 || 0) }}</span> ms
         · p95 <span class="tabular">{{ Math.round(canary.perf.gap_ms_p95 || 0) }}</span> ms
         · reco <span class="mono">{{ canary.perf.recommendation || '—' }}</span>
         · n=<span class="tabular">{{ canary.perf.total ?? 0 }}</span>
       </p>
+      <div class="ab-samples" v-if="canaryPerfOutcomes.length">
+        <h3 class="ab-samples-title">Échantillons dual-path récents</h3>
+        <div class="ab-sample" v-for="o in canaryPerfOutcomes" :key="o.id">
+          <span class="mono">{{ o.public_model }}</span>
+          <span class="ab-side a">A {{ o.baseline_latency_ms }} ms · {{ o.baseline_status }}</span>
+          <span class="ab-side b">B {{ o.canary_latency_ms }} ms · {{ o.canary_status }}</span>
+          <span class="gap mono" :class="o.gap_ms > 0 ? 'slower' : 'faster'">
+            Δ {{ o.gap_ms > 0 ? '+' : '' }}{{ o.gap_ms }} ms
+          </span>
+        </div>
+      </div>
       <ul class="reps" v-if="canary?.routes?.length">
         <li v-for="r in canary.routes" :key="r.id">
           <span class="mono">{{ r.public_model }}</span>
@@ -385,6 +447,7 @@ const env = useState<string | null>('env', () => null)
 const data = ref<any>(null)
 const shadow = ref<any>(null)
 const canary = ref<any>(null)
+const canaryPerfOutcomes = ref<any[]>([])
 const fleet = ref<any>(null)
 const q = ref('')
 const draftPolicy = ref('min_load')
@@ -494,6 +557,11 @@ function shortID(id?: string) {
   return id.length > 10 ? id.slice(0, 8) + '…' : id
 }
 
+function formatRate(v?: number) {
+  if (v == null || Number.isNaN(Number(v))) return '—'
+  return `${(Number(v) * 100).toFixed(1)} %`
+}
+
 function policyLabel(p: string) {
   switch (p) {
     case 'min_load': return 'Charge minimale'
@@ -521,17 +589,19 @@ function formatTime(v?: string) {
 }
 
 async function refresh() {
-  const [models, sh, cy, fl, wp, pm] = await Promise.all([
+  const [models, sh, cy, fl, wp, pm, cperf] = await Promise.all([
     api('/api/admin/models'),
     api('/api/admin/shadow'),
     api('/api/admin/canary'),
     api('/api/admin/fleet'),
     api('/api/admin/warm-pool'),
     api('/api/admin/perf-metrics'),
+    api('/api/admin/canary/perf').catch(() => ({ outcomes: [] })),
   ])
   data.value = models
   shadow.value = sh
   canary.value = cy
+  canaryPerfOutcomes.value = Array.isArray(cperf?.outcomes) ? cperf.outcomes.slice(0, 12) : []
   fleet.value = fl
   warm.value = wp
   perfMetrics.value = pm
@@ -897,4 +967,24 @@ select, input {
 .digest { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
 .reps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .excl { color: var(--warn); }
+.ab-title { margin: 0 0 8px; font-size: 0.95rem; font-family: var(--font-display); }
+.gap-line { margin-top: var(--space-3); }
+.ab-samples { margin-top: var(--space-3); display: grid; gap: 6px; }
+.ab-samples-title { margin: 0 0 4px; font-size: 0.9rem; color: var(--muted); font-weight: 600; }
+.ab-sample {
+  display: grid;
+  grid-template-columns: minmax(80px, 1fr) 1.2fr 1.2fr auto;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px dashed color-mix(in srgb, var(--border) 70%, transparent);
+  font-size: 0.85rem;
+}
+.ab-side.a { color: var(--accent); }
+.ab-side.b { color: var(--node-canary); }
+.gap.slower { color: var(--warn); }
+.gap.faster { color: var(--ok); }
+@media (max-width: 720px) {
+  .ab-sample { grid-template-columns: 1fr; }
+}
 </style>

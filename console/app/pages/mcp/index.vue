@@ -24,18 +24,34 @@
     </div>
     <p v-if="error" class="error-box">{{ error }}</p>
 
-    <!-- Service summary strip (not the primary interaction unit) -->
-    <div class="svc-strip" v-if="data?.services?.length">
-      <div v-for="s in data.services" :key="s.service_id" class="svc-chip">
-        <NuxtLink :to="`/mcp/${s.name}`" class="mono">{{ s.name }}</NuxtLink>
-        <span class="badge" :class="s.reachable ? 'badge-ok' : 'badge-err'">
-          {{ s.reachable ? 'Joignable' : s.health_label }}
-        </span>
-        <span class="badge" :class="s.breaker_open ? 'badge-err' : 'badge-ok'">
-          Breaker {{ s.breaker_open ? 'ouvert' : 'fermé' }}
-        </span>
+    <!-- #21 — circuit breaker gauges per MCP backend -->
+    <section class="breaker-row" v-if="data?.services?.length" aria-labelledby="breaker-title">
+      <h2 id="breaker-title">Circuit breakers</h2>
+      <p class="hint">Jauge animée open / half / closed par backend MCP.</p>
+      <div class="breaker-grid">
+        <div v-for="s in data.services" :key="s.service_id" class="breaker-card">
+          <NuxtLink :to="`/mcp/${s.name}`" class="mono svc-link">{{ s.name }}</NuxtLink>
+          <div
+            class="breaker-gauge"
+            :data-state="breakerState(s)"
+            :title="breakerTitle(s)"
+            role="img"
+            :aria-label="`Breaker ${s.name} : ${breakerLabel(s)}`"
+          >
+            <div class="breaker-dial">
+              <span class="breaker-needle" />
+            </div>
+            <span class="breaker-label">{{ breakerLabel(s) }}</span>
+          </div>
+          <span class="badge" :class="s.reachable ? 'badge-ok' : 'badge-err'">
+            {{ s.reachable ? 'Joignable' : s.health_label }}
+          </span>
+          <span v-if="s.consecutive_failures" class="fail-note mono">
+            {{ s.consecutive_failures }} échec{{ s.consecutive_failures > 1 ? 's' : '' }}
+          </span>
+        </div>
       </div>
-    </div>
+    </section>
 
     <!-- #20 — catalogue MCP interactif : tool = unité d’action (cartes OK) -->
     <section class="catalog" aria-labelledby="mcp-catalog-title">
@@ -123,6 +139,7 @@ type ToolCard = {
   client_url: string
   aclName: string
 }
+type BreakerState = 'open' | 'half' | 'closed'
 
 const { api } = useApi()
 const data = ref<McpList | null>(null)
@@ -148,6 +165,28 @@ const toolCards = computed<ToolCard[]>(() => {
   }
   return out
 })
+
+function breakerState(s: { breaker_open: boolean; consecutive_failures: number }): BreakerState {
+  if (s.breaker_open) return 'open'
+  if ((s.consecutive_failures || 0) > 0) return 'half'
+  return 'closed'
+}
+
+function breakerLabel(s: { breaker_open: boolean; consecutive_failures: number }) {
+  const st = breakerState(s)
+  if (st === 'open') return 'open'
+  if (st === 'half') return 'half'
+  return 'closed'
+}
+
+function breakerTitle(s: McpRow) {
+  const st = breakerState(s)
+  if (st === 'open' && s.suspended_until) {
+    return `Ouvert jusqu’à ${formatTime(s.suspended_until)}`
+  }
+  if (st === 'half') return `Semi-ouvert — ${s.consecutive_failures} échec(s) consécutif(s)`
+  return 'Fermé — backend joignable'
+}
 
 function selectTool(t: ToolCard) {
   activeTool.value = activeTool.value === t.key ? '' : t.key
@@ -197,21 +236,26 @@ onMounted(() => load(true))
 .btn-copy { padding: 4px 8px; font-size: 0.85rem; }
 .hint { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
 
-.svc-strip {
+.breaker-row { margin-bottom: var(--space-5); }
+.breaker-row h2 { margin: 0 0 4px; font-size: 1.1rem; }
+.breaker-grid {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: var(--space-4);
+  gap: var(--space-3);
+  margin-top: var(--space-3);
 }
-.svc-chip {
-  display: inline-flex;
+.breaker-card {
+  display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
+  padding: var(--space-3) var(--space-4);
   border: 1px solid var(--border);
   background: var(--surface-raised);
-  font-size: 0.9rem;
+  min-width: 120px;
 }
+.svc-link { font-size: 0.9rem; }
+.fail-note { font-size: 0.75rem; color: var(--warn); }
 
 .catalog h2 {
   margin: 0 0 4px;
