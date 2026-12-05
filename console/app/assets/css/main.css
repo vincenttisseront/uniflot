@@ -957,7 +957,7 @@ h2.section-title, .section-title {
   min-height: 0;
 }
 .main.content-cap {
-  max-width: 1280px;
+  max-width: none;
 }
 .main.full-bleed {
   max-width: none;

@@ -6,76 +6,105 @@
       Qui · quand · cible · résultat · identifiant de corrélation.
       {{ data?.privacy }}
     </p>
-    <div class="table-wrap panel">
-      <table class="table audit-table" v-if="data?.events?.length">
-        <thead>
-          <tr>
-            <th>Quand (Europe/Paris)</th>
-            <th>Acteur</th>
-            <th>Rôle</th>
-            <th>Action</th>
-            <th>Cible</th>
-            <th>Résultat</th>
-            <th>Détail</th>
-            <th>Corr.</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="e in data.events" :key="e.id">
-            <td class="mono-col">{{ formatTime(e.created_at) }}</td>
-            <td>{{ e.actor }}</td>
-            <td class="mono-col">{{ e.role }}</td>
-            <td class="mono-col">{{ e.action }}</td>
-            <td>
-              <span v-if="e.target_type">{{ e.target_type }}</span>
-              <span v-if="e.target_id" class="mono-col"> {{ e.target_id }}</span>
-            </td>
-            <td class="mono-col">{{ e.result }}</td>
-            <td :class="isRedacted(e.detail) ? 'audit-redacted' : ''">{{ e.detail || '—' }}</td>
-            <td class="mono-col">{{ e.correlation_id || '—' }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-else class="muted">Aucun événement d’audit.</p>
-    </div>
+    <UfDataTable
+      panel
+      storage-key="audit-events"
+      aria-label="Événements d’audit"
+      :columns="eventCols"
+      :rows="data?.events || []"
+      row-key="id"
+      empty-text="Aucun événement d’audit."
+      class="audit-table"
+    >
+      <template #cell-created_at="{ row }">
+        <span class="mono-col">{{ formatTime(row.created_at) }}</span>
+      </template>
+      <template #cell-role="{ row }">
+        <span class="mono-col">{{ row.role }}</span>
+      </template>
+      <template #cell-action="{ row }">
+        <span class="mono-col">{{ row.action }}</span>
+      </template>
+      <template #cell-target="{ row }">
+        <span v-if="row.target_type">{{ row.target_type }}</span>
+        <span v-if="row.target_id" class="mono-col"> {{ row.target_id }}</span>
+      </template>
+      <template #cell-result="{ row }">
+        <span class="mono-col">{{ row.result }}</span>
+      </template>
+      <template #cell-detail="{ row }">
+        <span :class="isRedacted(row.detail) ? 'audit-redacted' : ''">{{ row.detail || '—' }}</span>
+      </template>
+      <template #cell-correlation_id="{ row }">
+        <span class="mono-col">{{ row.correlation_id || '—' }}</span>
+      </template>
+    </UfDataTable>
+
     <h2>Tool calls MCP</h2>
-    <div class="table-wrap panel">
-      <table class="table audit-table" v-if="data?.mcp_tool_calls?.length">
-        <thead>
-          <tr>
-            <th>Quand (Europe/Paris)</th>
-            <th>Qui</th>
-            <th>Tool exposé</th>
-            <th>Backend</th>
-            <th>Résultat</th>
-            <th>Durée</th>
-            <th>Args redactés</th>
-            <th>Corr.</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="c in data.mcp_tool_calls" :key="c.id">
-            <td class="mono-col">{{ formatTime(c.created_at) }}</td>
-            <td>{{ c.key_label || c.key_id }}</td>
-            <td class="mono-col">{{ c.tool_name }}</td>
-            <td class="mono-col">{{ c.backend_service }}<span v-if="c.backend_tool"> · {{ c.backend_tool }}</span></td>
-            <td class="mono-col">{{ c.result }}</td>
-            <td class="mono-col tabular">{{ c.duration_ms }} ms</td>
-            <td><code class="audit-redacted args">{{ c.args_redacted || '—' }}</code></td>
-            <td class="mono-col">{{ c.correlation_id || '—' }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-else class="muted">Aucun tool call MCP audité.</p>
-    </div>
+    <UfDataTable
+      panel
+      storage-key="audit-mcp"
+      aria-label="Tool calls MCP"
+      :columns="mcpCols"
+      :rows="data?.mcp_tool_calls || []"
+      row-key="id"
+      empty-text="Aucun tool call MCP audité."
+      class="audit-table"
+    >
+      <template #cell-created_at="{ row }">
+        <span class="mono-col">{{ formatTime(row.created_at) }}</span>
+      </template>
+      <template #cell-tool_name="{ row }">
+        <span class="mono-col">{{ row.tool_name }}</span>
+      </template>
+      <template #cell-backend="{ row }">
+        <span class="mono-col">{{ row.backend_service }}<span v-if="row.backend_tool"> · {{ row.backend_tool }}</span></span>
+      </template>
+      <template #cell-result="{ row }">
+        <span class="mono-col">{{ row.result }}</span>
+      </template>
+      <template #cell-duration_ms="{ row }">
+        <span class="mono-col tabular">{{ row.duration_ms }} ms</span>
+      </template>
+      <template #cell-args_redacted="{ row }">
+        <code class="audit-redacted args">{{ row.args_redacted || '—' }}</code>
+      </template>
+      <template #cell-correlation_id="{ row }">
+        <span class="mono-col">{{ row.correlation_id || '—' }}</span>
+      </template>
+    </UfDataTable>
     <p v-if="error" class="error-box" role="alert">{{ error }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
+import type { UfColumn } from '~/types/table'
+
 const { api } = useApi()
 const data = ref<any>(null)
 const error = ref('')
+
+const eventCols: UfColumn[] = [
+  { key: 'created_at', label: 'Quand (Europe/Paris)', width: 170, getValue: (r) => formatTime(r.created_at) },
+  { key: 'actor', label: 'Acteur', width: 120 },
+  { key: 'role', label: 'Rôle', width: 110 },
+  { key: 'action', label: 'Action', width: 140 },
+  { key: 'target', label: 'Cible', width: 160, getValue: (r) => `${r.target_type || ''} ${r.target_id || ''}`.trim() },
+  { key: 'result', label: 'Résultat', width: 100 },
+  { key: 'detail', label: 'Détail', width: 220 },
+  { key: 'correlation_id', label: 'Corr.', width: 120 },
+]
+
+const mcpCols: UfColumn[] = [
+  { key: 'created_at', label: 'Quand (Europe/Paris)', width: 170, getValue: (r) => formatTime(r.created_at) },
+  { key: 'who', label: 'Qui', width: 120, getValue: (r) => r.key_label || r.key_id },
+  { key: 'tool_name', label: 'Tool exposé', width: 140 },
+  { key: 'backend', label: 'Backend', width: 160, getValue: (r) => `${r.backend_service || ''}${r.backend_tool ? ` · ${r.backend_tool}` : ''}` },
+  { key: 'result', label: 'Résultat', width: 100 },
+  { key: 'duration_ms', label: 'Durée', width: 90, align: 'right' },
+  { key: 'args_redacted', label: 'Args redactés', width: 200 },
+  { key: 'correlation_id', label: 'Corr.', width: 120 },
+]
 
 function formatTime(v?: string) {
   if (!v) return '—'
@@ -104,16 +133,14 @@ onMounted(async () => {
 .display { font-family: var(--font-display); font-size: 1.6rem; margin: 0 0 4px; }
 h2 { margin: var(--space-5) 0 var(--space-3); font-size: 1.1rem; }
 .meta { color: var(--muted); margin-bottom: var(--space-4); }
-.table-wrap { overflow-x: auto; }
-.muted { color: var(--muted); }
 .args { white-space: pre-wrap; word-break: break-word; display: inline; }
-.audit-table th {
+:deep(.audit-table th) {
   font-family: var(--mono);
   font-size: 0.78rem;
   letter-spacing: 0.02em;
   text-transform: uppercase;
 }
-.audit-table tbody tr:hover td {
+:deep(.audit-table tbody tr:hover td) {
   background: color-mix(in srgb, var(--accent-cyan) 6%, transparent);
 }
 </style>

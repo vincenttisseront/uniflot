@@ -423,71 +423,71 @@
       <p v-if="!filtered.length" class="muted">Aucun modèle dans le catalogue fédéré.</p>
     </div>
 
-    <div v-else class="panel table-wrap">
-      <table class="table">
-        <thead>
-          <tr>
-            <th>Modèle public</th>
-            <th>Moteur</th>
-            <th>Empreinte</th>
-            <th>Politique</th>
-            <th>Répliques</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="m in filtered" :key="m.public_name">
-            <td class="mono">{{ m.public_name }}</td>
-            <td>{{ m.engine }}</td>
-            <td class="mono digest">{{ shortDigest(m.digest) }}</td>
-            <td>
-              {{ policyLabel(m.policy) }}
-              <span v-if="m.policy_override" class="badge badge-warn">dérogation</span>
-            </td>
-            <td>
-              <ul class="reps">
-                <li v-for="r in m.replicas" :key="r.service_id + r.upstream_name">
-                  <NuxtLink :to="`/flotte/${r.host_name}/services/${r.service_name}`">
-                    {{ r.host_name }}/{{ r.service_name }}
-                  </NuxtLink>
-                  · places <span class="tabular">{{ r.active }}/{{ r.capacity }}</span>
-                  · ratio <span class="tabular">{{ (r.load_ratio * 100).toFixed(0) }} %</span>
-                  <span v-if="r.exclusion" class="excl"> · exclus : {{ r.exclusion }}</span>
-                </li>
-              </ul>
-            </td>
-            <td>
-              <label class="tiny">
-                Dérogation
-                <select
-                  :value="m.policy_override ? m.policy : ''"
-                  :disabled="busy"
-                  @change="onOverrideChange(m, $event)"
-                >
-                  <option value="">Hériter (globale)</option>
-                  <option value="min_load">Charge minimale</option>
-                  <option value="vram_load">Charge + VRAM</option>
-                  <option value="priority">Priorité + secours</option>
-                  <option value="weighted">Pondérée</option>
-                </select>
-              </label>
-            </td>
-          </tr>
-          <tr v-if="!filtered.length">
-            <td colspan="6">Aucun modèle dans le catalogue fédéré.</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+    <UfDataTable
+      v-else
+      panel
+      storage-key="models-list"
+      aria-label="Catalogue modèles"
+      :columns="modelCols"
+      :rows="filtered"
+      row-key="public_name"
+      empty-text="Aucun modèle dans le catalogue fédéré."
+    >
+      <template #cell-public_name="{ row }"><span class="mono">{{ row.public_name }}</span></template>
+      <template #cell-digest="{ row }"><span class="mono digest">{{ shortDigest(row.digest) }}</span></template>
+      <template #cell-policy="{ row }">
+        {{ policyLabel(row.policy) }}
+        <span v-if="row.policy_override" class="badge badge-warn">dérogation</span>
+      </template>
+      <template #cell-replicas="{ row }">
+        <ul class="reps">
+          <li v-for="r in row.replicas" :key="r.service_id + r.upstream_name">
+            <NuxtLink :to="`/flotte/${r.host_name}/services/${r.service_name}`">
+              {{ r.host_name }}/{{ r.service_name }}
+            </NuxtLink>
+            · places <span class="tabular">{{ r.active }}/{{ r.capacity }}</span>
+            · ratio <span class="tabular">{{ (r.load_ratio * 100).toFixed(0) }} %</span>
+            <span v-if="r.exclusion" class="excl"> · exclus : {{ r.exclusion }}</span>
+          </li>
+        </ul>
+      </template>
+      <template #cell-actions="{ row }">
+        <label class="tiny">
+          Dérogation
+          <select
+            :value="row.policy_override ? row.policy : ''"
+            :disabled="busy"
+            @change="onOverrideChange(row, $event)"
+          >
+            <option value="">Hériter (globale)</option>
+            <option value="min_load">Charge minimale</option>
+            <option value="vram_load">Charge + VRAM</option>
+            <option value="priority">Priorité + secours</option>
+            <option value="weighted">Pondérée</option>
+          </select>
+        </label>
+      </template>
+    </UfDataTable>
 
     <div v-if="actionError" class="error-box" role="alert">{{ actionError }}</div>
   </div>
 </template>
 
 <script setup lang="ts">
+import type { UfColumn } from '~/types/table'
+
 const { api } = useApi()
 const { ws, setModelsView } = useWorkspace()
 const env = useState<string | null>('env', () => null)
+
+const modelCols: UfColumn[] = [
+  { key: 'public_name', label: 'Modèle public', width: 180 },
+  { key: 'engine', label: 'Moteur', width: 100 },
+  { key: 'digest', label: 'Empreinte', width: 140, getValue: (r) => shortDigest(r.digest) },
+  { key: 'policy', label: 'Politique', width: 160, getValue: (r) => policyLabel(r.policy) },
+  { key: 'replicas', label: 'Répliques', width: 280, getValue: (r) => (r.replicas || []).map((x: any) => `${x.host_name}/${x.service_name}`).join(' ') },
+  { key: 'actions', label: 'Actions', filterable: false, width: 180 },
+]
 const data = ref<any>(null)
 const shadow = ref<any>(null)
 const canary = ref<any>(null)

@@ -96,48 +96,37 @@
 
     <section class="panel" v-if="detail">
       <h2>Requêtes actives (passerelle)</h2>
-      <table class="table" v-if="detail.active_requests?.length">
-        <thead>
-          <tr>
-            <th>Id corr.</th>
-            <th>Modèle public</th>
-            <th>Démarrée (local)</th>
-            <th>Phase</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="r in detail.active_requests" :key="r.id">
-            <td class="mono">{{ r.id }}</td>
-            <td>{{ r.public_model }}</td>
-            <td>{{ formatTime(r.started_at) }}</td>
-            <td>{{ r.phase }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-else class="muted">Aucune requête active.</p>
+      <UfDataTable
+        storage-key="svc-active-req"
+        aria-label="Requêtes actives"
+        :columns="reqCols"
+        :rows="detail.active_requests || []"
+        row-key="id"
+        empty-text="Aucune requête active."
+      >
+        <template #cell-id="{ row }"><span class="mono">{{ row.id }}</span></template>
+        <template #cell-started_at="{ row }">{{ formatTime(row.started_at) }}</template>
+      </UfDataTable>
     </section>
 
     <section class="panel" v-if="detail">
       <h2>Modèles présents</h2>
-      <table class="table" v-if="detail.model_details?.length">
-        <thead>
-          <tr>
-            <th>Public</th>
-            <th>Amont</th>
-            <th>Empreinte</th>
-            <th>État</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="m in detail.model_details" :key="m.public_name + m.digest">
-            <td class="mono">{{ m.public_name }}</td>
-            <td class="mono">{{ m.upstream_name }}</td>
-            <td class="mono">{{ shortDigest(m.digest) }}</td>
-            <td>{{ m.stale ? 'inventaire périmé (TTL)' : 'connu' }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-else><strong>Modèles présents :</strong> {{ (detail.models || []).join(' · ') || '—' }}</p>
+      <UfDataTable
+        storage-key="svc-models"
+        aria-label="Modèles présents"
+        :columns="modelCols"
+        :rows="detail.model_details || []"
+        :row-key="(m) => m.public_name + m.digest"
+        empty-text="Aucun modèle."
+      >
+        <template #cell-public_name="{ row }"><span class="mono">{{ row.public_name }}</span></template>
+        <template #cell-upstream_name="{ row }"><span class="mono">{{ row.upstream_name }}</span></template>
+        <template #cell-digest="{ row }"><span class="mono">{{ shortDigest(row.digest) }}</span></template>
+        <template #cell-stale="{ row }">{{ row.stale ? 'inventaire périmé (TTL)' : 'connu' }}</template>
+      </UfDataTable>
+      <p v-if="!(detail.model_details?.length)">
+        <strong>Modèles présents :</strong> {{ (detail.models || []).join(' · ') || '—' }}
+      </p>
       <p><strong>Routable maintenant :</strong> {{ detail.routable_now ? 'oui' : 'non' }}</p>
     </section>
 
@@ -233,6 +222,8 @@
 </template>
 
 <script setup lang="ts">
+import type { UfColumn } from '~/types/table'
+
 const route = useRoute()
 const { api } = useApi()
 const toast = useToast()
@@ -246,6 +237,19 @@ const newToken = ref('')
 const remotePhase = ref('')
 const remoteOpId = ref('')
 const env = useState<string | null>('env', () => null)
+
+const reqCols: UfColumn[] = [
+  { key: 'id', label: 'Id corr.', width: 180 },
+  { key: 'public_model', label: 'Modèle public', width: 160 },
+  { key: 'started_at', label: 'Démarrée (local)', width: 170, getValue: (r) => formatTime(r.started_at) },
+  { key: 'phase', label: 'Phase', width: 120 },
+]
+const modelCols: UfColumn[] = [
+  { key: 'public_name', label: 'Public', width: 160 },
+  { key: 'upstream_name', label: 'Amont', width: 160 },
+  { key: 'digest', label: 'Empreinte', width: 140, getValue: (r) => shortDigest(r.digest) },
+  { key: 'stale', label: 'État', width: 160, getValue: (r) => (r.stale ? 'inventaire périmé (TTL)' : 'connu') },
+]
 const canAdmit = computed(() => {
   if (!detail.value) return false
   return detail.value.admission === 'closed' && detail.value.service?.health === 'healthy'

@@ -30,40 +30,38 @@
 
     <section v-if="results.length" class="panel">
       <h2>Résultats ({{ results.length }})</h2>
-      <table class="table">
-        <thead>
-          <tr>
-            <th>URL</th>
-            <th>Santé</th>
-            <th>Enrôlé</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="r in results" :key="r.url">
-            <td class="mono">{{ r.url }}</td>
-            <td>
-              <span class="badge" :class="r.ok ? 'badge-ok' : 'badge-warn'">{{ r.ok ? 'OK' : 'KO' }}</span>
-              <span v-if="r.error" class="svc">{{ r.error }}</span>
-            </td>
-            <td>{{ r.enrolled ? 'oui' : 'non' }}</td>
-            <td>
-              <NuxtLink
-                v-if="r.ok && !r.enrolled"
-                class="btn btn-primary"
-                :to="{ path: '/flotte/onboarding', query: { agent_base_url: r.url } }"
-              >
-                Onboarder
-              </NuxtLink>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <UfDataTable
+        storage-key="discover-results"
+        aria-label="Résultats discover"
+        :columns="discoverCols"
+        :rows="results"
+        row-key="url"
+      >
+        <template #cell-url="{ row }">
+          <span class="mono">{{ row.url }}</span>
+        </template>
+        <template #cell-ok="{ row }">
+          <span class="badge" :class="row.ok ? 'badge-ok' : 'badge-warn'">{{ row.ok ? 'OK' : 'KO' }}</span>
+          <span v-if="row.error" class="svc">{{ row.error }}</span>
+        </template>
+        <template #cell-enrolled="{ row }">{{ row.enrolled ? 'oui' : 'non' }}</template>
+        <template #cell-actions="{ row }">
+          <NuxtLink
+            v-if="row.ok && !row.enrolled"
+            class="btn btn-primary"
+            :to="{ path: '/flotte/onboarding', query: { agent_base_url: row.url } }"
+          >
+            Onboarder
+          </NuxtLink>
+        </template>
+      </UfDataTable>
     </section>
   </div>
 </template>
 
 <script setup lang="ts">
+import type { UfColumn } from '~/types/table'
+
 const { api } = useApi()
 const cidr = ref('')
 const port = ref(9100)
@@ -72,6 +70,13 @@ const results = ref<any[]>([])
 const note = ref('')
 const error = ref('')
 const busy = ref(false)
+
+const discoverCols: UfColumn[] = [
+  { key: 'url', label: 'URL', width: 280 },
+  { key: 'ok', label: 'Santé', width: 140, getValue: (r) => (r.ok ? 'OK' : `KO ${r.error || ''}`) },
+  { key: 'enrolled', label: 'Enrôlé', width: 90, getValue: (r) => (r.enrolled ? 'oui' : 'non') },
+  { key: 'actions', label: '', filterable: false, width: 120 },
+]
 
 async function runDiscover() {
   busy.value = true
