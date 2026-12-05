@@ -5,9 +5,11 @@
 # labels on Uniflot services are applied.
 #
 # AWX Job Template playbook path: ansible/playbooks/deploy.yml
+# Role resolution (AWX looks under playbook_dir/roles first):
+#   ansible/playbooks/roles -> ../roles (symlink) + project ansible.cfg roles_path
 - name: Deploy Uniflot behind Traefik
   hosts: uniflot
   become: true
   gather_facts: true
   roles:
-    - role: uniflot
+    - role: "{{ playbook_dir }}/../roles/uniflot"
