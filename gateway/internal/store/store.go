@@ -82,11 +82,11 @@ func (s *Store) EnsureHost(ctx context.Context, name string) (Host, bool, error)
 		RETURNING id, name, COALESCE(agent_base_url, ''), COALESCE(agent_token, ''), COALESCE(agent_tls_skip_verify, false),
 			COALESCE(agent_version, ''), COALESCE(agent_declared_capacity, 0), agent_heartbeat_at,
 			COALESCE(agent_last_error, ''), COALESCE(cpu_model, ''), COALESCE(cpu_cores, 0),
-			COALESCE(gpu_summary, ''), COALESCE(gpu_driver, ''), COALESCE(gpu_vram_mb, 0), inventory_updated_at, created_at
+			COALESCE(gpu_summary, ''), COALESCE(gpu_driver, ''), COALESCE(gpu_vram_mb, 0), COALESCE(gpu_vram_free_mb, 0), inventory_updated_at, created_at
 	`, id, name).Scan(
 		&h.ID, &h.Name, &h.AgentBaseURL, &h.AgentToken, &h.AgentTLSSkipVerify,
 		&h.AgentVersion, &h.AgentDeclaredCapacity, &h.AgentHeartbeatAt, &h.AgentLastError,
-		&h.CPUModel, &h.CPUCores, &h.GPUSummary, &h.GPUDriver, &h.GPUVRAMMB, &h.InventoryUpdatedAt, &h.CreatedAt,
+		&h.CPUModel, &h.CPUCores, &h.GPUSummary, &h.GPUDriver, &h.GPUVRAMMB, &h.GPUVRAMFreeMB, &h.InventoryUpdatedAt, &h.CreatedAt,
 	)
 	if err == nil {
 		return h, true, nil
@@ -118,10 +118,19 @@ func (s *Store) UpdateHostAgentSnapshot(ctx context.Context, hostID string, snap
 			gpu_summary = $8,
 			gpu_driver = $9,
 			gpu_vram_mb = $10,
-			inventory_updated_at = $11
+			gpu_vram_free_mb = $11,
+			inventory_updated_at = $12
 		WHERE id = $1
 	`, hostID, snap.Version, snap.DeclaredCapacity, snap.HeartbeatAt, snap.LastError,
-		snap.CPUModel, snap.CPUCores, snap.GPUSummary, snap.GPUDriver, snap.GPUVRAMMB, snap.InventoryUpdatedAt)
+		snap.CPUModel, snap.CPUCores, snap.GPUSummary, snap.GPUDriver, snap.GPUVRAMMB, snap.GPUVRAMFreeMB, snap.InventoryUpdatedAt)
+	return err
+}
+
+// UpdateHostVRAM sets synthetic or observed GPU memory for routing scores (demo / admin).
+func (s *Store) UpdateHostVRAM(ctx context.Context, hostID string, totalMB, freeMB int) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE hosts SET gpu_vram_mb = $2, gpu_vram_free_mb = $3, inventory_updated_at = NOW() WHERE id = $1
+	`, hostID, totalMB, freeMB)
 	return err
 }
 
@@ -131,12 +140,12 @@ func (s *Store) GetHostByName(ctx context.Context, name string) (Host, error) {
 		SELECT id, name, COALESCE(agent_base_url, ''), COALESCE(agent_token, ''), COALESCE(agent_tls_skip_verify, false),
 			COALESCE(agent_version, ''), COALESCE(agent_declared_capacity, 0), agent_heartbeat_at,
 			COALESCE(agent_last_error, ''), COALESCE(cpu_model, ''), COALESCE(cpu_cores, 0),
-			COALESCE(gpu_summary, ''), COALESCE(gpu_driver, ''), COALESCE(gpu_vram_mb, 0), inventory_updated_at, created_at
+			COALESCE(gpu_summary, ''), COALESCE(gpu_driver, ''), COALESCE(gpu_vram_mb, 0), COALESCE(gpu_vram_free_mb, 0), inventory_updated_at, created_at
 		FROM hosts WHERE name = $1
 	`, name).Scan(
 		&h.ID, &h.Name, &h.AgentBaseURL, &h.AgentToken, &h.AgentTLSSkipVerify,
 		&h.AgentVersion, &h.AgentDeclaredCapacity, &h.AgentHeartbeatAt, &h.AgentLastError,
-		&h.CPUModel, &h.CPUCores, &h.GPUSummary, &h.GPUDriver, &h.GPUVRAMMB, &h.InventoryUpdatedAt, &h.CreatedAt,
+		&h.CPUModel, &h.CPUCores, &h.GPUSummary, &h.GPUDriver, &h.GPUVRAMMB, &h.GPUVRAMFreeMB, &h.InventoryUpdatedAt, &h.CreatedAt,
 	)
 	return h, err
 }
@@ -260,7 +269,7 @@ func (s *Store) ListHosts(ctx context.Context) ([]Host, error) {
 		SELECT id, name, COALESCE(agent_base_url, ''), COALESCE(agent_token, ''), COALESCE(agent_tls_skip_verify, false),
 			COALESCE(agent_version, ''), COALESCE(agent_declared_capacity, 0), agent_heartbeat_at,
 			COALESCE(agent_last_error, ''), COALESCE(cpu_model, ''), COALESCE(cpu_cores, 0),
-			COALESCE(gpu_summary, ''), COALESCE(gpu_driver, ''), COALESCE(gpu_vram_mb, 0), inventory_updated_at, created_at
+			COALESCE(gpu_summary, ''), COALESCE(gpu_driver, ''), COALESCE(gpu_vram_mb, 0), COALESCE(gpu_vram_free_mb, 0), inventory_updated_at, created_at
 		FROM hosts ORDER BY name`)
 	if err != nil {
 		return nil, err
@@ -272,7 +281,7 @@ func (s *Store) ListHosts(ctx context.Context) ([]Host, error) {
 		if err := rows.Scan(
 			&h.ID, &h.Name, &h.AgentBaseURL, &h.AgentToken, &h.AgentTLSSkipVerify,
 			&h.AgentVersion, &h.AgentDeclaredCapacity, &h.AgentHeartbeatAt, &h.AgentLastError,
-			&h.CPUModel, &h.CPUCores, &h.GPUSummary, &h.GPUDriver, &h.GPUVRAMMB, &h.InventoryUpdatedAt, &h.CreatedAt,
+			&h.CPUModel, &h.CPUCores, &h.GPUSummary, &h.GPUDriver, &h.GPUVRAMMB, &h.GPUVRAMFreeMB, &h.InventoryUpdatedAt, &h.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -345,7 +354,7 @@ func (s *Store) GetServiceByHostAndName(ctx context.Context, hostName, serviceNa
 			h.id, h.name, COALESCE(h.agent_base_url, ''), COALESCE(h.agent_token, ''), COALESCE(h.agent_tls_skip_verify, false),
 			COALESCE(h.agent_version, ''), COALESCE(h.agent_declared_capacity, 0), h.agent_heartbeat_at,
 			COALESCE(h.agent_last_error, ''), COALESCE(h.cpu_model, ''), COALESCE(h.cpu_cores, 0),
-			COALESCE(h.gpu_summary, ''), COALESCE(h.gpu_driver, ''), COALESCE(h.gpu_vram_mb, 0), h.inventory_updated_at, h.created_at
+			COALESCE(h.gpu_summary, ''), COALESCE(h.gpu_driver, ''), COALESCE(h.gpu_vram_mb, 0), COALESCE(h.gpu_vram_free_mb, 0), h.inventory_updated_at, h.created_at
 		FROM services s
 		JOIN hosts h ON h.id = s.host_id
 		WHERE h.name = $1 AND s.name = $2
@@ -356,7 +365,7 @@ func (s *Store) GetServiceByHostAndName(ctx context.Context, hostName, serviceNa
 		&svc.SuspendedUntil, &svc.ConsecutiveFailures, &svc.MCPProtocolVersion, &svc.CreatedAt,
 		&host.ID, &host.Name, &host.AgentBaseURL, &host.AgentToken, &host.AgentTLSSkipVerify,
 		&host.AgentVersion, &host.AgentDeclaredCapacity, &host.AgentHeartbeatAt, &host.AgentLastError,
-		&host.CPUModel, &host.CPUCores, &host.GPUSummary, &host.GPUDriver, &host.GPUVRAMMB, &host.InventoryUpdatedAt, &host.CreatedAt,
+		&host.CPUModel, &host.CPUCores, &host.GPUSummary, &host.GPUDriver, &host.GPUVRAMMB, &host.GPUVRAMFreeMB, &host.InventoryUpdatedAt, &host.CreatedAt,
 	)
 	return svc, host, err
 }
@@ -490,14 +499,16 @@ func (s *Store) ListOperations(ctx context.Context, serviceID string, limit int)
 func (s *Store) GetFleetSettings(ctx context.Context) (FleetSettings, error) {
 	var fs FleetSettings
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, routing_policy, inventory_ttl_seconds, queue_wait_ms, queue_max, updated_at
+		SELECT id, routing_policy, inventory_ttl_seconds, queue_wait_ms, queue_max, COALESCE(sticky_enabled, true), COALESCE(sticky_ttl_seconds, 1800), updated_at
 		FROM fleet_settings WHERE id = 'default'
-	`).Scan(&fs.ID, &fs.RoutingPolicy, &fs.InventoryTTLSeconds, &fs.QueueWaitMs, &fs.QueueMax, &fs.UpdatedAt)
+	`).Scan(&fs.ID, &fs.RoutingPolicy, &fs.InventoryTTLSeconds, &fs.QueueWaitMs, &fs.QueueMax, &fs.StickyEnabled, &fs.StickyTTLSeconds, &fs.UpdatedAt)
 	if err != nil {
 		return FleetSettings{
 			ID:                  "default",
 			RoutingPolicy:       PolicyMinLoad,
 			InventoryTTLSeconds: DefaultInventoryTTLSeconds,
+			StickyEnabled:       true,
+			StickyTTLSeconds:    1800,
 		}, err
 	}
 	return fs, nil
@@ -510,17 +521,22 @@ func (s *Store) UpdateFleetSettings(ctx context.Context, fs FleetSettings) (Flee
 	if fs.InventoryTTLSeconds <= 0 {
 		fs.InventoryTTLSeconds = DefaultInventoryTTLSeconds
 	}
+	if fs.StickyTTLSeconds <= 0 {
+		fs.StickyTTLSeconds = 1800
+	}
 	err := s.pool.QueryRow(ctx, `
 		UPDATE fleet_settings SET
 			routing_policy = $1,
 			inventory_ttl_seconds = $2,
 			queue_wait_ms = $3,
 			queue_max = $4,
+			sticky_enabled = $5,
+			sticky_ttl_seconds = $6,
 			updated_at = NOW()
 		WHERE id = 'default'
-		RETURNING id, routing_policy, inventory_ttl_seconds, queue_wait_ms, queue_max, updated_at
-	`, fs.RoutingPolicy, fs.InventoryTTLSeconds, fs.QueueWaitMs, fs.QueueMax).Scan(
-		&fs.ID, &fs.RoutingPolicy, &fs.InventoryTTLSeconds, &fs.QueueWaitMs, &fs.QueueMax, &fs.UpdatedAt,
+		RETURNING id, routing_policy, inventory_ttl_seconds, queue_wait_ms, queue_max, sticky_enabled, sticky_ttl_seconds, updated_at
+	`, fs.RoutingPolicy, fs.InventoryTTLSeconds, fs.QueueWaitMs, fs.QueueMax, fs.StickyEnabled, fs.StickyTTLSeconds).Scan(
+		&fs.ID, &fs.RoutingPolicy, &fs.InventoryTTLSeconds, &fs.QueueWaitMs, &fs.QueueMax, &fs.StickyEnabled, &fs.StickyTTLSeconds, &fs.UpdatedAt,
 	)
 	return fs, err
 }

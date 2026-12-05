@@ -227,6 +227,7 @@ func (s *SyncLoop) syncHosts(ctx context.Context, hosts []store.Host) {
 				GPUSummary:         host.GPUSummary,
 				GPUDriver:          host.GPUDriver,
 				GPUVRAMMB:          host.GPUVRAMMB,
+				GPUVRAMFreeMB:      host.GPUVRAMFreeMB,
 				InventoryUpdatedAt: host.InventoryUpdatedAt,
 			})
 			if syncErr != nil {
@@ -257,6 +258,7 @@ func (s *SyncLoop) syncHosts(ctx context.Context, hosts []store.Host) {
 			GPUSummary:         info.Hardware.GPUSummary,
 			GPUDriver:          info.Hardware.GPUDriver,
 			GPUVRAMMB:          info.Hardware.GPUVRAMMBTotal,
+			GPUVRAMFreeMB:      info.Hardware.GPUVRAMMBFree,
 			InventoryUpdatedAt: &invAt,
 		}); err != nil {
 			log.Printf("host agent snapshot %s: %v", host.Name, err)

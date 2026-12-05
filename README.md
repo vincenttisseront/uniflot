@@ -12,6 +12,7 @@ Passerelle et console d’exploitation pour une flotte Ollama / LLM / MCP.
 - **Lot 8** : inventaire matériel via host-agent, heartbeat/version/capacité par hôte, wizard onboarding + test de connectivité.
 - **Lot 9** : catalogue MCP flotte unifié `/mcp`, audit des `tools/call` (args redactés) et circuit breaker MCP par backend.
 - **Lot 10** : restrictions fines sur clés clientes (modèles, services/tools MCP, IPs, fenêtres UTC) + mapping groupes OIDC vers rôles console.
+- **Lot 11** : sticky KV-cache (`X-Uniflot-Session`) + routage `vram_load` (score charge + VRAM libre).
 
 ## Démarrage démo (sans GPU)
 
@@ -105,6 +106,14 @@ cd console && pnpm run build
 
 Vérifie dans **Applications** la création/édition d’une clé avec IPs/CIDR, fenêtres UTC, services/tools MCP, puis le bloc **Mapping groupes SSO → rôles console**. Côté API, les refus `ip_forbidden` / `schedule_forbidden` apparaissent dans `/api/admin/refusals`.
 
+Lot 11 (sticky KV-cache + routage VRAM) :
+
+```bash
+bash scripts/demo-lot11.sh
+```
+
+Active `vram_load` + sticky, vérifie `X-Uniflot-Session` / `X-Uniflot-Sticky` (`new` → `hit` → `miss` après drain), l’événement timeline `fleet_sticky_failover`, et la préférence du nœud à VRAM libre la plus haute.
+
 ## Tests automatisés
 
 ```bash
@@ -121,6 +130,6 @@ Docs : `docs/webui.md`, `docs/compatibility.md`, `docs/host-agent.md`, `docs/lot
 - `host-agent/` — binaire `uniflot-host-agent` (API restreinte sur l’hôte)
 - `console/` — Nuxt 4.6.4
 - `fake-ollama/`, `fake-mcp/`
-- Migrations `001`…`010_lot10`
+- Migrations `001`…`011_lot11`
 
 Limite V1 : une instance gateway ; compteurs / quotas / drainage en mémoire processus.

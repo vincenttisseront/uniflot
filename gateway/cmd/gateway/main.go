@@ -51,10 +51,27 @@ func main() {
 		QueueWait: time.Duration(settings.QueueWaitMs) * time.Millisecond,
 		QueueMax:  settings.QueueMax,
 	})
-	sel := &router.Selector{Store: st, Fleet: fleet, Policy: st}
+	stickyTTL := time.Duration(settings.StickyTTLSeconds) * time.Second
+	if stickyTTL <= 0 {
+		stickyTTL = 30 * time.Minute
+	}
+	sticky := router.NewStickyStore(settings.StickyEnabled, stickyTTL)
+	sel := &router.Selector{Store: st, Fleet: fleet, Policy: st, Hosts: st, Sticky: sticky}
 	proxy := router.NewProxy(sel)
 	recordFleet := func(ev store.AuditEvent) {
 		_, _ = st.AddAuditEvent(context.Background(), ev)
+	}
+	sel.OnStickyFailover = func(sessionID, publicModel, fromService, toService string) {
+		recordFleet(store.AuditEvent{
+			Actor:         "router",
+			Role:          "system",
+			Action:        "fleet_sticky_failover",
+			TargetType:    "service",
+			TargetID:      toService,
+			Result:        "remapped",
+			Detail:        "model=" + publicModel + " from=" + fromService + " to=" + toService + " session=" + sessionID,
+			CorrelationID: sessionID,
+		})
 	}
 	traffic := router.NewTraffic(st)
 	traffic.OnFleetEvent = recordFleet
@@ -303,9 +320,9 @@ func withCORS(origin string, next http.Handler) http.Handler {
 		if o != "" {
 			w.Header().Set("Access-Control-Allow-Origin", o)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Uniflot-Session")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary")
+			w.Header().Set("Access-Control-Expose-Headers", "X-Uniflot-Service, X-Uniflot-Request, X-Uniflot-Host, X-Uniflot-Admission, X-Uniflot-Desired, X-Uniflot-Canary, X-Uniflot-Session, X-Uniflot-Sticky")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

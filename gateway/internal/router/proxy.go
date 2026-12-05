@@ -34,6 +34,11 @@ func NewProxy(sel *Selector) *Proxy {
 
 // WriteOpsHeaders exposes routing + admission for console chat banner (CORS must expose them).
 func (p *Proxy) WriteOpsHeaders(w http.ResponseWriter, ctx context.Context, svc store.Service, requestID string) {
+	p.WriteOpsHeadersSticky(w, ctx, svc, requestID, StickyOutcome{})
+}
+
+// WriteOpsHeadersSticky adds session affinity headers when sticky routing is used.
+func (p *Proxy) WriteOpsHeadersSticky(w http.ResponseWriter, ctx context.Context, svc store.Service, requestID string, sticky StickyOutcome) {
 	w.Header().Set("X-Uniflot-Service", svc.ID)
 	if requestID != "" {
 		w.Header().Set("X-Uniflot-Request", requestID)
@@ -57,6 +62,12 @@ func (p *Proxy) WriteOpsHeaders(w http.ResponseWriter, ctx context.Context, svc 
 		w.Header().Set("X-Uniflot-Host", hostName)
 	}
 	w.Header().Set("X-Uniflot-Desired", string(desired))
+	if sticky.SessionID != "" {
+		w.Header().Set("X-Uniflot-Session", sticky.SessionID)
+	}
+	if sticky.Status != "" {
+		w.Header().Set("X-Uniflot-Sticky", sticky.Status)
+	}
 }
 
 // RecordFailoverIfNeeded emits fleet_failover when peers are draining/closed for the same model.
@@ -124,7 +135,8 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	}
 
 	rights := rightsFromRequest(r)
-	req, cand, canaryHit, err := p.acquirePrimary(r.Context(), meta.Model, rights)
+	sessionID := r.Header.Get("X-Uniflot-Session")
+	req, cand, canaryHit, sticky, err := p.acquirePrimary(r.Context(), meta.Model, rights, sessionID)
 	if err != nil {
 		writeRouteError(w, err)
 		return
@@ -170,7 +182,7 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 		}
 	}
 	p.RecordFailoverIfNeeded(r.Context(), meta.Model, svc.ID, req.ID)
-	p.WriteOpsHeaders(w, r.Context(), svc, req.ID)
+	p.WriteOpsHeadersSticky(w, r.Context(), svc, req.ID, sticky)
 	if canaryHit {
 		w.Header().Set("X-Uniflot-Canary", "1")
 	}
@@ -197,12 +209,14 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	}
 }
 
-func (p *Proxy) acquirePrimary(ctx context.Context, publicModel string, rights ClientRights) (*LiveRequest, Candidate, bool, error) {
+func (p *Proxy) acquirePrimary(ctx context.Context, publicModel string, rights ClientRights, sessionID string) (*LiveRequest, Candidate, bool, StickyOutcome, error) {
 	if p.Traffic != nil {
 		if cand, hit, _, err := p.Traffic.MaybeCanary(ctx, publicModel); err == nil && hit {
 			req, err := p.Selector.AcquireCandidate(ctx, publicModel, cand)
 			if err == nil {
-				return req, cand, true, nil
+				// Canary path skips sticky bind so baseline KV affinity stays intact.
+				out := StickyOutcome{SessionID: NormalizeSessionID(sessionID), Status: StickyDisabled, ServiceID: cand.Service.ID}
+				return req, cand, true, out, nil
 			}
 			// Fall back to baseline if canary seat unavailable.
 			log.Printf("canary acquire failed model=%s: %v", publicModel, err)
@@ -210,8 +224,8 @@ func (p *Proxy) acquirePrimary(ctx context.Context, publicModel string, rights C
 			log.Printf("canary lookup: %v", err)
 		}
 	}
-	req, cand, err := p.Selector.AcquireForModelRights(ctx, publicModel, rights)
-	return req, cand, false, err
+	req, cand, sticky, err := p.Selector.AcquireForModelRightsSticky(ctx, publicModel, rights, sessionID)
+	return req, cand, false, sticky, err
 }
 
 func (p *Proxy) recordCanaryOutcome(ctx context.Context, publicModel string, canaryHit bool, cand Candidate, corrID string, status, latencyMs int, errMsg string) {

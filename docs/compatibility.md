@@ -47,6 +47,15 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 | Drain timeout | Phase `timed_out` ; **pas** d’arrêt forcé |
 | Commande agent OK | Phase `completed` ≠ admission trafic (rotation manuelle après santé) |
 
+## Routage perf (lot 11)
+
+| Mécanisme | Détail | Statut |
+|---|---|---|
+| Sticky KV-cache | Header `X-Uniflot-Session` in/out ; `X-Uniflot-Sticky` = `new`/`hit`/`miss`/`disabled` ; TTL via `fleet_settings.sticky_*` | Testé lot 11 |
+| Politique `vram_load` | Score `0.55×load + 0.45×(1−freeVRAM)` ; fallback charge si pas de GPU | Testé lot 11 |
+| Tie-break `min_load` | À charge égale, préfère plus de VRAM libre | Testé lot 11 |
+| Timeline | `fleet_sticky_failover` quand l’affinité est remappée | Testé lot 11 |
+
 ## Codes d’erreur routage
 
 | Situation | HTTP | `kind` / corps |

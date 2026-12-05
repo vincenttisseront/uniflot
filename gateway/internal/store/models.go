@@ -33,6 +33,7 @@ const (
 	PolicyMinLoad  RoutingPolicy = "min_load"
 	PolicyPriority RoutingPolicy = "priority"
 	PolicyWeighted RoutingPolicy = "weighted"
+	PolicyVRAMLoad RoutingPolicy = "vram_load"
 )
 
 type KeyScope string
@@ -74,6 +75,7 @@ type Host struct {
 	GPUSummary            string     `json:"gpu_summary,omitempty"`
 	GPUDriver             string     `json:"gpu_driver,omitempty"`
 	GPUVRAMMB             int        `json:"gpu_vram_mb,omitempty"`
+	GPUVRAMFreeMB         int        `json:"gpu_vram_free_mb,omitempty"`
 	InventoryUpdatedAt    *time.Time `json:"inventory_updated_at,omitempty"`
 	CreatedAt             time.Time  `json:"created_at"`
 }
@@ -88,6 +90,7 @@ type HostAgentSnapshot struct {
 	GPUSummary         string
 	GPUDriver          string
 	GPUVRAMMB          int
+	GPUVRAMFreeMB      int
 	InventoryUpdatedAt *time.Time
 }
 
@@ -158,6 +161,8 @@ type FleetSettings struct {
 	InventoryTTLSeconds int           `json:"inventory_ttl_seconds"`
 	QueueWaitMs         int           `json:"queue_wait_ms"`
 	QueueMax            int           `json:"queue_max"`
+	StickyEnabled       bool          `json:"sticky_enabled"`
+	StickyTTLSeconds    int           `json:"sticky_ttl_seconds"`
 	UpdatedAt           time.Time     `json:"updated_at"`
 }
 

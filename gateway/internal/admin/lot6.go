@@ -31,6 +31,8 @@ func fleetActionLabel(action string) string {
 		return "Remise en rotation"
 	case FleetActionFailover:
 		return "Bascule"
+	case "fleet_sticky_failover":
+		return "Sticky remappé"
 	case FleetActionEnroll:
 		return "Enrôlement"
 	case FleetActionError:

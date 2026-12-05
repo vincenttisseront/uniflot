@@ -17,6 +17,7 @@
         <span v-if="opsBanner.node">Nœud : <strong>{{ opsBanner.node }}</strong></span>
         <span v-if="opsBanner.admission"> · Admission : {{ opsBanner.admission }}</span>
         <span v-if="opsBanner.desired"> · État désiré : {{ opsBanner.desired }}</span>
+        <span v-if="opsBanner.sticky"> · Sticky : {{ opsBanner.sticky }}</span>
       </div>
       <div v-if="opsBanner.hint" class="ops-hint">{{ opsBanner.hint }}</div>
       <ul v-if="opsBanner.maintenance.length" class="ops-maint">
@@ -86,17 +87,20 @@ let abort: AbortController | null = null
 const lastNode = ref('')
 const lastAdmission = ref('')
 const lastDesired = ref('')
+const lastSticky = ref('')
+const stickySession = ref('')
 const maintRows = ref<MaintRow[]>([])
 const bannerHint = ref('')
 
 const opsBanner = computed(() => {
   const warn = maintRows.value.length > 0
   return {
-    visible: !!(lastNode.value || warn || bannerHint.value),
+    visible: !!(lastNode.value || warn || bannerHint.value || lastSticky.value),
     warn,
     node: lastNode.value,
     admission: lastAdmission.value,
     desired: lastDesired.value,
+    sticky: lastSticky.value,
     hint: bannerHint.value,
     maintenance: maintRows.value,
   }
@@ -151,6 +155,8 @@ function applyOpsHeaders(res: Response) {
   const service = res.headers.get('X-Uniflot-Service') || ''
   const admission = res.headers.get('X-Uniflot-Admission') || ''
   const desired = res.headers.get('X-Uniflot-Desired') || ''
+  const session = res.headers.get('X-Uniflot-Session') || ''
+  const sticky = res.headers.get('X-Uniflot-Sticky') || ''
   if (host || service) {
     lastNode.value = host && service ? `${host} · ${service}` : host || service
   }
@@ -168,6 +174,18 @@ function applyOpsHeaders(res: Response) {
       maintenance: 'Maintenance',
     }
     lastDesired.value = map[desired] || desired
+  }
+  if (session) {
+    stickySession.value = session
+  }
+  if (sticky) {
+    const map: Record<string, string> = {
+      new: 'nouvelle session',
+      hit: 'même nœud (KV-cache)',
+      miss: 'remappé',
+      disabled: 'désactivé',
+    }
+    lastSticky.value = map[sticky] || sticky
   }
 }
 
@@ -189,6 +207,7 @@ async function send() {
         Accept: 'text/event-stream, application/json',
         'Content-Type': 'application/json',
         ...(token.value ? { Authorization: `Bearer ${token.value}` } : {}),
+        ...(stickySession.value ? { 'X-Uniflot-Session': stickySession.value } : {}),
       },
       credentials: 'include',
       signal: abort.signal,

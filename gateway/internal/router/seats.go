@@ -295,6 +295,8 @@ type Candidate struct {
 	GroupActive  int
 	Weight       int
 	Priority     int
+	VRAMTotalMB  int
+	VRAMFreeMB   int
 }
 
 type AcquireOpts struct {
@@ -312,18 +314,23 @@ func (f *Fleet) AcquireWithPolicy(publicModel string, candidates []Candidate, po
 	if policy == "" {
 		policy = f.opts.Policy
 	}
-	return f.acquireLocked(publicModel, candidates, policy)
+	return f.acquireLocked(publicModel, candidates, policy, "")
 }
 
 // AcquireWait tries to acquire a seat, optionally waiting in a bounded queue.
 func (f *Fleet) AcquireWait(ctx context.Context, publicModel string, candidates []Candidate, policy store.RoutingPolicy) (*LiveRequest, error) {
+	return f.AcquireWaitPrefer(ctx, publicModel, candidates, policy, "")
+}
+
+// AcquireWaitPrefer is AcquireWait with an optional sticky/preferred service id.
+func (f *Fleet) AcquireWaitPrefer(ctx context.Context, publicModel string, candidates []Candidate, policy store.RoutingPolicy, preferServiceID string) (*LiveRequest, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if policy == "" {
 		policy = f.opts.Policy
 	}
 
-	req, err := f.acquireLocked(publicModel, candidates, policy)
+	req, err := f.acquireLocked(publicModel, candidates, policy, preferServiceID)
 	if err == nil || !errors.Is(err, ErrSaturated) || f.opts.QueueWait <= 0 {
 		return req, err
 	}
@@ -350,7 +357,7 @@ func (f *Fleet) AcquireWait(ctx context.Context, publicModel string, candidates 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		req, err := f.acquireLocked(publicModel, candidates, policy)
+		req, err := f.acquireLocked(publicModel, candidates, policy, preferServiceID)
 		if err == nil {
 			return req, nil
 		}
@@ -363,7 +370,7 @@ func (f *Fleet) AcquireWait(ctx context.Context, publicModel string, candidates 
 	}
 }
 
-func (f *Fleet) acquireLocked(publicModel string, candidates []Candidate, policy store.RoutingPolicy) (*LiveRequest, error) {
+func (f *Fleet) acquireLocked(publicModel string, candidates []Candidate, policy store.RoutingPolicy, preferServiceID string) (*LiveRequest, error) {
 	eligible := make([]Candidate, 0, len(candidates))
 	now := time.Now()
 	anyHealthyAdmitting := false
@@ -424,7 +431,7 @@ func (f *Fleet) acquireLocked(publicModel string, candidates []Candidate, policy
 		return nil, ErrNoReplica
 	}
 
-	best := pickCandidate(eligible, policy, f.opts.Rand)
+	best := pickCandidate(eligible, policy, f.opts.Rand, preferServiceID)
 	req := &LiveRequest{
 		ID:          "req_" + uuid.NewString(),
 		ServiceID:   best.Service.ID,
@@ -437,7 +444,14 @@ func (f *Fleet) acquireLocked(publicModel string, candidates []Candidate, policy
 	return req, nil
 }
 
-func pickCandidate(eligible []Candidate, policy store.RoutingPolicy, rng *rand.Rand) Candidate {
+func pickCandidate(eligible []Candidate, policy store.RoutingPolicy, rng *rand.Rand, preferServiceID string) Candidate {
+	if preferServiceID != "" {
+		for _, c := range eligible {
+			if c.Service.ID == preferServiceID {
+				return c
+			}
+		}
+	}
 	switch policy {
 	case store.PolicyPriority:
 		best := eligible[0]
@@ -445,9 +459,7 @@ func pickCandidate(eligible []Candidate, policy store.RoutingPolicy, rng *rand.R
 			if c.Priority < best.Priority { // lower number = higher priority
 				best = c
 			} else if c.Priority == best.Priority {
-				br := float64(best.Active) / float64(max(best.Capacity, 1))
-				cr := float64(c.Active) / float64(max(c.Capacity, 1))
-				if cr < br {
+				if betterVRAMLoad(c, best) {
 					best = c
 				}
 			}
@@ -469,7 +481,18 @@ func pickCandidate(eligible []Candidate, policy store.RoutingPolicy, rng *rand.R
 			}
 		}
 		return eligible[len(eligible)-1]
-	default: // min_load
+	case store.PolicyVRAMLoad:
+		best := eligible[0]
+		bestScore := vramLoadScore(best)
+		for _, c := range eligible[1:] {
+			score := vramLoadScore(c)
+			if score < bestScore {
+				best = c
+				bestScore = score
+			}
+		}
+		return best
+	default: // min_load — VRAM as tie-breaker when load ratios match
 		best := eligible[0]
 		bestRatio := float64(best.Active) / float64(max(best.Capacity, 1))
 		for _, c := range eligible[1:] {
@@ -477,10 +500,38 @@ func pickCandidate(eligible []Candidate, policy store.RoutingPolicy, rng *rand.R
 			if ratio < bestRatio {
 				best = c
 				bestRatio = ratio
+			} else if ratio == bestRatio && betterVRAMLoad(c, best) {
+				best = c
 			}
 		}
 		return best
 	}
+}
+
+// vramLoadScore combines seat load and free VRAM (lower is better).
+func vramLoadScore(c Candidate) float64 {
+	load := float64(c.Active) / float64(max(c.Capacity, 1))
+	freeRatio := freeVRAMRatio(c)
+	return 0.55*load + 0.45*(1-freeRatio)
+}
+
+func freeVRAMRatio(c Candidate) float64 {
+	if c.VRAMTotalMB > 0 {
+		free := c.VRAMFreeMB
+		if free < 0 {
+			free = 0
+		}
+		if free > c.VRAMTotalMB {
+			free = c.VRAMTotalMB
+		}
+		return float64(free) / float64(c.VRAMTotalMB)
+	}
+	// No GPU inventory: approximate free capacity from seat headroom.
+	return 1 - float64(c.Active)/float64(max(c.Capacity, 1))
+}
+
+func betterVRAMLoad(c, best Candidate) bool {
+	return vramLoadScore(c) < vramLoadScore(best)
 }
 
 func max(a, b int) int {

@@ -18,6 +18,9 @@
       <div>Requêtes en cours : <strong class="tabular">{{ data?.active_requests ?? '—' }}</strong></div>
       <div>File d’attente : <strong class="tabular">{{ data?.queue_depth ?? 0 }}</strong></div>
       <div>Politique de routage : <strong class="mono">{{ data?.routing_policy || '—' }}</strong></div>
+      <div>Sticky KV-cache : <strong>{{ data?.sticky_enabled ? 'oui' : 'non' }}</strong>
+        <span v-if="data?.sticky_ttl_seconds"> · TTL <span class="tabular">{{ data.sticky_ttl_seconds }}</span> s</span>
+      </div>
       <div>TTL inventaire : <strong class="tabular">{{ data?.inventory_ttl_seconds ?? '—' }}</strong> s</div>
       <div>GPU : {{ data?.gpu || 'non disponible' }}</div>
     </section>
