@@ -48,6 +48,45 @@ The role can install Docker Engine + Compose plugin (`uniflot_ensure_docker=true
 | **Limit** | optional host pattern |
 | **Verbosity** | 1 recommended for first runs |
 
+> **Role path:** the role lives in `ansible/roles/uniflot`. AWX resolves it via
+> `ansible/playbooks/roles` → symlink to `../roles`, the playbook’s
+> `{{ playbook_dir }}/../roles/uniflot` reference, and the repo-root `ansible.cfg`
+> (`roles_path = ansible/roles`). If you see `role 'uniflot' was not found`, pull
+> latest `main` and re-sync the AWX project.
+
+### Minimal Extra Variables (Job Template)
+
+**Secrets** (Credential / Vault — required):
+
+```yaml
+uniflot_postgres_password: "…"
+uniflot_session_secret: "…"          # long random
+```
+
+**Public** (Extra Variables / Survey — required when Traefik labels are on, default):
+
+```yaml
+uniflot_console_host: console.exemple.com
+uniflot_gateway_host: gateway.exemple.com
+uniflot_traefik_network: traefik      # must already exist on the host
+```
+
+**If OIDC is left enabled** (defaults: `uniflot_oidc_enabled=true`, `uniflot_oidc_mock=false`):
+
+```yaml
+uniflot_oidc_issuer: https://idp.exemple.com/realms/xxx
+uniflot_oidc_client_id: uniflot
+uniflot_oidc_client_secret: "…"      # via Credential, not Survey
+```
+
+**Or disable OIDC for a first lab deploy:**
+
+```yaml
+uniflot_oidc_enabled: false
+```
+
+Leave `uniflot_traefik_manage: false` (default). Everything else has role defaults.
+
 ### Suggested Survey questions
 
 Map survey answers to the same variable names (AWX Survey → Extra Variables).
