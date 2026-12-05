@@ -161,6 +161,18 @@ uniflot_health_delay: 5
 uniflot_health_gateway_path: /healthz
 uniflot_health_console_path: /
 
+# --- Post-deploy disk cleanup (end of playbook, after health) ---
+# Frees dangling/unused images & build cache left by repeated AWX deploys.
+# Never prunes volumes (Postgres). Images still used by running containers are kept.
+uniflot_docker_prune: true
+uniflot_docker_prune_containers: true   # stopped containers
+uniflot_docker_prune_images: true       # docker image prune -af (unused only)
+uniflot_docker_prune_build_cache: true
+uniflot_docker_prune_build_until: "168h"  # keep build cache younger than 7d; "" = all
+uniflot_docker_prune_networks: true     # unused networks only (Traefik/Uniflot stay)
+uniflot_docker_prune_configs: true      # *.bak / .env.* / compose.*.old under deploy root
+uniflot_docker_prune_config_age: "1d"   # only remove config backups older than this
+
 # --- Docker prerequisites ---
 uniflot_ensure_docker: true
 uniflot_docker_users:

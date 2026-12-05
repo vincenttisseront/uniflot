@@ -218,6 +218,7 @@ ansible-playbook playbooks/deploy.yml \
 4. Asserts the external Traefik Docker network exists.
 5. Renders `compose.deploy.yaml` + `.env` under `uniflot_deploy_root` (`/opt/uniflot`).
 6. `docker compose build` (or `pull`) then `up -d --remove-orphans`.
+7. After health checks: prune unused Docker images, stopped containers, old build cache, unused networks, and stale config backups under `/opt/uniflot` (`uniflot_docker_prune=true` by default — **never** prunes volumes / Postgres).
 7. Health-checks gateway `/healthz` and console `/` inside containers.
 
 Re-runs only recreate containers when templates change or `uniflot_force_recreate=true`.
@@ -261,6 +262,14 @@ Every variable is overridable. Types: `string`, `bool`, `int`, `list`.
 | `uniflot_compose_args` | string | `compose` | no | Subcommand (Compose V2 plugin) |
 | `uniflot_ensure_docker` | bool | `true` | no | Install/start Docker if missing |
 | `uniflot_docker_users` | list | `[ansible_user]` | no | Users added to `docker` group |
+| `uniflot_docker_prune` | bool | `true` | no | After health: prune unused images/containers/cache/networks + stale configs |
+| `uniflot_docker_prune_images` | bool | `true` | no | `docker image prune -af` (keeps images used by running containers) |
+| `uniflot_docker_prune_containers` | bool | `true` | no | `docker container prune -f` |
+| `uniflot_docker_prune_build_cache` | bool | `true` | no | `docker builder prune -af` |
+| `uniflot_docker_prune_build_until` | string | `168h` | no | Keep build cache younger than this; `""` = prune all unused cache |
+| `uniflot_docker_prune_networks` | bool | `true` | no | `docker network prune -f` (in-use Traefik/Uniflot networks kept) |
+| `uniflot_docker_prune_configs` | bool | `true` | no | Remove stale `*.bak` / `.env.*` / old compose backups under deploy root |
+| `uniflot_docker_prune_config_age` | string | `1d` | no | Only delete config backups older than this |
 
 ### Application / env (mirrors `compose.yaml` + `.env.example`)
 

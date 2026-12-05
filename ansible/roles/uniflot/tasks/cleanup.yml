@@ -1,0 +1,117 @@
+---
+# Post-deploy disk hygiene on the Docker host.
+# Runs AFTER health checks so the new stack is up and its images are in use
+# (docker prune never removes images/volumes still referenced by running containers).
+# Volumes are NEVER pruned here — that would wipe Postgres (use uniflot_reset_data).
+
+- name: Skip Docker disk cleanup when disabled
+  ansible.builtin.debug:
+    msg: "uniflot_docker_prune=false — skipping image/cache/config cleanup."
+  when: not (uniflot_docker_prune | bool)
+
+- name: Docker disk cleanup after successful deploy
+  when: uniflot_docker_prune | bool
+  block:
+    - name: Show Docker disk usage before prune
+      ansible.builtin.command:
+        argv: [docker, system, df]
+      register: uniflot_docker_df_before
+      changed_when: false
+      failed_when: false
+
+    - name: Publish Docker disk usage before prune
+      ansible.builtin.debug:
+        msg: "{{ uniflot_docker_df_before.stdout_lines | default([]) }}"
+
+    - name: Remove stopped containers (orphans from prior deploys)
+      ansible.builtin.command:
+        argv: [docker, container, prune, -f]
+      register: uniflot_prune_containers
+      changed_when: >-
+        'Total reclaimed space: 0B' not in (uniflot_prune_containers.stdout | default(''))
+      when: uniflot_docker_prune_containers | bool
+
+    - name: Remove unused Docker images (keeps images used by running containers)
+      ansible.builtin.command:
+        argv: [docker, image, prune, -af]
+      register: uniflot_prune_images
+      changed_when: >-
+        'Total reclaimed space: 0B' not in (uniflot_prune_images.stdout | default(''))
+      when: uniflot_docker_prune_images | bool
+
+    - name: Remove unused Docker build cache
+      ansible.builtin.command:
+        argv: "{{ _uniflot_builder_prune_argv }}"
+      vars:
+        _uniflot_builder_prune_argv: >-
+          {{ ['docker', 'builder', 'prune', '-af']
+             + (['--filter', 'until=' + (uniflot_docker_prune_build_until | string)]
+                if (uniflot_docker_prune_build_until | default('') | string | length) > 0
+                else []) }}
+      register: uniflot_prune_build
+      changed_when: >-
+        (uniflot_prune_build.stdout | default('') | length) > 0
+        and ('Total reclaimed space: 0B' not in (uniflot_prune_build.stdout | default('')))
+      when: uniflot_docker_prune_build_cache | bool
+      failed_when: false
+
+    - name: Remove unused Docker networks (in-use Traefik/Uniflot networks are kept)
+      ansible.builtin.command:
+        argv: [docker, network, prune, -f]
+      register: uniflot_prune_networks
+      changed_when: >-
+        'Deleted Networks:' in (uniflot_prune_networks.stdout | default(''))
+      when: uniflot_docker_prune_networks | bool
+
+    - name: Find stale rendered config backups under deploy root
+      ansible.builtin.find:
+        paths:
+          - "{{ uniflot_deploy_root }}"
+        patterns:
+          - "*.bak"
+          - "*.bak.*"
+          - "*~"
+          - "*.old"
+          - "*.rpmnew"
+          - "*.rpmsave"
+          - ".env.*"
+          - "compose.deploy.yaml.*"
+        excludes:
+          - "{{ uniflot_env_file }}"
+          - "{{ uniflot_compose_file }}"
+        file_type: file
+        recurse: false
+        age: "{{ uniflot_docker_prune_config_age }}"
+      register: uniflot_stale_configs
+      when: uniflot_docker_prune_configs | bool
+
+    - name: Delete stale config backups (keep live .env + compose)
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ uniflot_stale_configs.files | default([]) }}"
+      loop_control:
+        label: "{{ item.path }}"
+      when:
+        - uniflot_docker_prune_configs | bool
+        - (uniflot_stale_configs.files | default([]) | length) > 0
+
+    - name: Show Docker disk usage after prune
+      ansible.builtin.command:
+        argv: [docker, system, df]
+      register: uniflot_docker_df_after
+      changed_when: false
+      failed_when: false
+
+    - name: Publish Docker disk cleanup summary
+      ansible.builtin.debug:
+        msg:
+          containers: "{{ uniflot_prune_containers.stdout | default('skipped') }}"
+          images: "{{ uniflot_prune_images.stdout | default('skipped') }}"
+          build_cache: "{{ uniflot_prune_build.stdout | default('skipped') }}"
+          networks: "{{ uniflot_prune_networks.stdout | default('skipped') }}"
+          stale_configs_removed: "{{ uniflot_stale_configs.files | default([]) | map(attribute='path') | list }}"
+          df_after: "{{ uniflot_docker_df_after.stdout_lines | default([]) }}"
+          note: >-
+            Volumes are never pruned by this step (Postgres data preserved).
+            Use uniflot_reset_data=true only for intentional DB wipe.
