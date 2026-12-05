@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -41,6 +42,7 @@ type API struct {
 	Limiter      *quota.Limiter
 	SoftQuota    *auth.SoftQuotaHolder // lot 14 soft RPM
 	Webhooks     *webhooks.Dispatcher  // lot 17 fleet event webhooks
+	Heatmap      *router.LoadHeatmap   // lot 22 topology load heatmap
 	OnKeys       func()
 	OnFleetEvent func(store.AuditEvent) // optional hook (tests / dual sinks)
 }
@@ -238,32 +240,32 @@ func (a *API) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	settings, _ := a.Store.GetFleetSettings(r.Context())
 	writeJSON(w, map[string]any{
-		"environment":           a.EnvLabel,
-		"refreshed_at":          time.Now().UTC(),
-		"incidents":             incidents,
-		"capacity_used":         occupied,
-		"capacity_total":        capacity,
-		"active_requests":       len(active),
-		"queue_depth":           a.Fleet.QueueDepth(),
-		"gpu":                   fleetGPUSummary(hosts),
-		"routing_policy":        settings.RoutingPolicy,
-		"sticky_enabled":        settings.StickyEnabled,
-		"sticky_ttl_seconds":    settings.StickyTTLSeconds,
-		"warm_pool_enabled":         settings.WarmPoolEnabled,
-		"warm_pool_size":            settings.WarmPoolSize,
-		"context_mode":              settings.ContextMode,
-		"context_max_tokens":        settings.ContextMaxTokens,
-		"stream_coalesce_ms":        settings.StreamCoalesceMs,
-		"stream_write_timeout_ms":   settings.StreamWriteTimeoutMs,
-		"embed_batch_max":           settings.EmbedBatchMax,
-		"embed_batch_concurrency":   settings.EmbedBatchConcurrency,
-		"response_cache_enabled":    settings.ResponseCacheEnabled,
+		"environment":                a.EnvLabel,
+		"refreshed_at":               time.Now().UTC(),
+		"incidents":                  incidents,
+		"capacity_used":              occupied,
+		"capacity_total":             capacity,
+		"active_requests":            len(active),
+		"queue_depth":                a.Fleet.QueueDepth(),
+		"gpu":                        fleetGPUSummary(hosts),
+		"routing_policy":             settings.RoutingPolicy,
+		"sticky_enabled":             settings.StickyEnabled,
+		"sticky_ttl_seconds":         settings.StickyTTLSeconds,
+		"warm_pool_enabled":          settings.WarmPoolEnabled,
+		"warm_pool_size":             settings.WarmPoolSize,
+		"context_mode":               settings.ContextMode,
+		"context_max_tokens":         settings.ContextMaxTokens,
+		"stream_coalesce_ms":         settings.StreamCoalesceMs,
+		"stream_write_timeout_ms":    settings.StreamWriteTimeoutMs,
+		"embed_batch_max":            settings.EmbedBatchMax,
+		"embed_batch_concurrency":    settings.EmbedBatchConcurrency,
+		"response_cache_enabled":     settings.ResponseCacheEnabled,
 		"response_cache_ttl_seconds": settings.ResponseCacheTTLSeconds,
-		"soft_limits_enabled":       settings.SoftLimitsEnabled,
-		"priority_queue_enabled":    settings.PriorityQueueEnabled,
-		"metrics_enabled":           settings.MetricsEnabled,
-		"metrics_sample_size":       settings.MetricsSampleSize,
-		"inventory_ttl_seconds":     settings.InventoryTTLSeconds,
+		"soft_limits_enabled":        settings.SoftLimitsEnabled,
+		"priority_queue_enabled":     settings.PriorityQueueEnabled,
+		"metrics_enabled":            settings.MetricsEnabled,
+		"metrics_sample_size":        settings.MetricsSampleSize,
+		"inventory_ttl_seconds":      settings.InventoryTTLSeconds,
 	})
 }
 
@@ -292,7 +294,25 @@ func (a *API) handleFleet(w http.ResponseWriter, r *http.Request) {
 		hostByID[h.ID] = h
 	}
 
-	type row struct {
+	type hostRow struct {
+		ID                 string     `json:"id"`
+		Name               string     `json:"name"`
+		AgentConfigured    bool       `json:"agent_configured"`
+		AgentReachable     bool       `json:"agent_reachable"`
+		AgentStatusLabel   string     `json:"agent_status_label"`
+		AgentBaseURL       string     `json:"agent_base_url,omitempty"`
+		AgentVersion       string     `json:"agent_version,omitempty"`
+		DeclaredCapacity   int        `json:"declared_capacity"`
+		HeartbeatAt        *time.Time `json:"heartbeat_at,omitempty"`
+		InventoryUpdatedAt *time.Time `json:"inventory_updated_at,omitempty"`
+		CPU                string     `json:"cpu"`
+		GPU                string     `json:"gpu"`
+		Driver             string     `json:"driver"`
+		VRAMMB             int        `json:"vram_mb"`
+		VRAMFreeMB         int        `json:"vram_free_mb"`
+		LastError          string     `json:"last_error,omitempty"`
+	}
+	type serviceRow struct {
 		HostName       string               `json:"host_name"`
 		HostID         string               `json:"host_id"`
 		ServiceID      string               `json:"service_id"`
@@ -310,25 +330,15 @@ func (a *API) handleFleet(w http.ResponseWriter, r *http.Request) {
 		SuspendedUntil *time.Time           `json:"suspended_until,omitempty"`
 		GPU            string               `json:"gpu"`
 		HostAgent      map[string]any       `json:"host_agent"`
+		NodeState      string               `json:"node_state"`
+		NodeStateLabel string               `json:"node_state_label"`
+		VRAMMB         int                  `json:"vram_mb"`
+		VRAMFreeMB     int                  `json:"vram_free_mb"`
+		VRAMUsedRatio  float64              `json:"vram_used_ratio"`
+		StickySessions int                  `json:"sticky_sessions"`
+		IsCanary       bool                 `json:"is_canary"`
 	}
-	type hostRow struct {
-		ID                 string     `json:"id"`
-		Name               string     `json:"name"`
-		AgentConfigured    bool       `json:"agent_configured"`
-		AgentReachable     bool       `json:"agent_reachable"`
-		AgentStatusLabel   string     `json:"agent_status_label"`
-		AgentBaseURL       string     `json:"agent_base_url,omitempty"`
-		AgentVersion       string     `json:"agent_version,omitempty"`
-		DeclaredCapacity   int        `json:"declared_capacity"`
-		HeartbeatAt        *time.Time `json:"heartbeat_at,omitempty"`
-		InventoryUpdatedAt *time.Time `json:"inventory_updated_at,omitempty"`
-		CPU                string     `json:"cpu"`
-		GPU                string     `json:"gpu"`
-		Driver             string     `json:"driver"`
-		VRAMMB             int        `json:"vram_mb"`
-		LastError          string     `json:"last_error,omitempty"`
-	}
-	rows := make([]row, 0, len(services))
+	rows := make([]serviceRow, 0, len(services))
 	hostRows := make([]hostRow, 0, len(hosts))
 	for _, host := range hosts {
 		hostRows = append(hostRows, hostRow{
@@ -346,20 +356,39 @@ func (a *API) handleFleet(w http.ResponseWriter, r *http.Request) {
 			GPU:                hostGPU(host),
 			Driver:             host.GPUDriver,
 			VRAMMB:             host.GPUVRAMMB,
+			VRAMFreeMB:         host.GPUVRAMFreeMB,
 			LastError:          host.AgentLastError,
 		})
 	}
+	canaryTargets := a.listCanaryTargets(r.Context())
+	stickyBySvc := stickyCounts(a)
+	topoNodes := make([]topologyNode, 0, len(services))
 	for _, svc := range services {
 		hostName := ""
 		hostID := ""
+		host := store.Host{}
 		if svc.HostID != nil {
 			if h, ok := hostByID[*svc.HostID]; ok {
 				hostName = h.Name
 				hostID = h.ID
+				host = h
 			}
 		}
 		adm := a.Fleet.Admission(svc.ID)
-		rows = append(rows, row{
+		active := a.Fleet.ActiveCount(svc.ID)
+		cap := svc.Capacity
+		if cap < 1 {
+			cap = 1
+		}
+		load := float64(active) / float64(cap)
+		isCanary := canaryTargets[svc.ID]
+		state := SemanticNodeState(svc.Health, adm, svc.DesiredState, isCanary)
+		stickyN := stickyBySvc[svc.ID]
+		models := modelsBySvc[svc.ID]
+		if models == nil {
+			models = []string{}
+		}
+		rows = append(rows, serviceRow{
 			HostName:       hostName,
 			HostID:         hostID,
 			ServiceID:      svc.ID,
@@ -370,21 +399,66 @@ func (a *API) handleFleet(w http.ResponseWriter, r *http.Request) {
 			DesiredState:   svc.DesiredState,
 			Admission:      adm,
 			AdmissionLabel: admissionLabel(adm),
-			Active:         a.Fleet.ActiveCount(svc.ID),
+			Active:         active,
 			Capacity:       svc.Capacity,
-			Models:         modelsBySvc[svc.ID],
+			Models:         models,
 			LastProbeAt:    svc.LastProbeAt,
 			SuspendedUntil: svc.SuspendedUntil,
-			GPU:            hostGPU(hostByID[hostID]),
-			HostAgent:      hostAgentView(hostByID[hostID]),
+			GPU:            hostGPU(host),
+			HostAgent:      hostAgentView(host),
+			NodeState:      state,
+			NodeStateLabel: nodeStateLabel(state),
+			VRAMMB:         host.GPUVRAMMB,
+			VRAMFreeMB:     host.GPUVRAMFreeMB,
+			VRAMUsedRatio:  vramUsedRatio(host.GPUVRAMMB, host.GPUVRAMFreeMB),
+			StickySessions: stickyN,
+			IsCanary:       isCanary,
+		})
+		// Topology focuses on LLM nodes (skip MCP-only services without capacity seats).
+		if svc.Kind == "mcp" {
+			continue
+		}
+		label := hostName
+		if label == "" {
+			label = svc.Name
+		}
+		topoNodes = append(topoNodes, topologyNode{
+			ServiceID:      svc.ID,
+			HostName:       hostName,
+			ServiceName:    svc.Name,
+			Label:          label,
+			State:          state,
+			StateLabel:     nodeStateLabel(state),
+			Active:         active,
+			Capacity:       svc.Capacity,
+			Load:           load,
+			Models:         models,
+			VRAMMB:         host.GPUVRAMMB,
+			VRAMFreeMB:     host.GPUVRAMFreeMB,
+			VRAMUsedRatio:  vramUsedRatio(host.GPUVRAMMB, host.GPUVRAMFreeMB),
+			StickySessions: stickyN,
+			IsCanary:       isCanary,
 		})
 	}
+	sort.Slice(topoNodes, func(i, j int) bool {
+		if topoNodes[i].HostName == topoNodes[j].HostName {
+			return topoNodes[i].ServiceName < topoNodes[j].ServiceName
+		}
+		return topoNodes[i].HostName < topoNodes[j].HostName
+	})
+	a.sampleHeatmap(topoNodes)
 	writeJSON(w, map[string]any{
 		"environment":   a.EnvLabel,
 		"refreshed_at":  time.Now().UTC(),
 		"services":      rows,
 		"hosts":         hostRows,
 		"onboarding_ui": "/flotte/onboarding",
+		"topology": map[string]any{
+			"nodes":  topoNodes,
+			"links":  buildTopologyLinks(topoNodes),
+			"legend": legendPayload(),
+		},
+		"load_heatmap": a.heatmapPayload(),
 	})
 }
 
@@ -1185,21 +1259,21 @@ func (a *API) handleModels(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, map[string]any{
-		"environment":           a.EnvLabel,
-		"refreshed_at":          time.Now().UTC(),
-		"global_policy":         settings.RoutingPolicy,
-		"inventory_ttl_seconds": settings.InventoryTTLSeconds,
-		"inventory_ttl_note":    "En cas d’échec de synchronisation partiel, le dernier inventaire connu est conservé pendant ce TTL (secondes), sans vider les autres serveurs.",
-		"sticky_enabled":            settings.StickyEnabled,
-		"sticky_ttl_seconds":        settings.StickyTTLSeconds,
-		"warm_pool_enabled":         settings.WarmPoolEnabled,
-		"warm_pool_size":            settings.WarmPoolSize,
-		"warm_keep_alive":           settings.WarmKeepAlive,
-		"context_mode":              settings.ContextMode,
-		"context_max_tokens":        settings.ContextMaxTokens,
-		"stream_coalesce_ms":        settings.StreamCoalesceMs,
-		"stream_coalesce_max_bytes": settings.StreamCoalesceMaxBytes,
-		"stream_write_timeout_ms":   settings.StreamWriteTimeoutMs,
+		"environment":                a.EnvLabel,
+		"refreshed_at":               time.Now().UTC(),
+		"global_policy":              settings.RoutingPolicy,
+		"inventory_ttl_seconds":      settings.InventoryTTLSeconds,
+		"inventory_ttl_note":         "En cas d’échec de synchronisation partiel, le dernier inventaire connu est conservé pendant ce TTL (secondes), sans vider les autres serveurs.",
+		"sticky_enabled":             settings.StickyEnabled,
+		"sticky_ttl_seconds":         settings.StickyTTLSeconds,
+		"warm_pool_enabled":          settings.WarmPoolEnabled,
+		"warm_pool_size":             settings.WarmPoolSize,
+		"warm_keep_alive":            settings.WarmKeepAlive,
+		"context_mode":               settings.ContextMode,
+		"context_max_tokens":         settings.ContextMaxTokens,
+		"stream_coalesce_ms":         settings.StreamCoalesceMs,
+		"stream_coalesce_max_bytes":  settings.StreamCoalesceMaxBytes,
+		"stream_write_timeout_ms":    settings.StreamWriteTimeoutMs,
 		"embed_batch_max":            settings.EmbedBatchMax,
 		"embed_batch_concurrency":    settings.EmbedBatchConcurrency,
 		"response_cache_enabled":     settings.ResponseCacheEnabled,
@@ -1277,20 +1351,20 @@ func (a *API) handleRouting(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var patch struct {
-			RoutingPolicy       string  `json:"routing_policy"`
-			InventoryTTLSeconds int     `json:"inventory_ttl_seconds"`
-			QueueWaitMs         int     `json:"queue_wait_ms"`
-			QueueMax            int     `json:"queue_max"`
-			StickyEnabled       *bool   `json:"sticky_enabled"`
-			StickyTTLSeconds    *int    `json:"sticky_ttl_seconds"`
-			WarmPoolEnabled        *bool   `json:"warm_pool_enabled"`
-			WarmPoolSize           *int    `json:"warm_pool_size"`
-			WarmKeepAlive          *string `json:"warm_keep_alive"`
-			ContextMode            *string `json:"context_mode"`
-			ContextMaxTokens       *int    `json:"context_max_tokens"`
-			StreamCoalesceMs       *int    `json:"stream_coalesce_ms"`
-			StreamCoalesceMaxBytes *int    `json:"stream_coalesce_max_bytes"`
-			StreamWriteTimeoutMs   *int    `json:"stream_write_timeout_ms"`
+			RoutingPolicy           string  `json:"routing_policy"`
+			InventoryTTLSeconds     int     `json:"inventory_ttl_seconds"`
+			QueueWaitMs             int     `json:"queue_wait_ms"`
+			QueueMax                int     `json:"queue_max"`
+			StickyEnabled           *bool   `json:"sticky_enabled"`
+			StickyTTLSeconds        *int    `json:"sticky_ttl_seconds"`
+			WarmPoolEnabled         *bool   `json:"warm_pool_enabled"`
+			WarmPoolSize            *int    `json:"warm_pool_size"`
+			WarmKeepAlive           *string `json:"warm_keep_alive"`
+			ContextMode             *string `json:"context_mode"`
+			ContextMaxTokens        *int    `json:"context_max_tokens"`
+			StreamCoalesceMs        *int    `json:"stream_coalesce_ms"`
+			StreamCoalesceMaxBytes  *int    `json:"stream_coalesce_max_bytes"`
+			StreamWriteTimeoutMs    *int    `json:"stream_write_timeout_ms"`
 			EmbedBatchMax           *int    `json:"embed_batch_max"`
 			EmbedBatchConcurrency   *int    `json:"embed_batch_concurrency"`
 			ResponseCacheEnabled    *bool   `json:"response_cache_enabled"`
@@ -1814,6 +1888,7 @@ func hostAgentView(host store.Host) map[string]any {
 		"gpu":                  hostGPU(host),
 		"gpu_driver":           host.GPUDriver,
 		"gpu_vram_mb":          host.GPUVRAMMB,
+		"gpu_vram_free_mb":     host.GPUVRAMFreeMB,
 		"last_error":           host.AgentLastError,
 	}
 }
