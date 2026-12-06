@@ -288,6 +288,10 @@
           Attente healthz… essai {{ healthzPoll.tries }}
           <span v-if="healthzPoll.ok" class="ok"> — agent joignable, passage au Test</span>
         </p>
+        <p v-if="healthzPoll.active && healthzPoll.lastError" class="error-box" role="status">
+          Dernier échec (depuis la passerelle) : {{ healthzPoll.lastError }}
+          <span class="hint"> — URL attendue <code class="mono">http://&lt;ip-hôte&gt;:9100</code> (pas Ollama :11434/:11443). Firewall : Uniflot → hôte:9100.</span>
+        </p>
         <details class="drawer">
           <summary>SSH bootstrap (bastion)</summary>
           <textarea v-if="recipe.ssh_bootstrap" class="code" readonly :value="recipe.ssh_bootstrap" rows="6" />
@@ -501,7 +505,7 @@ const success = ref('')
 const recipe = ref<any>(null)
 const testResult = ref<any>(null)
 const enrolled = ref(false)
-const healthzPoll = reactive({ active: false, tries: 0, ok: false })
+const healthzPoll = reactive({ active: false, tries: 0, ok: false, lastError: '' })
 let healthzTimer: ReturnType<typeof setInterval> | null = null
 
 const canBootstrap = computed(() => !!(form.value.agent_base_url.trim() && (form.value.host_name.trim() || probe.value)))
@@ -519,6 +523,7 @@ function startHealthzPoll() {
   healthzPoll.active = true
   healthzPoll.tries = 0
   healthzPoll.ok = false
+  healthzPoll.lastError = ''
   healthzTimer = setInterval(async () => {
     healthzPoll.tries += 1
     try {
@@ -533,13 +538,16 @@ function startHealthzPoll() {
       })
       if (p?.healthz_ok || p?.ok) {
         healthzPoll.ok = true
+        healthzPoll.lastError = ''
         probe.value = p
         stopHealthzPoll()
         toast.success('Agent joignable', 'Passage au Test')
         goTest()
+      } else {
+        healthzPoll.lastError = p?.error || p?.note || 'healthz KO depuis la passerelle'
       }
-    } catch {
-      /* keep polling */
+    } catch (e: any) {
+      healthzPoll.lastError = e?.message || 'probe en erreur'
     }
     if (healthzPoll.tries >= 40) stopHealthzPoll()
   }, 3000)

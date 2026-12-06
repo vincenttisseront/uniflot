@@ -15,7 +15,20 @@ Agent local minimal pour le **pilotage de services déclarés** sur l’hôte. C
 cd host-agent
 go build -o uniflot-host-agent ./cmd/uniflot-host-agent
 sudo install -m 0755 uniflot-host-agent /usr/local/bin/uniflot-host-agent
+sudo cp contrib/uniflot-host-agent.service /etc/systemd/system/uniflot-host-agent.service
 ```
+
+Le one-liner console écrit la config **et** l’unité systemd, puis installe le binaire s’il manque (téléchargement release GitHub `host-agent-v*`, ou `UNIFLOT_HOST_AGENT_BIN`, ou `git clone` + `go build`).
+
+Sans Go sur l’hôte :
+
+```bash
+ARCH=$(uname -m); case "$ARCH" in x86_64) A=amd64;; aarch64|arm64) A=arm64;; *) echo unsupported; exit 1;; esac
+curl -fsSL -o /tmp/uniflot-host-agent "https://github.com/vincenttisseront/uniflot/releases/download/host-agent-v0.9.0/uniflot-host-agent-linux-${A}"
+sudo install -m 0755 /tmp/uniflot-host-agent /usr/local/bin/uniflot-host-agent
+```
+
+Le port **9100** est celui de l’agent Uniflot, pas Ollama (souvent 11434). Ouvre-le sur le firewall **uniquement** depuis la passerelle Uniflot (pas besoin d’exposer Ollama publiquement pour le pilotage agent).
 
 ## Config
 

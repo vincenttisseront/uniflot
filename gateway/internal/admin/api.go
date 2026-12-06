@@ -1156,9 +1156,9 @@ func (a *API) handleHostOnboarding(w http.ResponseWriter, r *http.Request) {
 		"save_note":              "La configuration agent est enregistrée côté console ; le test de connectivité reste à lancer après installation.",
 		"real_host_gap":          "La recette UNI-8 sur un vrai hôte Ubuntu reste bloquée séparément : ce wizard couvre le bootstrap, l’inventaire et la validation de connectivité.",
 		"next_steps": []string{
-			"Installer le binaire uniflot-host-agent sur l’hôte Ubuntu ciblé (one-liner ou ssh_bootstrap)",
-			"Créer " + configPath + " avec le service " + body.ServiceName,
-			"Démarrer le service systemd uniflot-host-agent",
+			"Exécuter le one-liner (écrit config + unité systemd + installe le binaire si absent, puis démarre le service)",
+			"Sans Go sur l’hôte : préposer le binaire via UNIFLOT_HOST_AGENT_BIN=/chemin/uniflot-host-agent",
+			"Vérifier curl http://127.0.0.1:9100/healthz sur l’hôte (port agent ≠ Ollama)",
 			"Revenir dans la console puis lancer “Tester la connectivité” (détecte services + fingerprint + GPU)",
 		},
 	})
@@ -2046,7 +2046,11 @@ func connectivityCurl(baseURL, token string, tlsSkip bool) string {
 }
 
 func hostInstallOneLiner(hostName, token, serviceName, systemdUnit string, declaredCapacity int) string {
-	return fmt.Sprintf(`UNIFLOT_AGENT_TOKEN='%s' UNIFLOT_AGENT_DECLARED_CAPACITY='%d' bash -lc 'sudo install -d -m 0755 /etc/uniflot && cat <<EOF | sudo tee /etc/uniflot/host-agent.yaml >/dev/null
+	// Writes config + systemd unit, then installs the binary if missing
+	// (UNIFLOT_HOST_AGENT_BIN path, or clone+go build). Does not touch Ollama.
+	return fmt.Sprintf(`UNIFLOT_AGENT_TOKEN='%s' UNIFLOT_AGENT_DECLARED_CAPACITY='%d' bash -lc 'set -euo pipefail
+sudo install -d -m 0755 /etc/uniflot /usr/local/bin
+cat <<EOF | sudo tee /etc/uniflot/host-agent.yaml >/dev/null
 listen: "0.0.0.0:9100"
 token: "%s"
 declared_capacity: %d
@@ -2059,9 +2063,47 @@ services:
     backend: systemd
     unit: %s
 EOF
+cat <<UNIFLOT_UNIT | sudo tee /etc/systemd/system/uniflot-host-agent.service >/dev/null
+[Unit]
+Description=Uniflot host agent (pilotage local restreint)
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/uniflot/host-agent.env
+ExecStart=/usr/local/bin/uniflot-host-agent -config /etc/uniflot/host-agent.yaml
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+UNIFLOT_UNIT
+if [ ! -x /usr/local/bin/uniflot-host-agent ]; then
+  if [ -n "${UNIFLOT_HOST_AGENT_BIN:-}" ] && [ -f "${UNIFLOT_HOST_AGENT_BIN}" ]; then
+    sudo install -m 0755 "${UNIFLOT_HOST_AGENT_BIN}" /usr/local/bin/uniflot-host-agent
+  else
+    ARCH=$(uname -m)
+    case "$ARCH" in x86_64) A=amd64;; aarch64|arm64) A=arm64;; *) A="";; esac
+    REL="${UNIFLOT_HOST_AGENT_RELEASE:-host-agent-v0.9.0}"
+    if [ -n "$A" ] && command -v curl >/dev/null 2>&1; then
+      curl -fsSL -o /tmp/uniflot-host-agent "https://github.com/vincenttisseront/uniflot/releases/download/${REL}/uniflot-host-agent-linux-${A}"
+      sudo install -m 0755 /tmp/uniflot-host-agent /usr/local/bin/uniflot-host-agent
+      rm -f /tmp/uniflot-host-agent
+    elif command -v go >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
+      TMP=$(mktemp -d)
+      git clone --depth 1 https://github.com/vincenttisseront/uniflot.git "$TMP/uniflot"
+      (cd "$TMP/uniflot/host-agent" && go build -o uniflot-host-agent ./cmd/uniflot-host-agent)
+      sudo install -m 0755 "$TMP/uniflot/host-agent/uniflot-host-agent" /usr/local/bin/uniflot-host-agent
+      rm -rf "$TMP"
+    else
+      echo "Binaire manquant: curl le release host-agent, ou UNIFLOT_HOST_AGENT_BIN=/chemin/binaire." >&2
+      exit 1
+    fi
+  fi
+fi
 sudo systemctl daemon-reload
 sudo systemctl enable --now uniflot-host-agent
 sudo systemctl status --no-pager uniflot-host-agent
+curl -sf http://127.0.0.1:9100/healthz && echo
 ' # hôte %s`, token, declaredCapacity, token, declaredCapacity, serviceName, systemdUnit, hostName)
 }
 
