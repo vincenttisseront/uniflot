@@ -15,7 +15,10 @@ Agent local minimal pour le **pilotage de services déclarés** sur l’hôte. C
 cd host-agent
 go build -o uniflot-host-agent ./cmd/uniflot-host-agent
 sudo install -m 0755 uniflot-host-agent /usr/local/bin/uniflot-host-agent
+sudo cp contrib/uniflot-host-agent.service /etc/systemd/system/uniflot-host-agent.service
 ```
+
+Le one-liner console écrit la config **et** l’unité systemd, puis installe le binaire s’il manque (`UNIFLOT_HOST_AGENT_BIN` ou `git clone` + `go build`). Le port **9100** est celui de l’agent Uniflot, pas Ollama (souvent 11434).
 
 ## Config
 

@@ -40,4 +40,10 @@ func TestHostInstallOneLinerContainsService(t *testing.T) {
 	if !strings.Contains(cmd, "ollama.service") || !strings.Contains(cmd, "declared_capacity: 3") {
 		t.Fatalf("unexpected command: %s", cmd)
 	}
+	if !strings.Contains(cmd, "/etc/systemd/system/uniflot-host-agent.service") {
+		t.Fatalf("one-liner missing systemd unit install: %s", cmd)
+	}
+	if !strings.Contains(cmd, "/usr/local/bin/uniflot-host-agent") {
+		t.Fatalf("one-liner missing binary install path: %s", cmd)
+	}
 }
