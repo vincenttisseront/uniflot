@@ -32,8 +32,53 @@
       </div>
     </section>
 
+    <section class="panel" aria-label="Pilotage SSH">
+      <h2>SSH (mode management)</h2>
+      <p class="meta">Connexion directe depuis la passerelle — terminal live + commandes allow-list.</p>
+      <div class="detect-primary">
+        <label class="grow">
+          Hôte SSH
+          <input v-model="sshForm.ssh_host" placeholder="192.168.1.241" />
+        </label>
+        <label>
+          Port
+          <input v-model.number="sshForm.ssh_port" type="number" />
+        </label>
+        <label>
+          User
+          <input v-model="sshForm.ssh_user" />
+        </label>
+        <label>
+          Auth
+          <select v-model="sshForm.ssh_auth_mode">
+            <option value="password">Mot de passe</option>
+            <option value="key">Clé</option>
+          </select>
+        </label>
+      </div>
+      <label v-if="sshForm.ssh_auth_mode === 'password'" class="field">
+        <span>Mot de passe (laisser vide pour conserver)</span>
+        <input v-model="sshForm.ssh_password" type="password" autocomplete="new-password" />
+      </label>
+      <label v-else class="field">
+        <span>Clé privée PEM (laisser vide pour conserver)</span>
+        <textarea v-model="sshForm.ssh_private_key" rows="3" class="code" />
+      </label>
+      <div class="actions">
+        <button class="btn btn-primary" type="button" :disabled="busy" @click="saveSSH">Enregistrer SSH</button>
+        <button class="btn" type="button" :disabled="busy" @click="testSSH">Tester</button>
+        <button class="btn" type="button" :disabled="busy" @click="execSSH('inventory')">Inventaire</button>
+        <button class="btn" type="button" :disabled="busy" @click="execSSH('ollama-status')">Ollama status</button>
+        <button class="btn" type="button" :disabled="busy" @click="execSSH('ollama-restart')">Restart Ollama</button>
+      </div>
+      <pre v-if="sshOut" class="code mono">{{ sshOut }}</pre>
+      <ClientOnly>
+        <UfSSHTerminal :host="hostName" />
+      </ClientOnly>
+    </section>
+
     <section class="panel" aria-label="Actions ops">
-      <h2>Pilotage</h2>
+      <h2>Pilotage (agent legacy)</h2>
       <div class="actions">
         <button class="btn" type="button" :disabled="busy" @click="discoverServices">Scanner services</button>
         <button class="btn" type="button" :disabled="busy" @click="loadModels">Catalogue modèles</button>
@@ -139,18 +184,83 @@ const updateStatus = ref<any>(null)
 const drift = ref<any>(null)
 const warmPins = ref<any>(null)
 const sshCmd = ref('')
+const sshOut = ref('')
 const pullName = ref('')
 const busy = ref(false)
 const error = ref('')
 const okMsg = ref('')
+const sshForm = reactive({
+  ssh_host: '',
+  ssh_port: 22,
+  ssh_user: 'admin',
+  ssh_auth_mode: 'password',
+  ssh_password: '',
+  ssh_private_key: '',
+})
 
 async function load() {
   error.value = ''
   try {
     detail.value = await api(`/api/admin/hosts/${hostName.value}`)
     labelsEdit.value = JSON.stringify(detail.value?.labels || {}, null, 2)
+    try {
+      const ssh = await api<any>(`/api/admin/hosts/${hostName.value}/ssh`)
+      sshForm.ssh_host = ssh.ssh_host || ''
+      sshForm.ssh_port = ssh.ssh_port || 22
+      sshForm.ssh_user = ssh.ssh_user || 'admin'
+      sshForm.ssh_auth_mode = ssh.ssh_auth_mode || 'password'
+    } catch { /* ignore if migration pending */ }
   } catch (e: any) {
     error.value = e.message
+  }
+}
+
+async function saveSSH() {
+  busy.value = true
+  error.value = ''
+  try {
+    await api(`/api/admin/hosts/${hostName.value}/ssh`, {
+      method: 'PUT',
+      body: JSON.stringify({ management_mode: 'ssh', ...sshForm }),
+    })
+    toast.success('SSH enregistré')
+    await load()
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function testSSH() {
+  busy.value = true
+  try {
+    const res = await api<any>(`/api/admin/hosts/${hostName.value}/ssh/test`, { method: 'POST', body: '{}' })
+    sshOut.value = res.output || JSON.stringify(res, null, 2)
+    if (!res.ok) error.value = res.error || 'SSH KO'
+    else toast.success('SSH OK')
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function execSSH(command: string) {
+  busy.value = true
+  try {
+    const res = await api<any>(`/api/admin/hosts/${hostName.value}/ssh/exec`, {
+      method: 'POST',
+      body: JSON.stringify({ command }),
+    })
+    sshOut.value = res.output || JSON.stringify(res, null, 2)
+    if (!res.ok) error.value = res.error || 'exec KO'
+    else toast.success(command)
+    if (command === 'inventory') await load()
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
   }
 }
 
@@ -358,4 +468,10 @@ onMounted(load)
 .pull-row { display: flex; gap: 8px; margin-top: 8px; }
 .pull-row input { flex: 1; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); }
 .gauge-row { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin-bottom: 12px; }
+.detect-primary { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin-bottom: 12px; }
+.field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.field input, .field textarea, .detect-primary input, .detect-primary select {
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius);
+  font: inherit; background: var(--surface); color: var(--text);
+}
 </style>

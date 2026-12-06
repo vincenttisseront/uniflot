@@ -14,8 +14,25 @@ const hostSelectColumns = `
 	COALESCE(fingerprint, ''), COALESCE(labels_json, '{}'), COALESCE(quarantined, false), COALESCE(quarantine_reason, ''),
 	COALESCE(desired_config_json, '{}'), COALESCE(observed_config_json, '{}'), COALESCE(drift_json, '[]'),
 	COALESCE(health_score, 0), COALESCE(gpu_vendor, ''), COALESCE(gpu_profile_json, '{}'),
-	COALESCE(suggested_capacity, 0), COALESCE(tls_fingerprint, '')
+	COALESCE(suggested_capacity, 0), COALESCE(tls_fingerprint, ''),
+	COALESCE(management_mode, 'agent'), COALESCE(ssh_host, ''), COALESCE(ssh_port, 22), COALESCE(ssh_user, ''),
+	COALESCE(ssh_auth_mode, 'password'), COALESCE(ssh_password, ''), COALESCE(ssh_private_key, ''),
+	COALESCE(ssh_last_error, ''), ssh_last_ok_at
 `
+
+func finishHost(h *Host) {
+	h.SSHConfigured = h.SSHHost != "" && h.SSHUser != "" &&
+		((h.SSHAuthMode == "key" && h.SSHPrivateKey != "") || (h.SSHAuthMode != "key" && h.SSHPassword != ""))
+	if h.ManagementMode == "" {
+		h.ManagementMode = "agent"
+	}
+	if h.SSHPort <= 0 {
+		h.SSHPort = 22
+	}
+	if h.SSHAuthMode == "" {
+		h.SSHAuthMode = "password"
+	}
+}
 
 func scanHost(row pgx.Row) (Host, error) {
 	var h Host
@@ -27,8 +44,15 @@ func scanHost(row pgx.Row) (Host, error) {
 		&h.DesiredConfigJSON, &h.ObservedConfigJSON, &h.DriftJSON,
 		&h.HealthScore, &h.GPUVendor, &h.GPUProfileJSON,
 		&h.SuggestedCapacity, &h.TLSFingerprint,
+		&h.ManagementMode, &h.SSHHost, &h.SSHPort, &h.SSHUser,
+		&h.SSHAuthMode, &h.SSHPassword, &h.SSHPrivateKey,
+		&h.SSHLastError, &h.SSHLastOKAt,
 	)
-	return h, err
+	if err != nil {
+		return h, err
+	}
+	finishHost(&h)
+	return h, nil
 }
 
 func scanHostRows(rows pgx.Rows) ([]Host, error) {
@@ -45,10 +69,14 @@ func scanHostRows(rows pgx.Rows) ([]Host, error) {
 			&h.DesiredConfigJSON, &h.ObservedConfigJSON, &h.DriftJSON,
 			&h.HealthScore, &h.GPUVendor, &h.GPUProfileJSON,
 			&h.SuggestedCapacity, &h.TLSFingerprint,
+			&h.ManagementMode, &h.SSHHost, &h.SSHPort, &h.SSHUser,
+			&h.SSHAuthMode, &h.SSHPassword, &h.SSHPrivateKey,
+			&h.SSHLastError, &h.SSHLastOKAt,
 		); err != nil {
 			return nil, err
 		}
 		h.InventoryUpdatedAt = invAt
+		finishHost(&h)
 		out = append(out, h)
 	}
 	return out, rows.Err()

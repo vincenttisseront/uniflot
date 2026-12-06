@@ -89,6 +89,16 @@ type Host struct {
 	GPUProfileJSON        string     `json:"gpu_profile_json,omitempty"`
 	SuggestedCapacity     int        `json:"suggested_capacity,omitempty"`
 	TLSFingerprint        string     `json:"tls_fingerprint,omitempty"`
+	ManagementMode        string     `json:"management_mode,omitempty"` // agent | ssh
+	SSHHost               string     `json:"ssh_host,omitempty"`
+	SSHPort               int        `json:"ssh_port,omitempty"`
+	SSHUser               string     `json:"ssh_user,omitempty"`
+	SSHAuthMode           string     `json:"ssh_auth_mode,omitempty"` // password | key
+	SSHPassword           string     `json:"-"`
+	SSHPrivateKey         string     `json:"-"`
+	SSHLastError          string     `json:"ssh_last_error,omitempty"`
+	SSHLastOKAt           *time.Time `json:"ssh_last_ok_at,omitempty"`
+	SSHConfigured         bool       `json:"ssh_configured,omitempty"`
 	CreatedAt             time.Time  `json:"created_at"`
 }
 

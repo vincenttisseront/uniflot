@@ -3,8 +3,64 @@
     <p class="back"><NuxtLink to="/flotte">← Flotte</NuxtLink></p>
     <h1 class="display">Wizard onboarding hôte</h1>
     <p class="meta">
-      Détecter → bootstrap → test → enroll. L’identité, les services locaux, le GPU et la capacité sont déduits automatiquement.
+      Mode recommandé : <strong>SSH</strong> (mot de passe ou clé) — inventaire et terminal live sans agent :9100.
+      L’ancien flux agent reste disponible ci-dessous.
     </p>
+
+    <section class="panel ssh-onboard" aria-labelledby="ssh-onboard-title">
+      <h2 id="ssh-onboard-title">Onboarding SSH</h2>
+      <p class="hint">La passerelle se connecte en SSH à l’hôte (pas d’agent Uniflot requis). Session permanente via terminal sur la fiche hôte.</p>
+      <div class="detect-primary">
+        <label>
+          Nom hôte
+          <input v-model="sshForm.host_name" placeholder="ollamabuntupc" />
+        </label>
+        <label class="grow">
+          IP / hostname SSH
+          <input v-model="sshForm.ssh_host" placeholder="192.168.1.241" />
+        </label>
+        <label>
+          Port
+          <input v-model.number="sshForm.ssh_port" type="number" min="1" max="65535" />
+        </label>
+        <label>
+          Utilisateur
+          <input v-model="sshForm.ssh_user" placeholder="admin" />
+        </label>
+      </div>
+      <div class="detect-primary">
+        <label>
+          Auth
+          <select v-model="sshForm.ssh_auth_mode">
+            <option value="password">Mot de passe</option>
+            <option value="key">Clé privée</option>
+          </select>
+        </label>
+        <label v-if="sshForm.ssh_auth_mode === 'password'" class="grow">
+          Mot de passe
+          <input v-model="sshForm.ssh_password" type="password" autocomplete="new-password" />
+        </label>
+        <label v-else class="grow">
+          Clé privée PEM
+          <textarea v-model="sshForm.ssh_private_key" rows="4" class="code" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" />
+        </label>
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" type="button" :disabled="sshBusy" @click="runSSHOnboard">
+          {{ sshBusy ? 'Connexion…' : 'Enregistrer + tester SSH + inventaire' }}
+        </button>
+        <NuxtLink
+          v-if="sshResult?.host"
+          class="btn"
+          :to="`/flotte/${sshResult.host}`"
+        >
+          Ouvrir la fiche (terminal)
+        </NuxtLink>
+      </div>
+      <p v-if="sshError" class="error-box">{{ sshError }}</p>
+      <pre v-if="sshResult?.test" class="code mono">{{ sshResult.test.output || JSON.stringify(sshResult.test, null, 2) }}</pre>
+      <pre v-if="sshResult?.inventory" class="code mono">{{ JSON.stringify(sshResult.inventory, null, 2) }}</pre>
+    </section>
 
     <nav class="wizard-progress" aria-label="Progression onboarding">
       <div
@@ -360,11 +416,48 @@ const form = ref({
   declared_capacity: 1,
   agent_tls_skip_verify: false,
 })
+const sshBusy = ref(false)
+const sshError = ref('')
+const sshResult = ref<any>(null)
+const sshForm = reactive({
+  host_name: '',
+  ssh_host: '',
+  ssh_port: 22,
+  ssh_user: 'admin',
+  ssh_auth_mode: 'password',
+  ssh_password: '',
+  ssh_private_key: '',
+})
 const cidr = ref('')
 const labelsRaw = ref('')
 const identity = ref<any>(null)
 const probe = ref<any>(null)
 const detecting = ref(false)
+
+async function runSSHOnboard() {
+  sshBusy.value = true
+  sshError.value = ''
+  sshResult.value = null
+  try {
+    sshResult.value = await api('/api/admin/host-ssh-onboard', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...sshForm,
+        run_inventory: true,
+        labels: { managed_by: 'ssh' },
+      }),
+    })
+    if (!sshResult.value?.ok) {
+      sshError.value = sshResult.value?.test?.error || 'SSH KO depuis la passerelle'
+    } else {
+      toast.success('SSH OK', sshResult.value.host)
+    }
+  } catch (e: any) {
+    sshError.value = e.message
+  } finally {
+    sshBusy.value = false
+  }
+}
 const showOverrides = ref(false)
 const busy = ref(false)
 const error = ref('')
