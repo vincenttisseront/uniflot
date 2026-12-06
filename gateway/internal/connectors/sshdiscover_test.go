@@ -86,14 +86,51 @@ func TestParseDiscoveryLSPCIFallback(t *testing.T) {
 		"UNIFLOT_DISCOVERY_DONE=1",
 	)
 	disc := ParseDiscovery(raw, "10.0.0.3")
-	if disc.Hardware.GPUSummary == "" {
-		t.Fatal("expected GPU from lspci")
+	if disc.Hardware.GPUSummary != "GeForce RTX 3080" {
+		t.Fatalf("gpu=%q", disc.Hardware.GPUSummary)
 	}
 	if disc.HardwareProfile.Vendor != "nvidia" {
 		t.Fatalf("vendor=%q", disc.HardwareProfile.Vendor)
 	}
 	if disc.Hardware.GPUDriver != "550.90.07" {
 		t.Fatalf("driver=%q", disc.Hardware.GPUDriver)
+	}
+}
+
+func TestParseDiscoveryAMDRX7700(t *testing.T) {
+	raw := stringsJoin(
+		"HOSTNAME=ollamabuntupc",
+		"GPU_PCI=06:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] Navi 32 [Radeon RX 7700 XT / 7800 XT] [1002:747e] (rev c8)",
+		"GPU_NAME=Advanced Micro Devices, Inc. [AMD/ATI] Navi 32 [Radeon RX 7700 XT / 7800 XT] [1002:747e] (rev c8)",
+		"GPU_VENDOR=amd",
+		"GPU_DRIVER=6.8.0-87-generic",
+		"GPU_VRAM_TOTAL=12288",
+		"GPU_VRAM_FREE=11000",
+		"GPU_COUNT=1",
+		"UNIFLOT_DISCOVERY_DONE=1",
+	)
+	disc := ParseDiscovery(raw, "192.168.1.241")
+	if disc.Hardware.GPUSummary != "Radeon RX 7700 XT / 7800 XT" {
+		t.Fatalf("gpu=%q", disc.Hardware.GPUSummary)
+	}
+	if disc.HardwareProfile.Vendor != "amd" {
+		t.Fatalf("vendor=%q", disc.HardwareProfile.Vendor)
+	}
+	if disc.Hardware.GPUDriver != "6.8.0-87-generic" {
+		t.Fatalf("driver=%q", disc.Hardware.GPUDriver)
+	}
+	if disc.Hardware.GPUVRAMMBTotal != 12288 {
+		t.Fatalf("vram=%d", disc.Hardware.GPUVRAMMBTotal)
+	}
+	if disc.SuggestedCapacity < 1 {
+		t.Fatalf("capacity=%d", disc.SuggestedCapacity)
+	}
+}
+
+func TestCleanGPUName(t *testing.T) {
+	in := "06:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] Navi 32 [Radeon RX 7700 XT / 7800 XT] [1002:747e] (rev c8)"
+	if got := cleanGPUName(in); got != "Radeon RX 7700 XT / 7800 XT" {
+		t.Fatalf("got=%q", got)
 	}
 }
 
