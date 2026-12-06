@@ -77,6 +77,15 @@
             {{ detail?.quarantined ? 'Lever quarantaine' : 'Mettre en quarantaine' }}
           </button>
         </div>
+        <UfDiscoveryProgress
+          :steps="discProgress.steps"
+          :percent="discProgress.percent"
+          :running="discProgress.running"
+          :current-label="discProgress.currentLabel"
+          :failed="discFailed"
+          :show-when-idle="discProgress.steps.some((s) => s.status !== 'pending')"
+          title="Progression de la découverte"
+        />
         <pre v-if="sshOut" class="code mono ops-out">{{ sshOut }}</pre>
       </section>
 
@@ -246,6 +255,8 @@ const pullName = ref('')
 const busy = ref(false)
 const error = ref('')
 const okMsg = ref('')
+const discProgress = reactive(useDiscoveryProgress())
+const discFailed = ref(false)
 const sshForm = reactive({
   ssh_host: '',
   ssh_port: 22,
@@ -354,6 +365,8 @@ async function refreshHealth() {
 async function discoverServices() {
   busy.value = true
   error.value = ''
+  discFailed.value = false
+  discProgress.start()
   try {
     const res = await api(`/api/admin/hosts/${hostName.value}/discover-services`, { method: 'POST' })
     discovered.value = res.services || []
@@ -364,9 +377,18 @@ async function discoverServices() {
     okMsg.value = res.mode === 'ssh'
       ? `Découverte SSH : ${(res.services || []).length} service(s), ${nOk} enrollé(s)`
       : `Découverte agent : ${(res.services || []).length} service(s)`
+    discProgress.finishFromResult({
+      ...res,
+      discovered_services: res.services || res.discovered_services,
+      hardware: res.hardware || detail.value?.hardware,
+      hardware_profile: res.hardware_profile,
+      test: { ok: true },
+    }, false)
     await load()
   } catch (e: any) {
     error.value = e.message
+    discFailed.value = true
+    discProgress.fail(e.message)
   } finally {
     busy.value = false
   }
