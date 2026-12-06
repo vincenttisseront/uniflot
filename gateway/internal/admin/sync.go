@@ -39,7 +39,13 @@ func (s *SyncLoop) RunOnce(ctx context.Context) error {
 			s.Fleet.SetGroupCapacity(g.ID, g.Capacity)
 		}
 	}
-	if hosts, err := s.Store.ListHosts(ctx); err == nil {
+	hostByID := map[string]store.Host{}
+	var hosts []store.Host
+	if listed, err := s.Store.ListHosts(ctx); err == nil {
+		hosts = listed
+		for _, h := range listed {
+			hostByID[h.ID] = h
+		}
 		s.syncHosts(ctx, hosts)
 	}
 
@@ -92,12 +98,31 @@ func (s *SyncLoop) RunOnce(ctx context.Context) error {
 		}
 		res := router.ProbeUpstreamDetailed(probeCtx, client, svc)
 		cancel()
+		// SSH-managed hosts: discovery found the LLM on localhost. If the gateway
+		// cannot reach base_url (typical Ollama bind 127.0.0.1), fall back to an
+		// SSH local probe for inventory + a clear Down reason.
+		if res.NetworkFail && svc.HostID != nil {
+			if host, ok := hostByID[*svc.HostID]; ok && hostIsSSHManaged(host) {
+				sshCtx, sshCancel := context.WithTimeout(ctx, 12*time.Second)
+				sshRes, _ := connectors.SSHProbeLocalLLM(sshCtx, syncHostSSHEndpoint(host), svc)
+				sshCancel()
+				if sshRes.OK {
+					res.Models = sshRes.Models
+					res.NetworkFail = true // base_url still unreachable for routing
+					res.Health = store.HealthUnhealthy
+					res.Detail = sshUnreachableDetail(svc.BaseURL, sshRes)
+				} else if strings.TrimSpace(sshRes.Detail) != "" {
+					res.Detail = res.Detail + "; SSH local: " + sshRes.Detail
+				}
+			}
+		}
 		results = append(results, svcResult{
 			svc:     svc,
 			health:  res.Health,
 			detail:  res.Detail,
 			models:  res.Models,
-			okSync:  res.Health == store.HealthHealthy,
+			// Sync model inventory even when HTTP is down but SSH local probe succeeded.
+			okSync:  res.Health == store.HealthHealthy || len(res.Models) > 0,
 			retry:   res.RetryAfter,
 			netFail: res.NetworkFail,
 		})
@@ -355,6 +380,41 @@ func backoffDuration(failures int) time.Duration {
 		d = 15 * time.Second
 	}
 	return d
+}
+
+func hostIsSSHManaged(host store.Host) bool {
+	if strings.EqualFold(strings.TrimSpace(host.ManagementMode), "ssh") {
+		return true
+	}
+	return host.SSHConfigured && strings.TrimSpace(host.AgentBaseURL) == ""
+}
+
+func syncHostSSHEndpoint(host store.Host) connectors.SSHEndpoint {
+	return connectors.SSHEndpoint{
+		Host:       host.SSHHost,
+		Port:       host.SSHPort,
+		User:       host.SSHUser,
+		AuthMode:   host.SSHAuthMode,
+		Password:   host.SSHPassword,
+		PrivateKey: host.SSHPrivateKey,
+	}
+}
+
+func sshUnreachableDetail(baseURL string, local connectors.SSHLocalProbe) string {
+	base := strings.TrimSpace(baseURL)
+	msg := "Ollama/LLM joignable en local via SSH, mais injoignable depuis la gateway sur " + base
+	if local.LocalOnly || strings.Contains(local.BindHint, "127.0.0.1") || strings.Contains(local.BindHint, "::1") {
+		msg += " — écoute loopback seulement"
+		if local.BindHint != "" {
+			msg += " (" + local.BindHint + ")"
+		}
+		msg += ". Exposez le service : OLLAMA_HOST=0.0.0.0:11434 puis systemctl restart ollama"
+	} else if local.BindHint != "" {
+		msg += " (bind " + local.BindHint + "). Vérifiez firewall / routage vers la gateway"
+	} else {
+		msg += ". Vérifiez que le port est exposé hors de 127.0.0.1"
+	}
+	return msg
 }
 
 func (s *SyncLoop) Start(ctx context.Context, every time.Duration) {

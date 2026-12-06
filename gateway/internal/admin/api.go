@@ -335,17 +335,18 @@ func (a *API) handleFleet(w http.ResponseWriter, r *http.Request) {
 		Active         int                  `json:"active"`
 		Capacity       int                  `json:"capacity"`
 		Models         []string             `json:"models"`
-		LastProbeAt    *time.Time           `json:"last_probe_at,omitempty"`
-		SuspendedUntil *time.Time           `json:"suspended_until,omitempty"`
-		GPU            string               `json:"gpu"`
-		HostAgent      map[string]any       `json:"host_agent"`
-		NodeState      string               `json:"node_state"`
-		NodeStateLabel string               `json:"node_state_label"`
-		VRAMMB         int                  `json:"vram_mb"`
-		VRAMFreeMB     int                  `json:"vram_free_mb"`
-		VRAMUsedRatio  float64              `json:"vram_used_ratio"`
-		StickySessions int                  `json:"sticky_sessions"`
-		IsCanary       bool                 `json:"is_canary"`
+		LastProbeAt     *time.Time           `json:"last_probe_at,omitempty"`
+		LastProbeDetail string               `json:"last_probe_detail,omitempty"`
+		SuspendedUntil  *time.Time           `json:"suspended_until,omitempty"`
+		GPU             string               `json:"gpu"`
+		HostAgent       map[string]any       `json:"host_agent"`
+		NodeState       string               `json:"node_state"`
+		NodeStateLabel  string               `json:"node_state_label"`
+		VRAMMB          int                  `json:"vram_mb"`
+		VRAMFreeMB      int                  `json:"vram_free_mb"`
+		VRAMUsedRatio   float64              `json:"vram_used_ratio"`
+		StickySessions  int                  `json:"sticky_sessions"`
+		IsCanary        bool                 `json:"is_canary"`
 	}
 	rows := make([]serviceRow, 0, len(services))
 	hostRows := make([]hostRow, 0, len(hosts))
@@ -419,18 +420,19 @@ func (a *API) handleFleet(w http.ResponseWriter, r *http.Request) {
 			AdmissionLabel: admissionLabel(adm),
 			Active:         active,
 			Capacity:       svc.Capacity,
-			Models:         models,
-			LastProbeAt:    svc.LastProbeAt,
-			SuspendedUntil: svc.SuspendedUntil,
-			GPU:            hostGPU(host),
-			HostAgent:      hostAgentView(host),
-			NodeState:      state,
-			NodeStateLabel: nodeStateLabel(state),
-			VRAMMB:         host.GPUVRAMMB,
-			VRAMFreeMB:     host.GPUVRAMFreeMB,
-			VRAMUsedRatio:  vramUsedRatio(host.GPUVRAMMB, host.GPUVRAMFreeMB),
-			StickySessions: stickyN,
-			IsCanary:       isCanary,
+			Models:          models,
+			LastProbeAt:     svc.LastProbeAt,
+			LastProbeDetail: svc.LastProbeDetail,
+			SuspendedUntil:  svc.SuspendedUntil,
+			GPU:             hostGPU(host),
+			HostAgent:       hostAgentView(host),
+			NodeState:       state,
+			NodeStateLabel:  nodeStateLabel(state),
+			VRAMMB:          host.GPUVRAMMB,
+			VRAMFreeMB:      host.GPUVRAMFreeMB,
+			VRAMUsedRatio:   vramUsedRatio(host.GPUVRAMMB, host.GPUVRAMFreeMB),
+			StickySessions:  stickyN,
+			IsCanary:        isCanary,
 		})
 		// Topology focuses on LLM nodes (skip MCP-only services without capacity seats).
 		if svc.Kind == "mcp" {

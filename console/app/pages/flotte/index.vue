@@ -272,6 +272,9 @@
               row.node_state === 'healthy' ? 'node-pulse' : '',
             ]"
           >{{ row.node_state_label || row.health_label }}</span>
+          <div v-if="row.node_state === 'down' && row.last_probe_detail" class="svc warn" :title="row.last_probe_detail">
+            {{ shortProbe(row.last_probe_detail) }}
+          </div>
         </template>
         <template #cell-admission="{ row }">
           <span class="badge" :class="admClass(row.admission)">{{ row.admission_label }}</span>
@@ -582,6 +585,13 @@ function heatColor(load: number) {
 function shortHost(label: string) {
   if (!label) return '—'
   return label.replace(/^ubuntu-/, '').toUpperCase()
+}
+
+function shortProbe(detail: string) {
+  const t = (detail || '').trim()
+  if (!t) return ''
+  if (t.length <= 110) return t
+  return `${t.slice(0, 107)}…`
 }
 
 function vramText(n: any) {
