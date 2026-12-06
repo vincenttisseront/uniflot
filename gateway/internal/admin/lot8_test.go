@@ -35,6 +35,27 @@ func TestHostAgentStatusHelpers(t *testing.T) {
 	}
 }
 
+func TestHostDisplayErrorSSHIgnoresAgentTLS(t *testing.T) {
+	now := time.Now().UTC()
+	host := store.Host{
+		ManagementMode: "ssh",
+		SSHConfigured:  true,
+		SSHLastOKAt:    &now,
+		AgentLastError: `Get "https://192.168.1.241:11434": tls: failed to verify certificate: x509: certificate signed by unknown authority`,
+		SSHLastError:   "",
+	}
+	if got := hostDisplayError(host); got != "" {
+		t.Fatalf("ssh host should hide agent TLS error, got %q", got)
+	}
+	if got := hostAgentStatusLabel(host); got != "SSH joignable" {
+		t.Fatalf("status=%q", got)
+	}
+	host.SSHLastError = "dial tcp: connection refused"
+	if got := hostDisplayError(host); got != "dial tcp: connection refused" {
+		t.Fatalf("ssh error=%q", got)
+	}
+}
+
 func TestHostInstallOneLinerContainsService(t *testing.T) {
 	cmd := hostInstallOneLiner("ubuntu-c", "token-123456789012", "ollama", "ollama.service", 3)
 	if !strings.Contains(cmd, "ollama.service") || !strings.Contains(cmd, "declared_capacity: 3") {

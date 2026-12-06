@@ -45,6 +45,10 @@ Secrets (`ssh_password`, `ssh_private_key`) jamais renvoyés en JSON.
 
 Plus besoin d’ouvrir :9100 pour le pilotage SSH.
 
+## Erreurs TLS / x509
+
+En mode `management_mode=ssh`, le sync **ne sonde plus** `agent_base_url` (évite les `x509: certificate signed by unknown authority` d’une ancienne URL agent HTTPS). L’UI n’affiche que `ssh_last_error`.
+
 ## Sécurité
 
 - Host key : `InsecureIgnoreHostKey` en lab — à durcir (`known_hosts`) en prod

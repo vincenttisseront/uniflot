@@ -368,7 +368,7 @@ func (a *API) handleFleet(w http.ResponseWriter, r *http.Request) {
 			Driver:             host.GPUDriver,
 			VRAMMB:             host.GPUVRAMMB,
 			VRAMFreeMB:         host.GPUVRAMFreeMB,
-			LastError:          host.AgentLastError,
+			LastError:          hostDisplayError(host),
 			Fingerprint:        host.Fingerprint,
 			HealthScore:        host.HealthScore,
 			Quarantined:        host.Quarantined,
@@ -1971,6 +1971,15 @@ func hostAgentStatusLabel(host store.Host) string {
 	}
 }
 
+// hostDisplayError returns the error relevant to the host's management mode.
+// SSH hosts must not surface leftover agent TLS (x509) noise from agent_base_url.
+func hostDisplayError(host store.Host) string {
+	if host.ManagementMode == "ssh" {
+		return host.SSHLastError
+	}
+	return host.AgentLastError
+}
+
 func hostCPU(host store.Host) string {
 	if host.CPUModel == "" {
 		return "CPU non remonté"
@@ -2008,7 +2017,7 @@ func hostAgentView(host store.Host) map[string]any {
 		"gpu_driver":           host.GPUDriver,
 		"gpu_vram_mb":          host.GPUVRAMMB,
 		"gpu_vram_free_mb":     host.GPUVRAMFreeMB,
-		"last_error":           host.AgentLastError,
+		"last_error":           hostDisplayError(host),
 		"fingerprint":          host.Fingerprint,
 		"health_score":         host.HealthScore,
 		"quarantined":          host.Quarantined,
@@ -2017,6 +2026,7 @@ func hostAgentView(host store.Host) map[string]any {
 		"suggested_capacity":   host.SuggestedCapacity,
 		"labels":               labels,
 		"tls_fingerprint":      host.TLSFingerprint,
+		"management_mode":      host.ManagementMode,
 	}
 }
 

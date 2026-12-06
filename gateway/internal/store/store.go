@@ -117,7 +117,8 @@ func (s *Store) UpdateHostSSH(ctx context.Context, hostID, mode, sshHost, user, 
 			ssh_user = $5,
 			ssh_auth_mode = $6,
 			ssh_password = CASE WHEN $7 <> '' THEN $7 ELSE ssh_password END,
-			ssh_private_key = CASE WHEN $8 <> '' THEN $8 ELSE ssh_private_key END
+			ssh_private_key = CASE WHEN $8 <> '' THEN $8 ELSE ssh_private_key END,
+			agent_last_error = CASE WHEN $2 = 'ssh' THEN '' ELSE agent_last_error END
 		WHERE id = $1
 	`, hostID, mode, sshHost, port, user, authMode, password, privateKey)
 	return err
@@ -134,6 +135,12 @@ func (s *Store) UpdateHostSSHStatus(ctx context.Context, hostID, lastError strin
 	_, err := s.pool.Exec(ctx, `
 		UPDATE hosts SET ssh_last_error = $2 WHERE id = $1
 	`, hostID, lastError)
+	return err
+}
+
+// ClearHostAgentLastError drops a stale agent probe error (e.g. after switching to SSH management).
+func (s *Store) ClearHostAgentLastError(ctx context.Context, hostID string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE hosts SET agent_last_error = '' WHERE id = $1`, hostID)
 	return err
 }
 

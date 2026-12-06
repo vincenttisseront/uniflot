@@ -212,6 +212,14 @@ func (s *SyncLoop) syncHosts(ctx context.Context, hosts []store.Host) {
 		return
 	}
 	for _, host := range hosts {
+		// SSH-managed hosts are inventoried over SSH — never probe leftover agent HTTPS URLs
+		// (avoids x509 noise from old agent_base_url / self-signed certs).
+		if strings.EqualFold(strings.TrimSpace(host.ManagementMode), "ssh") {
+			if host.AgentLastError != "" {
+				_ = s.Store.ClearHostAgentLastError(ctx, host.ID)
+			}
+			continue
+		}
 		if strings.TrimSpace(host.AgentBaseURL) == "" || strings.TrimSpace(host.AgentToken) == "" {
 			continue
 		}
