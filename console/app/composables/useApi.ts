@@ -31,6 +31,9 @@ export function useApi() {
       } catch {
         /* ignore */
       }
+      if (res.status === 401 && !path.startsWith('/api/admin/login') && !path.startsWith('/api/admin/auth/')) {
+        token.value = null
+      }
       if (res.status >= 500) markStale(message)
       throw new Error(message)
     }

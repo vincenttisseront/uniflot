@@ -1,12 +1,47 @@
 export default defineNuxtRouteMiddleware(async (to) => {
-  const token = useCookie<string | null>('uniflot_token')
+  const token = useCookie<string | null>('uniflot_token', { sameSite: 'lax' })
   const role = useState<string | null>('role', () => null)
   const user = useState<string | null>('user', () => null)
   const env = useState<string | null>('env', () => null)
 
+  function clearSession() {
+    token.value = null
+    role.value = null
+    user.value = null
+    env.value = null
+  }
+
+  async function refreshMe(): Promise<'ok' | 'unauthorized' | 'skip'> {
+    if (!token.value) return 'unauthorized'
+    if (role.value) return 'skip'
+    try {
+      const config = useRuntimeConfig()
+      const res = await fetch(`${config.public.apiBase}/api/admin/me`, {
+        headers: { Authorization: `Bearer ${token.value}`, Accept: 'application/json' },
+        credentials: 'include',
+      })
+      if (res.status === 401) {
+        clearSession()
+        return 'unauthorized'
+      }
+      if (!res.ok) return 'skip'
+      const data = await res.json()
+      user.value = data.user
+      role.value = data.role
+      env.value = data.environment
+      return 'ok'
+    } catch {
+      return 'skip'
+    }
+  }
+
   if (to.path.startsWith('/login')) {
     if (token.value && to.path === '/login') {
-      return navigateTo(role.value === 'utilisateur_chat' ? '/chat' : '/vue-ensemble')
+      const status = await refreshMe()
+      if (status === 'unauthorized') return
+      if (role.value) {
+        return navigateTo(role.value === 'utilisateur_chat' ? '/chat' : '/vue-ensemble')
+      }
     }
     return
   }
@@ -14,23 +49,9 @@ export default defineNuxtRouteMiddleware(async (to) => {
     return navigateTo('/login')
   }
 
-  // Refresh me once per session for role-based nav / redirects.
-  if (!role.value) {
-    try {
-      const config = useRuntimeConfig()
-      const res = await fetch(`${config.public.apiBase}/api/admin/me`, {
-        headers: { Authorization: `Bearer ${token.value}`, Accept: 'application/json' },
-        credentials: 'include',
-      })
-      if (res.ok) {
-        const data = await res.json()
-        user.value = data.user
-        role.value = data.role
-        env.value = data.environment
-      }
-    } catch {
-      /* ignore — pages will error if needed */
-    }
+  const status = await refreshMe()
+  if (status === 'unauthorized') {
+    return navigateTo('/login')
   }
 
   const chatOnly = role.value === 'utilisateur_chat'
