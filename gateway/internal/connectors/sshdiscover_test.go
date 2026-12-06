@@ -11,6 +11,7 @@ func TestParseDiscovery(t *testing.T) {
 		"CPU_MODEL=AMD Ryzen 9",
 		"GPU_CSV=NVIDIA GeForce RTX 4090, 24564, 24000, 550.54",
 		"GPU_COUNT=1",
+		"GPU_VENDOR=nvidia",
 		"SVC=ollama|ollama|ollama.service|11434|systemd_active|systemd",
 		`OLLAMA_TAGS_JSON={"models":[{"name":"llama3.2:latest","digest":"sha256:abc","size":123}]}`,
 		"OLLAMA_VERSION=ollama version is 0.5.0",
@@ -25,6 +26,9 @@ func TestParseDiscovery(t *testing.T) {
 	}
 	if disc.Hardware.GPUVRAMMBTotal != 24564 {
 		t.Fatalf("vram=%d", disc.Hardware.GPUVRAMMBTotal)
+	}
+	if disc.Hardware.GPUDriver != "550.54" {
+		t.Fatalf("driver=%q", disc.Hardware.GPUDriver)
 	}
 	if disc.HardwareProfile.Vendor != "nvidia" {
 		t.Fatalf("vendor=%q", disc.HardwareProfile.Vendor)
@@ -47,6 +51,49 @@ func TestParseDiscovery(t *testing.T) {
 	}
 	if len(disc.Detections) < 3 {
 		t.Fatalf("detections=%v", disc.Detections)
+	}
+}
+
+func TestParseDiscoveryGPUMiBUnitsAndPCIFallback(t *testing.T) {
+	raw := stringsJoin(
+		"HOSTNAME=box",
+		"ARCH=x86_64",
+		"GPU_CSV=Tesla T4, 15360 MiB, 15100 MiB, 535.104.05",
+		"GPU_DRIVER=535.104.05",
+		"GPU_COUNT=1",
+		"UNIFLOT_DISCOVERY_DONE=1",
+	)
+	disc := ParseDiscovery(raw, "10.0.0.2")
+	if disc.Hardware.GPUSummary != "Tesla T4" {
+		t.Fatalf("name=%q", disc.Hardware.GPUSummary)
+	}
+	if disc.Hardware.GPUVRAMMBTotal != 15360 {
+		t.Fatalf("vram=%d", disc.Hardware.GPUVRAMMBTotal)
+	}
+	if disc.Hardware.GPUDriver != "535.104.05" {
+		t.Fatalf("driver=%q", disc.Hardware.GPUDriver)
+	}
+}
+
+func TestParseDiscoveryLSPCIFallback(t *testing.T) {
+	raw := stringsJoin(
+		"HOSTNAME=box",
+		"GPU_PCI=01:00.0 VGA compatible controller: NVIDIA Corporation GA102 [GeForce RTX 3080] [10de:2206] (rev a1)",
+		"GPU_NAME=NVIDIA Corporation GA102 [GeForce RTX 3080] [10de:2206] (rev a1)",
+		"GPU_VENDOR=nvidia",
+		"GPU_DRIVER=550.90.07",
+		"GPU_COUNT=1",
+		"UNIFLOT_DISCOVERY_DONE=1",
+	)
+	disc := ParseDiscovery(raw, "10.0.0.3")
+	if disc.Hardware.GPUSummary == "" {
+		t.Fatal("expected GPU from lspci")
+	}
+	if disc.HardwareProfile.Vendor != "nvidia" {
+		t.Fatalf("vendor=%q", disc.HardwareProfile.Vendor)
+	}
+	if disc.Hardware.GPUDriver != "550.90.07" {
+		t.Fatalf("driver=%q", disc.Hardware.GPUDriver)
 	}
 }
 

@@ -20,13 +20,66 @@ echo "KERNEL=$(uname -r 2>/dev/null)"
 if [ -r /etc/machine-id ]; then echo "MACHINE_ID=$(cat /etc/machine-id)"; fi
 if command -v nproc >/dev/null; then echo "CPU_CORES=$(nproc)"; fi
 CPU_MODEL=$(lscpu 2>/dev/null | awk -F: '/Model name/{gsub(/^[ \t]+/,"",$2); print $2; exit}')
+[ -z "$CPU_MODEL" ] && CPU_MODEL=$(awk -F: '/model name/{gsub(/^[ \t]+/,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null)
 [ -n "$CPU_MODEL" ] && echo "CPU_MODEL=$CPU_MODEL"
+
+# --- GPU / driver (NVIDIA → AMD/ROCm → PCI fallback) ---
+GPU_NAME=""; GPU_DRIVER=""; GPU_VRAM_TOTAL=""; GPU_VRAM_FREE=""; GPU_COUNT=0; GPU_VENDOR=""; GPU_PCI=""
 if command -v nvidia-smi >/dev/null; then
   GPU_LINE=$(nvidia-smi --query-gpu=name,memory.total,memory.free,driver_version --format=csv,noheader,nounits 2>/dev/null | head -1)
-  echo "GPU_CSV=$GPU_LINE"
+  if [ -z "$GPU_LINE" ]; then
+    GPU_LINE=$(nvidia-smi --query-gpu=name,memory.total,memory.free,driver_version --format=csv,noheader 2>/dev/null | head -1)
+  fi
+  if [ -n "$GPU_LINE" ]; then
+    echo "GPU_CSV=$GPU_LINE"
+    GPU_VENDOR=nvidia
+  fi
   GPU_COUNT=$(nvidia-smi -L 2>/dev/null | wc -l | tr -d ' ')
-  echo "GPU_COUNT=$GPU_COUNT"
+  [ -z "$GPU_COUNT" ] && GPU_COUNT=0
+  if [ -z "$GPU_DRIVER" ] && [ -r /proc/driver/nvidia/version ]; then
+    GPU_DRIVER=$(awk '/NVRM version:/{print $8; exit}' /proc/driver/nvidia/version 2>/dev/null)
+    [ -z "$GPU_DRIVER" ] && GPU_DRIVER=$(tr -s ' ' </proc/driver/nvidia/version | head -1)
+  fi
+  if [ -z "$GPU_DRIVER" ]; then
+    GPU_DRIVER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ')
+  fi
 fi
+if [ -z "$GPU_LINE" ] && command -v rocm-smi >/dev/null; then
+  ROCM_NAME=$(rocm-smi --showproductname 2>/dev/null | awk -F: '/Card series|Card model|GPU/{gsub(/^[ \t]+/,"",$2); if(length($2)){print $2; exit}}')
+  ROCM_VRAM=$(rocm-smi --showmeminfo vram 2>/dev/null | awk '/Total Memory/{gsub(/[^0-9]/,"",$NF); if($NF+0>0){print int($NF/1024/1024); exit}}')
+  ROCM_DRV=$(rocm-smi --showdriverversion 2>/dev/null | awk -F: '/Driver/{gsub(/^[ \t]+/,"",$2); print $2; exit}')
+  if [ -n "$ROCM_NAME" ]; then
+    GPU_NAME="$ROCM_NAME"; GPU_VENDOR=amd; GPU_COUNT=1
+    [ -n "$ROCM_VRAM" ] && GPU_VRAM_TOTAL="$ROCM_VRAM"
+    [ -n "$ROCM_DRV" ] && GPU_DRIVER="$ROCM_DRV"
+    echo "GPU_NAME=$GPU_NAME"
+  fi
+fi
+if [ -z "$GPU_LINE" ] && [ -z "$GPU_NAME" ] && command -v lspci >/dev/null; then
+  GPU_PCI=$(lspci -nn 2>/dev/null | grep -Ei 'VGA|3D|Display' | grep -Eiv 'ASPEED|Matrox|Cirrus|QEMU|Virtio|Microsoft Basic' | head -1)
+  if [ -n "$GPU_PCI" ]; then
+    echo "GPU_PCI=$GPU_PCI"
+    GPU_NAME=$(echo "$GPU_PCI" | sed -E 's/^[0-9a-f:.]+[[:space:]]+(VGA compatible controller|3D controller|Display controller):[[:space:]]+//I')
+    echo "GPU_NAME=$GPU_NAME"
+    echo "$GPU_PCI" | grep -qi nvidia && GPU_VENDOR=nvidia
+    echo "$GPU_PCI" | grep -qiE 'amd|ati|advanced micro' && GPU_VENDOR=amd
+    echo "$GPU_PCI" | grep -qi 'intel' && [ -z "$GPU_VENDOR" ] && GPU_VENDOR=intel
+    GPU_COUNT=1
+  fi
+fi
+# NVIDIA driver version from modules / package even if nvidia-smi query failed
+if [ -z "$GPU_DRIVER" ] && [ -r /proc/driver/nvidia/version ]; then
+  GPU_DRIVER=$(awk '/NVRM version:/{print $8; exit}' /proc/driver/nvidia/version 2>/dev/null)
+fi
+if [ -z "$GPU_DRIVER" ] && command -v modinfo >/dev/null; then
+  GPU_DRIVER=$(modinfo nvidia 2>/dev/null | awk '/^version:/{print $2; exit}')
+fi
+[ -n "$GPU_DRIVER" ] && echo "GPU_DRIVER=$GPU_DRIVER"
+[ -n "$GPU_VENDOR" ] && echo "GPU_VENDOR=$GPU_VENDOR"
+[ -n "$GPU_VRAM_TOTAL" ] && echo "GPU_VRAM_TOTAL=$GPU_VRAM_TOTAL"
+[ -n "$GPU_VRAM_FREE" ] && echo "GPU_VRAM_FREE=$GPU_VRAM_FREE"
+echo "GPU_COUNT=$GPU_COUNT"
+
 probe_svc() {
   name="$1"; kind="$2"; unit="$3"; port="$4"
   state=""; source="probe"
@@ -94,7 +147,7 @@ func ParseDiscovery(raw, reachableHost string) SSHDiscovery {
 		Detections: []string{},
 	}
 	var machineID, hostname, arch string
-	var gpuName, gpuDriver string
+	var gpuName, gpuDriver, gpuVendorHint, gpuPCI string
 	var gpuVRAMTotal, gpuVRAMFree, gpuCount, cpuCores int
 
 	for _, line := range strings.Split(raw, "\n") {
@@ -125,20 +178,47 @@ func ParseDiscovery(raw, reachableHost string) SSHDiscovery {
 			out.Inventory["cpu_model"] = v
 		case "GPU_CSV":
 			out.Inventory["gpu_csv"] = v
-			parts := strings.Split(v, ",")
-			if len(parts) >= 1 {
-				gpuName = strings.TrimSpace(parts[0])
+			name, tot, free, drv := parseGPUCSV(v)
+			if name != "" {
+				gpuName = name
 				out.Inventory["gpu_summary"] = gpuName
 			}
-			if len(parts) >= 2 {
-				gpuVRAMTotal, _ = strconv.Atoi(strings.TrimSpace(parts[1]))
+			if tot > 0 {
+				gpuVRAMTotal = tot
 			}
-			if len(parts) >= 3 {
-				gpuVRAMFree, _ = strconv.Atoi(strings.TrimSpace(parts[2]))
+			if free > 0 {
+				gpuVRAMFree = free
 			}
-			if len(parts) >= 4 {
-				gpuDriver = strings.TrimSpace(parts[3])
+			if drv != "" {
+				gpuDriver = drv
 				out.Inventory["gpu_driver"] = gpuDriver
+			}
+			if gpuVendorHint == "" {
+				gpuVendorHint = "nvidia"
+			}
+		case "GPU_NAME":
+			if strings.TrimSpace(v) != "" {
+				gpuName = strings.TrimSpace(v)
+				out.Inventory["gpu_summary"] = gpuName
+			}
+		case "GPU_DRIVER":
+			if strings.TrimSpace(v) != "" {
+				gpuDriver = strings.TrimSpace(v)
+				out.Inventory["gpu_driver"] = gpuDriver
+			}
+		case "GPU_VENDOR":
+			gpuVendorHint = strings.TrimSpace(v)
+			out.Inventory["gpu_vendor"] = gpuVendorHint
+		case "GPU_PCI":
+			gpuPCI = v
+			out.Inventory["gpu_pci"] = v
+		case "GPU_VRAM_TOTAL":
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+				gpuVRAMTotal = n
+			}
+		case "GPU_VRAM_FREE":
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+				gpuVRAMFree = n
 			}
 		case "GPU_COUNT":
 			gpuCount, _ = strconv.Atoi(strings.TrimSpace(v))
@@ -162,6 +242,9 @@ func ParseDiscovery(raw, reachableHost string) SSHDiscovery {
 		}
 	}
 
+	if gpuName == "" && gpuPCI != "" {
+		gpuName = strings.TrimSpace(gpuPCI)
+	}
 	out.Hardware = AgentHardware{
 		CPUModel:       strMap(out.Inventory, "cpu_model"),
 		CPUCores:       cpuCores,
@@ -177,7 +260,7 @@ func ParseDiscovery(raw, reachableHost string) SSHDiscovery {
 			VRAMMB: gpuVRAMTotal,
 		}}
 	}
-	out.HardwareProfile = buildSSHHardwareProfile(out.Hardware, gpuCount, arch)
+	out.HardwareProfile = buildSSHHardwareProfile(out.Hardware, gpuCount, arch, gpuVendorHint)
 	out.SuggestedCapacity = suggestSSHCapacity(out.Hardware)
 	out.Fingerprint = sshFingerprint(machineID, hostname, arch)
 
@@ -187,6 +270,12 @@ func ParseDiscovery(raw, reachableHost string) SSHDiscovery {
 	}
 	if out.Hardware.CPUModel != "" {
 		out.Detections = append(out.Detections, "CPU "+out.Hardware.CPUModel)
+	}
+	if out.Hardware.GPUSummary != "" {
+		out.Detections = append(out.Detections, "GPU "+out.Hardware.GPUSummary)
+	}
+	if out.Hardware.GPUDriver != "" {
+		out.Detections = append(out.Detections, "driver "+out.Hardware.GPUDriver)
 	}
 	if out.HardwareProfile.Vendor != "" {
 		out.Detections = append(out.Detections, "profil "+out.HardwareProfile.Vendor)
@@ -206,6 +295,33 @@ func ParseDiscovery(raw, reachableHost string) SSHDiscovery {
 		out.Detections = append(out.Detections, "fingerprint")
 	}
 	return out
+}
+
+// parseGPUCSV parses nvidia-smi csv (with or without "MiB" units).
+func parseGPUCSV(v string) (name string, totalMB, freeMB int, driver string) {
+	parts := strings.Split(v, ",")
+	if len(parts) >= 1 {
+		name = strings.TrimSpace(parts[0])
+	}
+	if len(parts) >= 2 {
+		totalMB = parseMemMB(parts[1])
+	}
+	if len(parts) >= 3 {
+		freeMB = parseMemMB(parts[2])
+	}
+	if len(parts) >= 4 {
+		driver = strings.TrimSpace(parts[3])
+	}
+	return
+}
+
+func parseMemMB(s string) int {
+	s = strings.TrimSpace(strings.ToLower(s))
+	s = strings.ReplaceAll(s, "mib", "")
+	s = strings.ReplaceAll(s, "mb", "")
+	s = strings.TrimSpace(s)
+	n, _ := strconv.Atoi(s)
+	return n
 }
 
 func parseSVCLine(v, reachableHost string) DiscoveredService {
@@ -252,7 +368,7 @@ func parseOllamaTagsJSON(raw string) []map[string]any {
 	return out
 }
 
-func buildSSHHardwareProfile(hw AgentHardware, gpuCount int, arch string) AgentHardwareProfile {
+func buildSSHHardwareProfile(hw AgentHardware, gpuCount int, arch, vendorHint string) AgentHardwareProfile {
 	p := AgentHardwareProfile{
 		Vendor:   "cpu",
 		GPUCount: gpuCount,
@@ -262,23 +378,35 @@ func buildSSHHardwareProfile(hw AgentHardware, gpuCount int, arch string) AgentH
 	if p.GPUCount == 0 && hw.GPUSummary != "" {
 		p.GPUCount = 1
 	}
-	if hw.GPUSummary == "" {
+	hint := strings.ToLower(strings.TrimSpace(vendorHint))
+	switch hint {
+	case "nvidia", "amd", "apple", "intel":
+		p.Vendor = hint
+	}
+	if hw.GPUSummary == "" && p.Vendor == "cpu" {
 		_ = arch
 		return p
 	}
 	name := strings.ToLower(hw.GPUSummary)
 	switch {
+	case p.Vendor != "cpu":
+		// keep hint
 	case strings.Contains(name, "nvidia") || strings.Contains(name, "geforce") || strings.Contains(name, "tesla") ||
 		strings.Contains(name, "a100") || strings.Contains(name, "h100") || strings.Contains(name, "l40") ||
-		strings.Contains(name, "rtx") || strings.Contains(name, "quadro"):
+		strings.Contains(name, "rtx") || strings.Contains(name, "quadro") || strings.Contains(name, "titan"):
 		p.Vendor = "nvidia"
-	case strings.Contains(name, "amd") || strings.Contains(name, "radeon") || strings.Contains(name, "instinct"):
+	case strings.Contains(name, "amd") || strings.Contains(name, "radeon") || strings.Contains(name, "instinct") ||
+		strings.Contains(name, "advanced micro"):
 		p.Vendor = "amd"
 	case strings.Contains(name, "apple") || strings.Contains(name, "metal"):
 		p.Vendor = "apple"
+	case strings.Contains(name, "intel") && (strings.Contains(name, "arc") || strings.Contains(name, "xe") || strings.Contains(name, "uhd") || strings.Contains(name, "iris")):
+		p.Vendor = "intel"
 	default:
-		if hw.GPUDriver != "" {
+		if hw.GPUDriver != "" || strings.Contains(name, "[10de:") { // NVIDIA PCI vendor
 			p.Vendor = "nvidia"
+		} else if strings.Contains(name, "[1002:") { // AMD PCI vendor
+			p.Vendor = "amd"
 		}
 	}
 	return p
