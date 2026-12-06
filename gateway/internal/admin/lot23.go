@@ -22,6 +22,7 @@ func (a *API) mountLot23(mux *http.ServeMux, ops []store.Role) {
 	mux.HandleFunc("/api/admin/host-discover", a.Auth.RequireRoles(a.handleHostsNetworkDiscover, ops...))
 	mux.HandleFunc("/api/admin/host-resolve-identity", a.Auth.RequireRoles(a.handleResolveHostIdentity, ops...))
 	mux.HandleFunc("/api/admin/host-probe", a.Auth.RequireRoles(a.handleHostProbe, ops...))
+	mux.HandleFunc("/api/admin/host-ssh-onboard", a.Auth.RequireRoles(a.handleSSHOnboard, ops...))
 	mux.HandleFunc("/api/admin/hosts-bulk", a.Auth.RequireRoles(a.handleHostsBulkByLabel, ops...))
 }
 
@@ -89,6 +90,24 @@ func (a *API) handleLot23HostRoute(w http.ResponseWriter, r *http.Request, hostN
 		if r.Method == http.MethodPost {
 			a.handleHostQuarantine(w, r, hostName)
 			return true
+		}
+	case "ssh":
+		if len(parts) == 2 {
+			a.handleHostSSHConfig(w, r, hostName)
+			return true
+		}
+		if len(parts) >= 3 {
+			switch parts[2] {
+			case "test":
+				a.handleHostSSHTest(w, r, hostName)
+				return true
+			case "exec":
+				a.handleHostSSHExec(w, r, hostName)
+				return true
+			case "ws":
+				a.handleHostSSHWS(w, r, hostName)
+				return true
+			}
 		}
 	case "ssh-bootstrap":
 		if r.Method == http.MethodPost {
@@ -498,7 +517,18 @@ func hostOpsView(host store.Host) map[string]any {
 	return map[string]any{
 		"host":                 host.Name,
 		"id":                   host.ID,
+		"management_mode":      host.ManagementMode,
 		"agent":                hostAgentView(host),
+		"ssh": map[string]any{
+			"configured":  host.SSHConfigured,
+			"host":        host.SSHHost,
+			"port":        host.SSHPort,
+			"user":        host.SSHUser,
+			"auth_mode":   host.SSHAuthMode,
+			"last_error":  host.SSHLastError,
+			"last_ok_at":  host.SSHLastOKAt,
+			"status_label": hostAgentStatusLabel(host),
+		},
 		"fingerprint":          host.Fingerprint,
 		"labels":               labels,
 		"quarantined":          host.Quarantined,

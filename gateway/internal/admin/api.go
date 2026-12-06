@@ -1932,6 +1932,10 @@ func desiredLabel(d store.DesiredState) string {
 }
 
 func hostAgentReachable(host store.Host) bool {
+	if host.ManagementMode == "ssh" {
+		return host.SSHConfigured && host.SSHLastError == "" && host.SSHLastOKAt != nil &&
+			time.Since(*host.SSHLastOKAt) <= 10*time.Minute
+	}
 	if host.AgentBaseURL == "" || host.AgentToken == "" || host.AgentHeartbeatAt == nil {
 		return false
 	}
@@ -1939,6 +1943,20 @@ func hostAgentReachable(host store.Host) bool {
 }
 
 func hostAgentStatusLabel(host store.Host) string {
+	if host.ManagementMode == "ssh" {
+		switch {
+		case !host.SSHConfigured:
+			return "SSH non configuré"
+		case host.SSHLastError != "":
+			return "SSH injoignable"
+		case host.SSHLastOKAt == nil:
+			return "SSH en attente"
+		case time.Since(*host.SSHLastOKAt) > 10*time.Minute:
+			return "SSH inactif"
+		default:
+			return "SSH joignable"
+		}
+	}
 	switch {
 	case host.AgentBaseURL == "" || host.AgentToken == "":
 		return "Non configuré"

@@ -292,6 +292,9 @@ func (a *Auth) sign(sess Session) (string, error) {
 func (a *Auth) attachSession(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
 	token := bearerOrCookie(r)
 	if token == "" {
+		token = strings.TrimSpace(r.URL.Query().Get("token"))
+	}
+	if token == "" {
 		http.Error(w, `{"error":"non authentifié"}`, http.StatusUnauthorized)
 		return
 	}
@@ -405,7 +408,18 @@ func bearerOrCookie(r *http.Request) string {
 	if c, err := r.Cookie("uniflot_session"); err == nil {
 		return c.Value
 	}
+	if c, err := r.Cookie("uniflot_token"); err == nil {
+		return c.Value
+	}
 	return ""
+}
+
+// SessionFromRequest resolves a console session from Authorization, cookie, or ?token=.
+func (a *Auth) SessionFromRequest(r *http.Request) (Session, bool) {
+	if tok := strings.TrimSpace(r.URL.Query().Get("token")); tok != "" {
+		return a.ParseSession(tok)
+	}
+	return a.ParseSession(bearerOrCookie(r))
 }
 
 // DemoAuth is an alias retained for gradual migration of call sites.

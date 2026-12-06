@@ -98,6 +98,45 @@ func (s *Store) UpdateHostAgent(ctx context.Context, hostID, baseURL, token stri
 	return err
 }
 
+// UpdateHostSSH configures SSH management credentials for a host.
+func (s *Store) UpdateHostSSH(ctx context.Context, hostID, mode, sshHost, user, authMode, password, privateKey string, port int) error {
+	if mode == "" {
+		mode = "ssh"
+	}
+	if port <= 0 {
+		port = 22
+	}
+	if authMode == "" {
+		authMode = "password"
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE hosts SET
+			management_mode = $2,
+			ssh_host = $3,
+			ssh_port = $4,
+			ssh_user = $5,
+			ssh_auth_mode = $6,
+			ssh_password = CASE WHEN $7 <> '' THEN $7 ELSE ssh_password END,
+			ssh_private_key = CASE WHEN $8 <> '' THEN $8 ELSE ssh_private_key END
+		WHERE id = $1
+	`, hostID, mode, sshHost, port, user, authMode, password, privateKey)
+	return err
+}
+
+// UpdateHostSSHStatus records last SSH probe outcome.
+func (s *Store) UpdateHostSSHStatus(ctx context.Context, hostID, lastError string, ok bool) error {
+	if ok {
+		_, err := s.pool.Exec(ctx, `
+			UPDATE hosts SET ssh_last_error = '', ssh_last_ok_at = NOW() WHERE id = $1
+		`, hostID)
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE hosts SET ssh_last_error = $2 WHERE id = $1
+	`, hostID, lastError)
+	return err
+}
+
 func (s *Store) UpdateHostAgentSnapshot(ctx context.Context, hostID string, snap HostAgentSnapshot) error {
 	_, err := s.pool.Exec(ctx, `
 		UPDATE hosts SET
