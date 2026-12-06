@@ -29,42 +29,35 @@
       </p>
     </form>
 
-    <div class="table-wrap panel">
-      <table class="table" v-if="filtered.length">
-        <thead>
-          <tr>
-            <th>Libellé</th>
-            <th>Empreinte</th>
-            <th>Portée</th>
-            <th>Restrictions</th>
-            <th class="num">RPM</th>
-            <th>Statut</th>
-            <th v-if="!readOnly">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="k in filtered" :key="k.id">
-            <td>{{ k.label }}</td>
-            <td class="mono">{{ k.fingerprint }}</td>
-            <td>{{ scopeLabel(k.scope) }}</td>
-            <td>
-              <ul class="compact-list">
-                <li v-for="line in restrictionLines(k)" :key="line">{{ line }}</li>
-              </ul>
-            </td>
-            <td class="num">{{ k.rpm_limit || '—' }}</td>
-            <td><span class="badge" :class="statusClass(k.status)">{{ k.status_label }}</span></td>
-            <td v-if="!readOnly" class="actions">
-              <button class="btn" type="button" :disabled="busy || k.status === 'revoked'" @click="startEdit(k)">Modifier</button>
-              <button class="btn" type="button" :disabled="!k.actions?.suspend || busy" @click="act(k.id, 'suspend')">Suspendre</button>
-              <button class="btn" type="button" :disabled="!k.actions?.resume || busy" @click="act(k.id, 'resume')">Réactiver</button>
-              <button class="btn" type="button" :disabled="!k.actions?.revoke || busy" @click="confirmRevoke(k)">Révoquer</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-else class="muted">Aucune clé{{ q ? ' pour cette recherche' : '' }}.</p>
-    </div>
+    <UfDataTable
+      panel
+      storage-key="apps-keys"
+      aria-label="Clés d’application"
+      :columns="keyCols"
+      :rows="filtered"
+      row-key="id"
+      :empty-text="`Aucune clé${q ? ' pour cette recherche' : ''}.`"
+    >
+      <template #cell-fingerprint="{ row }"><span class="mono">{{ row.fingerprint }}</span></template>
+      <template #cell-scope="{ row }">{{ scopeLabel(row.scope) }}</template>
+      <template #cell-restrictions="{ row }">
+        <ul class="compact-list">
+          <li v-for="line in restrictionLines(row)" :key="line">{{ line }}</li>
+        </ul>
+      </template>
+      <template #cell-rpm_limit="{ row }">{{ row.rpm_limit || '—' }}</template>
+      <template #cell-status="{ row }">
+        <span class="badge" :class="statusClass(row.status)">{{ row.status_label }}</span>
+      </template>
+      <template #cell-actions="{ row }">
+        <div class="actions">
+          <button class="btn" type="button" :disabled="busy || row.status === 'revoked'" @click="startEdit(row)">Modifier</button>
+          <button class="btn" type="button" :disabled="!row.actions?.suspend || busy" @click="act(row.id, 'suspend')">Suspendre</button>
+          <button class="btn" type="button" :disabled="!row.actions?.resume || busy" @click="act(row.id, 'resume')">Réactiver</button>
+          <button class="btn" type="button" :disabled="!row.actions?.revoke || busy" @click="confirmRevoke(row)">Révoquer</button>
+        </div>
+      </template>
+    </UfDataTable>
 
     <dialog ref="dlg" aria-labelledby="revoke-title">
       <form method="dialog" class="dlg">
@@ -108,18 +101,21 @@
         </label>
         <button class="btn btn-primary" type="submit" :disabled="busy">Ajouter / mettre à jour</button>
       </form>
-      <table class="table" v-if="mappings.length">
-        <thead><tr><th>Groupe</th><th>Rôle</th><th>Mise à jour</th><th></th></tr></thead>
-        <tbody>
-          <tr v-for="m in mappings" :key="m.id">
-            <td class="mono">{{ m.group_name }}</td>
-            <td>{{ roleLabel(m.role) }}</td>
-            <td>{{ shortDate(m.updated_at) }}</td>
-            <td class="actions"><button class="btn" type="button" :disabled="busy" @click="removeMapping(m.id)">Supprimer</button></td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-else class="muted">Aucun mapping explicite : la gateway garde le rôle réclamé par l’IdP.</p>
+      <UfDataTable
+        storage-key="apps-oidc-map"
+        aria-label="Mappings OIDC"
+        :columns="mappingCols"
+        :rows="mappings"
+        row-key="id"
+        empty-text="Aucun mapping explicite : la gateway garde le rôle réclamé par l’IdP."
+      >
+        <template #cell-group_name="{ row }"><span class="mono">{{ row.group_name }}</span></template>
+        <template #cell-role="{ row }">{{ roleLabel(row.role) }}</template>
+        <template #cell-updated_at="{ row }">{{ shortDate(row.updated_at) }}</template>
+        <template #cell-actions="{ row }">
+          <button class="btn" type="button" :disabled="busy" @click="removeMapping(row.id)">Supprimer</button>
+        </template>
+      </UfDataTable>
     </section>
 
     <section class="panel backup" v-if="isAdmin">
@@ -140,6 +136,8 @@
 </template>
 
 <script setup lang="ts">
+import type { UfColumn } from '~/types/table'
+
 const KeyFields = defineComponent({
   name: 'KeyFields',
   props: {
@@ -274,6 +272,26 @@ const filtered = computed(() => {
     String(k.label).toLowerCase().includes(s) || String(k.fingerprint).toLowerCase().includes(s),
   )
 })
+
+const keyCols = computed<UfColumn[]>(() => {
+  const cols: UfColumn[] = [
+    { key: 'label', label: 'Libellé', width: 140 },
+    { key: 'fingerprint', label: 'Empreinte', width: 160 },
+    { key: 'scope', label: 'Portée', width: 110, getValue: (r) => scopeLabel(r.scope) },
+    { key: 'restrictions', label: 'Restrictions', width: 220, getValue: (r) => restrictionLines(r).join(' · ') },
+    { key: 'rpm_limit', label: 'RPM', width: 80, align: 'right' },
+    { key: 'status', label: 'Statut', width: 110, getValue: (r) => r.status_label || r.status },
+  ]
+  if (!readOnly.value) cols.push({ key: 'actions', label: 'Actions', filterable: false, width: 280 })
+  return cols
+})
+
+const mappingCols: UfColumn[] = [
+  { key: 'group_name', label: 'Groupe', width: 180 },
+  { key: 'role', label: 'Rôle', width: 140, getValue: (r) => roleLabel(r.role) },
+  { key: 'updated_at', label: 'Mise à jour', width: 140, getValue: (r) => shortDate(r.updated_at) },
+  { key: 'actions', label: '', filterable: false, width: 110 },
+]
 
 function scopeLabel(s: string) {
   if (s === 'fleet') return 'Flotte'

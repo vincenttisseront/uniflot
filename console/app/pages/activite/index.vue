@@ -17,70 +17,41 @@
 
     <section class="panel" aria-labelledby="srv-title">
       <h2 id="srv-title">Serveurs</h2>
-      <div class="table-wrap">
-        <table class="table" v-if="activity?.servers?.length">
-          <thead>
-            <tr>
-              <th>Hôte</th>
-              <th>Service</th>
-              <th>Santé</th>
-              <th>Admission</th>
-              <th class="num">Places</th>
-              <th>GPU</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="s in activity.servers" :key="s.service_id">
-              <td>{{ s.host_name }}</td>
-              <td>{{ s.name }}</td>
-              <td>{{ s.health_label }}</td>
-              <td>{{ s.admission_label }}</td>
-              <td class="num">{{ s.active }} / {{ s.capacity }}</td>
-              <td>{{ s.gpu }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-else class="muted">Aucun serveur LLM.</p>
-      </div>
+      <UfDataTable
+        storage-key="act-servers"
+        aria-label="Serveurs"
+        :columns="serverCols"
+        :rows="activity?.servers || []"
+        row-key="service_id"
+        empty-text="Aucun serveur LLM."
+      >
+        <template #cell-seats="{ row }">{{ row.active }} / {{ row.capacity }}</template>
+      </UfDataTable>
     </section>
 
     <section class="panel" aria-labelledby="req-title">
       <h2 id="req-title">Requêtes en cours</h2>
-      <div class="table-wrap">
-        <table class="table" v-if="activity?.active_requests?.length">
-          <thead>
-            <tr>
-              <th>Id corr.</th>
-              <th>Service</th>
-              <th>Modèle</th>
-              <th>Phase</th>
-              <th>Début</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="r in activity.active_requests"
-              :key="r.id"
-              :class="{ 'corr-hit': isCorrHit(r.id) }"
-            >
-              <td class="mono">
-                <button
-                  v-if="r.id"
-                  type="button"
-                  class="corr-link mono"
-                  @click="toggleCorr(r.id)"
-                >{{ r.id }}</button>
-                <span v-else>—</span>
-              </td>
-              <td class="mono">{{ r.service_id }}</td>
-              <td>{{ r.public_model }}</td>
-              <td>{{ r.phase }}</td>
-              <td>{{ formatTime(r.started_at) }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-else class="muted">Aucune requête active.</p>
-      </div>
+      <UfDataTable
+        storage-key="act-requests"
+        aria-label="Requêtes en cours"
+        :columns="reqCols"
+        :rows="activity?.active_requests || []"
+        row-key="id"
+        :row-class="(r) => ({ 'corr-hit': isCorrHit(r.id) })"
+        empty-text="Aucune requête active."
+      >
+        <template #cell-id="{ row }">
+          <button
+            v-if="row.id"
+            type="button"
+            class="corr-link mono"
+            @click="toggleCorr(row.id)"
+          >{{ row.id }}</button>
+          <span v-else>—</span>
+        </template>
+        <template #cell-service_id="{ row }"><span class="mono">{{ row.service_id }}</span></template>
+        <template #cell-started_at="{ row }">{{ formatTime(row.started_at) }}</template>
+      </UfDataTable>
     </section>
 
     <section class="panel timeline-panel" aria-labelledby="tl-title">
@@ -256,29 +227,19 @@
         <button class="btn btn-primary" type="button" @click="exportAgg">Exporter les agrégats</button>
       </div>
       <h3>Agrégats</h3>
-      <div class="table-wrap">
-        <table class="table" v-if="refusals?.aggregates?.length">
-          <thead>
-            <tr>
-              <th>Type</th>
-              <th>Application</th>
-              <th>Modèle</th>
-              <th>Service</th>
-              <th class="num">Nombre</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(a, i) in refusals.aggregates" :key="i">
-              <td>{{ kindLabel(a.kind) }}</td>
-              <td>{{ a.application || '—' }}</td>
-              <td>{{ a.public_model || '—' }}</td>
-              <td class="mono">{{ a.service_id || '—' }}</td>
-              <td class="num">{{ a.count }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-else class="muted">Aucun refus pour ce filtre.</p>
-      </div>
+      <UfDataTable
+        storage-key="act-refusals"
+        aria-label="Agrégats refus"
+        :columns="refusalCols"
+        :rows="refusals?.aggregates || []"
+        :row-key="(_r, i) => i"
+        empty-text="Aucun refus pour ce filtre."
+      >
+        <template #cell-kind="{ row }">{{ kindLabel(row.kind) }}</template>
+        <template #cell-application="{ row }">{{ row.application || '—' }}</template>
+        <template #cell-public_model="{ row }">{{ row.public_model || '—' }}</template>
+        <template #cell-service_id="{ row }"><span class="mono">{{ row.service_id || '—' }}</span></template>
+      </UfDataTable>
     </section>
 
     <p v-if="error" class="error-box" role="alert">{{ error }}</p>
@@ -286,6 +247,31 @@
 </template>
 
 <script setup lang="ts">
+import type { UfColumn } from '~/types/table'
+
+const serverCols: UfColumn[] = [
+  { key: 'host_name', label: 'Hôte', width: 140 },
+  { key: 'name', label: 'Service', width: 140 },
+  { key: 'health_label', label: 'Santé', width: 120 },
+  { key: 'admission_label', label: 'Admission', width: 120 },
+  { key: 'seats', label: 'Places', width: 100, align: 'right', getValue: (r) => `${r.active} / ${r.capacity}` },
+  { key: 'gpu', label: 'GPU', width: 160 },
+]
+const reqCols: UfColumn[] = [
+  { key: 'id', label: 'Id corr.', width: 180 },
+  { key: 'service_id', label: 'Service', width: 160 },
+  { key: 'public_model', label: 'Modèle', width: 140 },
+  { key: 'phase', label: 'Phase', width: 110 },
+  { key: 'started_at', label: 'Début', width: 160, getValue: (r) => formatTime(r.started_at) },
+]
+const refusalCols: UfColumn[] = [
+  { key: 'kind', label: 'Type', width: 120, getValue: (r) => kindLabel(r.kind) },
+  { key: 'application', label: 'Application', width: 140 },
+  { key: 'public_model', label: 'Modèle', width: 140 },
+  { key: 'service_id', label: 'Service', width: 160 },
+  { key: 'count', label: 'Nombre', width: 90, align: 'right' },
+]
+
 type FleetEvent = {
   id: string
   created_at: string
