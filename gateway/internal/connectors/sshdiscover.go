@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -23,8 +24,8 @@ CPU_MODEL=$(lscpu 2>/dev/null | awk -F: '/Model name/{gsub(/^[ \t]+/,"",$2); pri
 [ -z "$CPU_MODEL" ] && CPU_MODEL=$(awk -F: '/model name/{gsub(/^[ \t]+/,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null)
 [ -n "$CPU_MODEL" ] && echo "CPU_MODEL=$CPU_MODEL"
 
-# --- GPU / driver (NVIDIA → AMD/ROCm → PCI fallback) ---
-GPU_NAME=""; GPU_DRIVER=""; GPU_VRAM_TOTAL=""; GPU_VRAM_FREE=""; GPU_COUNT=0; GPU_VENDOR=""; GPU_PCI=""
+# --- GPU / driver (NVIDIA → AMD/ROCm → PCI + sysfs) ---
+GPU_NAME=""; GPU_DRIVER=""; GPU_VRAM_TOTAL=""; GPU_VRAM_FREE=""; GPU_COUNT=0; GPU_VENDOR=""; GPU_PCI=""; GPU_LINE=""
 if command -v nvidia-smi >/dev/null; then
   GPU_LINE=$(nvidia-smi --query-gpu=name,memory.total,memory.free,driver_version --format=csv,noheader,nounits 2>/dev/null | head -1)
   if [ -z "$GPU_LINE" ]; then
@@ -36,43 +37,80 @@ if command -v nvidia-smi >/dev/null; then
   fi
   GPU_COUNT=$(nvidia-smi -L 2>/dev/null | wc -l | tr -d ' ')
   [ -z "$GPU_COUNT" ] && GPU_COUNT=0
+  GPU_DRIVER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ')
   if [ -z "$GPU_DRIVER" ] && [ -r /proc/driver/nvidia/version ]; then
     GPU_DRIVER=$(awk '/NVRM version:/{print $8; exit}' /proc/driver/nvidia/version 2>/dev/null)
-    [ -z "$GPU_DRIVER" ] && GPU_DRIVER=$(tr -s ' ' </proc/driver/nvidia/version | head -1)
-  fi
-  if [ -z "$GPU_DRIVER" ]; then
-    GPU_DRIVER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ')
   fi
 fi
+# AMD: ROCm tools first
 if [ -z "$GPU_LINE" ] && command -v rocm-smi >/dev/null; then
   ROCM_NAME=$(rocm-smi --showproductname 2>/dev/null | awk -F: '/Card series|Card model|GPU/{gsub(/^[ \t]+/,"",$2); if(length($2)){print $2; exit}}')
-  ROCM_VRAM=$(rocm-smi --showmeminfo vram 2>/dev/null | awk '/Total Memory/{gsub(/[^0-9]/,"",$NF); if($NF+0>0){print int($NF/1024/1024); exit}}')
+  ROCM_VRAM=$(rocm-smi --showmeminfo vram 2>/dev/null | awk '/Total Memory \(B\)|Total Memory/{gsub(/[^0-9]/,"",$NF); if($NF+0>1048576){print int($NF/1024/1024); exit} else if($NF+0>0){print int($NF); exit}}')
+  ROCM_USED=$(rocm-smi --showmeminfo vram 2>/dev/null | awk '/Used Memory \(B\)|Used Memory/{gsub(/[^0-9]/,"",$NF); if($NF+0>1048576){print int($NF/1024/1024); exit} else if($NF+0>0){print int($NF); exit}}')
   ROCM_DRV=$(rocm-smi --showdriverversion 2>/dev/null | awk -F: '/Driver/{gsub(/^[ \t]+/,"",$2); print $2; exit}')
-  if [ -n "$ROCM_NAME" ]; then
-    GPU_NAME="$ROCM_NAME"; GPU_VENDOR=amd; GPU_COUNT=1
+  if [ -n "$ROCM_NAME" ] || [ -n "$ROCM_VRAM" ]; then
+    GPU_VENDOR=amd; GPU_COUNT=1
+    [ -n "$ROCM_NAME" ] && GPU_NAME="$ROCM_NAME" && echo "GPU_NAME=$GPU_NAME"
     [ -n "$ROCM_VRAM" ] && GPU_VRAM_TOTAL="$ROCM_VRAM"
+    [ -n "$ROCM_USED" ] && GPU_VRAM_FREE=$((ROCM_VRAM - ROCM_USED))
     [ -n "$ROCM_DRV" ] && GPU_DRIVER="$ROCM_DRV"
-    echo "GPU_NAME=$GPU_NAME"
   fi
 fi
-if [ -z "$GPU_LINE" ] && [ -z "$GPU_NAME" ] && command -v lspci >/dev/null; then
-  GPU_PCI=$(lspci -nn 2>/dev/null | grep -Ei 'VGA|3D|Display' | grep -Eiv 'ASPEED|Matrox|Cirrus|QEMU|Virtio|Microsoft Basic' | head -1)
+# PCI identity (always useful for AMD consumer cards without ROCm)
+if command -v lspci >/dev/null; then
+  GPU_PCI=$(lspci -nn 2>/dev/null | grep -Ei 'VGA|3D|Display' | grep -Eiv 'ASPEED|Matrox|Cirrus|QEMU|Virtio|Microsoft Basic|Intel Corporation.*UHD|Intel Corporation.*HD Graphics' | head -1)
+  if [ -z "$GPU_PCI" ]; then
+    GPU_PCI=$(lspci -nn 2>/dev/null | grep -Ei 'VGA|3D|Display' | grep -Eiv 'ASPEED|Matrox|Cirrus|QEMU|Virtio|Microsoft Basic' | head -1)
+  fi
   if [ -n "$GPU_PCI" ]; then
     echo "GPU_PCI=$GPU_PCI"
-    GPU_NAME=$(echo "$GPU_PCI" | sed -E 's/^[0-9a-f:.]+[[:space:]]+(VGA compatible controller|3D controller|Display controller):[[:space:]]+//I')
-    echo "GPU_NAME=$GPU_NAME"
+    if [ -z "$GPU_NAME" ]; then
+      GPU_NAME=$(echo "$GPU_PCI" | sed -E 's/^[0-9a-f:.]+[[:space:]]+//; s/(VGA compatible controller|3D controller|Display controller)( \[[0-9a-f]+\])?:[[:space:]]+//I')
+      echo "GPU_NAME=$GPU_NAME"
+    fi
     echo "$GPU_PCI" | grep -qi nvidia && GPU_VENDOR=nvidia
-    echo "$GPU_PCI" | grep -qiE 'amd|ati|advanced micro' && GPU_VENDOR=amd
+    echo "$GPU_PCI" | grep -qiE 'amd|ati|advanced micro|\[1002:' && GPU_VENDOR=amd
     echo "$GPU_PCI" | grep -qi 'intel' && [ -z "$GPU_VENDOR" ] && GPU_VENDOR=intel
-    GPU_COUNT=1
+    [ "$GPU_COUNT" = "0" ] && GPU_COUNT=1
   fi
 fi
-# NVIDIA driver version from modules / package even if nvidia-smi query failed
+# sysfs VRAM (amdgpu / xe / i915 expose mem_info_vram_*)
+if [ -z "$GPU_VRAM_TOTAL" ]; then
+  for card in /sys/class/drm/card[0-9]; do
+    [ -f "$card/device/mem_info_vram_total" ] || continue
+    VT=$(cat "$card/device/mem_info_vram_total" 2>/dev/null)
+    VU=$(cat "$card/device/mem_info_vram_used" 2>/dev/null)
+    if [ -n "$VT" ] && [ "$VT" -gt 0 ] 2>/dev/null; then
+      GPU_VRAM_TOTAL=$((VT / 1024 / 1024))
+      if [ -n "$VU" ] && [ "$VU" -ge 0 ] 2>/dev/null; then
+        GPU_VRAM_FREE=$(( (VT - VU) / 1024 / 1024 ))
+      fi
+      break
+    fi
+  done
+fi
+# Kernel driver versions
 if [ -z "$GPU_DRIVER" ] && [ -r /proc/driver/nvidia/version ]; then
   GPU_DRIVER=$(awk '/NVRM version:/{print $8; exit}' /proc/driver/nvidia/version 2>/dev/null)
 fi
 if [ -z "$GPU_DRIVER" ] && command -v modinfo >/dev/null; then
-  GPU_DRIVER=$(modinfo nvidia 2>/dev/null | awk '/^version:/{print $2; exit}')
+  if [ "$GPU_VENDOR" = "amd" ] || lsmod 2>/dev/null | grep -q '^amdgpu'; then
+    GPU_DRIVER=$(modinfo amdgpu 2>/dev/null | awk '/^version:/{print $2; exit}')
+    [ -z "$GPU_DRIVER" ] && [ -r /sys/module/amdgpu/version ] && GPU_DRIVER=$(cat /sys/module/amdgpu/version)
+    [ -z "$GPU_DRIVER" ] && GPU_DRIVER=$(modinfo amdgpu 2>/dev/null | awk '/^vermagic:/{print $2; exit}')
+  fi
+  if [ -z "$GPU_DRIVER" ]; then
+    GPU_DRIVER=$(modinfo nvidia 2>/dev/null | awk '/^version:/{print $2; exit}')
+  fi
+fi
+# drm driver name as last-resort label
+if [ -z "$GPU_DRIVER" ]; then
+  for card in /sys/class/drm/card[0-9]; do
+    if [ -r "$card/device/driver" ]; then
+      GPU_DRIVER=$(basename "$(readlink -f "$card/device/driver" 2>/dev/null)" 2>/dev/null)
+      [ -n "$GPU_DRIVER" ] && break
+    fi
+  done
 fi
 [ -n "$GPU_DRIVER" ] && echo "GPU_DRIVER=$GPU_DRIVER"
 [ -n "$GPU_VENDOR" ] && echo "GPU_VENDOR=$GPU_VENDOR"
@@ -245,6 +283,10 @@ func ParseDiscovery(raw, reachableHost string) SSHDiscovery {
 	if gpuName == "" && gpuPCI != "" {
 		gpuName = strings.TrimSpace(gpuPCI)
 	}
+	gpuName = cleanGPUName(gpuName)
+	if gpuName != "" {
+		out.Inventory["gpu_summary"] = gpuName
+	}
 	out.Hardware = AgentHardware{
 		CPUModel:       strMap(out.Inventory, "cpu_model"),
 		CPUCores:       cpuCores,
@@ -323,6 +365,36 @@ func parseMemMB(s string) int {
 	n, _ := strconv.Atoi(s)
 	return n
 }
+
+// cleanGPUName turns verbose lspci lines into a short product label.
+// e.g. "Advanced Micro Devices, Inc. [AMD/ATI] Navi 32 [Radeon RX 7700 XT / 7800 XT] [1002:747e] (rev c8)"
+// → "Radeon RX 7700 XT / 7800 XT"
+func cleanGPUName(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	// Prefer marketing name in brackets: [Radeon …] / [GeForce …]
+	if m := gpuBracketName.FindStringSubmatch(raw); len(m) == 2 {
+		return strings.TrimSpace(m[1])
+	}
+	// Drop PCI address / class prefix if still present.
+	raw = gpuPCIPrefix.ReplaceAllString(raw, "")
+	raw = gpuClassPrefix.ReplaceAllString(raw, "")
+	// Drop trailing PCI id + rev.
+	raw = gpuPCISuffix.ReplaceAllString(raw, "")
+	raw = strings.ReplaceAll(raw, "Advanced Micro Devices, Inc.", "AMD")
+	raw = strings.ReplaceAll(raw, "[AMD/ATI]", "")
+	raw = strings.Join(strings.Fields(raw), " ")
+	return strings.TrimSpace(raw)
+}
+
+var (
+	gpuBracketName = regexp.MustCompile(`\[((?:Radeon|GeForce|Quadro|Tesla|RTX|RX|Instinct|Arc)[^\]]*)\]`)
+	gpuPCIPrefix   = regexp.MustCompile(`(?i)^[0-9a-f:.]+[[:space:]]+`)
+	gpuClassPrefix = regexp.MustCompile(`(?i)^(VGA compatible controller|3D controller|Display controller)( \[[0-9a-f]+\])?:[[:space:]]*`)
+	gpuPCISuffix   = regexp.MustCompile(`(?i)[[:space:]]*\[[0-9a-f]{4}:[0-9a-f]{4}\].*$`)
+)
 
 func parseSVCLine(v, reachableHost string) DiscoveredService {
 	parts := strings.Split(v, "|")

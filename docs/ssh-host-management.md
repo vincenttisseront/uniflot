@@ -12,7 +12,8 @@ Alternative au `uniflot-host-agent` (:9100). La **passerelle** ouvre des session
 
 1. enregistrement hôte (`management_mode=ssh`)
 2. test SSH (hostname / whoami)
-3. **discovery** : CPU/GPU/driver (nvidia-smi, ROCm, lspci, `/proc/driver/nvidia`), fingerprint, units/ports LLM, modèles Ollama
+3. **discovery** : CPU/GPU/driver/VRAM (nvidia-smi, ROCm, amdgpu sysfs, lspci, `modinfo`), fingerprint, units/ports LLM, modèles Ollama
+   - Catalogue modèles + télémétrie GPU via SSH (pas d’agent :9100)
 4. **enroll** des services détectés dans la flotte (`base_url=http://{ssh_host}:{port}`)
 5. sync inventaire modèles (best-effort)
 

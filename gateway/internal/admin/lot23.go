@@ -730,6 +730,18 @@ func (a *API) handleHostModels(w http.ResponseWriter, r *http.Request, hostName 
 		http.Error(w, `{"error":"hôte introuvable"}`, http.StatusNotFound)
 		return
 	}
+	if host.ManagementMode == "ssh" || (host.SSHConfigured && host.AgentBaseURL == "") {
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		raw, err := connectors.SSHRun(ctx, a.hostSSHEndpoint(host), `curl -sf --max-time 5 http://127.0.0.1:11434/api/tags || true`)
+		if err != nil && strings.TrimSpace(raw) == "" {
+			http.Error(w, `{"error":"catalogue modèles indisponible"}`, http.StatusBadGateway)
+			return
+		}
+		models := connectors.ParseDiscovery("OLLAMA_TAGS_JSON="+strings.TrimSpace(raw)+"\n", host.SSHHost).Models
+		writeJSON(w, map[string]any{"models": models, "engine": "ollama", "mode": "ssh"})
+		return
+	}
 	ha, ok := a.hostAgentCtrl()
 	if !ok {
 		http.Error(w, `{"error":"connecteur host-agent indisponible"}`, http.StatusServiceUnavailable)
@@ -928,6 +940,17 @@ func (a *API) handleHostGPUTelemetry(w http.ResponseWriter, r *http.Request, hos
 	host, err := a.Store.GetHostByName(r.Context(), hostName)
 	if err != nil {
 		http.Error(w, `{"error":"hôte introuvable"}`, http.StatusNotFound)
+		return
+	}
+	if host.ManagementMode == "ssh" || (host.SSHConfigured && host.AgentBaseURL == "") {
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		tel, err := connectors.SSHGPUTelemetryRun(ctx, a.hostSSHEndpoint(host))
+		if err != nil && len(tel.GPUs) == 0 {
+			http.Error(w, `{"error":"télémétrie GPU indisponible"}`, http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, tel)
 		return
 	}
 	ha, ok := a.hostAgentCtrl()
