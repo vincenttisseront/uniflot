@@ -60,6 +60,15 @@
           Ouvrir la fiche (terminal)
         </NuxtLink>
       </div>
+      <UfDiscoveryProgress
+        :steps="sshProgress.steps"
+        :percent="sshProgress.percent"
+        :running="sshProgress.running"
+        :current-label="sshProgress.currentLabel"
+        :failed="!!sshError"
+        :show-when-idle="!!sshResult"
+        title="Découverte SSH"
+      />
       <p v-if="sshError" class="error-box">{{ sshError }}</p>
       <ul v-if="sshResult?.detections?.length" class="detect-chips">
         <li v-for="d in sshResult.detections" :key="d">{{ d }}</li>
@@ -468,11 +477,13 @@ const labelsRaw = ref('')
 const identity = ref<any>(null)
 const probe = ref<any>(null)
 const detecting = ref(false)
+const sshProgress = reactive(useDiscoveryProgress())
 
 async function runSSHOnboard() {
   sshBusy.value = true
   sshError.value = ''
   sshResult.value = null
+  sshProgress.start()
   try {
     sshResult.value = await api('/api/admin/host-ssh-onboard', {
       method: 'POST',
@@ -485,7 +496,9 @@ async function runSSHOnboard() {
     })
     if (!sshResult.value?.ok) {
       sshError.value = sshResult.value?.test?.error || 'SSH KO depuis la passerelle'
+      sshProgress.finishFromResult(sshResult.value, true)
     } else {
+      sshProgress.finishFromResult(sshResult.value, false)
       const n = (sshResult.value.discovered_services || []).length
       toast.success('SSH + découverte OK', `${sshResult.value.host} · ${n} service(s)`)
       if (!sshForm.host_name && sshResult.value.suggested_name) {
@@ -494,6 +507,7 @@ async function runSSHOnboard() {
     }
   } catch (e: any) {
     sshError.value = e.message
+    sshProgress.fail(e.message)
   } finally {
     sshBusy.value = false
   }
