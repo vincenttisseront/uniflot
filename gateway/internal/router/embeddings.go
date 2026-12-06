@@ -185,7 +185,7 @@ func (p *Proxy) callOllamaEmbed(ctx context.Context, cand Candidate, inputs []st
 		"model": cand.UpstreamName,
 		"input": inputs,
 	})
-	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+"/api/embed", bytes.NewReader(payload))
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+UpstreamEmbedPath(svc.Kind), bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
@@ -210,6 +210,24 @@ func (p *Proxy) callOllamaEmbed(ctx context.Context, cand Candidate, inputs []st
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if IsOpenAICompatKind(svc.Kind) {
+		var oa struct {
+			Data []struct {
+				Embedding []float64 `json:"embedding"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &oa); err != nil {
+			return nil, fmt.Errorf("invalid openai embed payload")
+		}
+		out := make([][]float64, 0, len(oa.Data))
+		for _, d := range oa.Data {
+			out = append(out, d.Embedding)
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("empty embeddings")
+		}
+		return out, nil
 	}
 	var parsed struct {
 		Embeddings [][]float64 `json:"embeddings"`
