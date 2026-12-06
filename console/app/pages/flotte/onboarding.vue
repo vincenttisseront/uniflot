@@ -9,7 +9,10 @@
 
     <section class="panel ssh-onboard" aria-labelledby="ssh-onboard-title">
       <h2 id="ssh-onboard-title">Onboarding SSH</h2>
-      <p class="hint">La passerelle se connecte en SSH à l’hôte (pas d’agent Uniflot requis). Session permanente via terminal sur la fiche hôte.</p>
+      <p class="hint">
+        Un clic : connexion SSH, inventaire matériel, fingerprint, scan services LLM (Ollama/vLLM/…),
+        catalogue modèles, et enregistrement automatique des services dans la flotte.
+      </p>
       <div class="detect-primary">
         <label>
           Nom hôte
@@ -47,7 +50,7 @@
       </div>
       <div class="actions">
         <button class="btn btn-primary" type="button" :disabled="sshBusy" @click="runSSHOnboard">
-          {{ sshBusy ? 'Connexion…' : 'Enregistrer + tester SSH + inventaire' }}
+          {{ sshBusy ? 'Découverte…' : 'Ajouter + découverte auto' }}
         </button>
         <NuxtLink
           v-if="sshResult?.host"
@@ -58,8 +61,36 @@
         </NuxtLink>
       </div>
       <p v-if="sshError" class="error-box">{{ sshError }}</p>
+      <ul v-if="sshResult?.detections?.length" class="detect-chips">
+        <li v-for="d in sshResult.detections" :key="d">{{ d }}</li>
+      </ul>
+      <div v-if="sshResult?.discovered_services?.length" class="discovered">
+        <h3>Services détectés &amp; enrollés</h3>
+        <ul>
+          <li v-for="s in sshResult.discovered_services" :key="s.name + s.port">
+            {{ s.name }} · {{ s.kind }} · {{ s.state }} · {{ s.base_url }}
+          </li>
+        </ul>
+        <p v-if="sshResult.enrolled_services?.length" class="note">
+          {{ sshResult.enrolled_services.filter((x: any) => x.ok).length }} service(s) enregistré(s) dans la flotte
+        </p>
+      </div>
+      <div v-if="sshResult?.models?.length" class="discovered">
+        <h3>Modèles Ollama</h3>
+        <ul>
+          <li v-for="m in sshResult.models" :key="m.name">{{ m.name }}</li>
+        </ul>
+      </div>
       <pre v-if="sshResult?.test" class="code mono">{{ sshResult.test.output || JSON.stringify(sshResult.test, null, 2) }}</pre>
-      <pre v-if="sshResult?.inventory" class="code mono">{{ JSON.stringify(sshResult.inventory, null, 2) }}</pre>
+      <details v-if="sshResult?.hardware">
+        <summary>Matériel / fingerprint</summary>
+        <pre class="code mono">{{ JSON.stringify({
+          hardware: sshResult.hardware,
+          hardware_profile: sshResult.hardware_profile,
+          suggested_capacity: sshResult.suggested_capacity,
+          fingerprint: sshResult.fingerprint,
+        }, null, 2) }}</pre>
+      </details>
     </section>
 
     <nav class="wizard-progress" aria-label="Progression onboarding">
@@ -443,14 +474,19 @@ async function runSSHOnboard() {
       method: 'POST',
       body: JSON.stringify({
         ...sshForm,
-        run_inventory: true,
+        run_discovery: true,
+        enroll_services: true,
         labels: { managed_by: 'ssh' },
       }),
     })
     if (!sshResult.value?.ok) {
       sshError.value = sshResult.value?.test?.error || 'SSH KO depuis la passerelle'
     } else {
-      toast.success('SSH OK', sshResult.value.host)
+      const n = (sshResult.value.discovered_services || []).length
+      toast.success('SSH + découverte OK', `${sshResult.value.host} · ${n} service(s)`)
+      if (!sshForm.host_name && sshResult.value.suggested_name) {
+        sshForm.host_name = sshResult.value.suggested_name
+      }
     }
   } catch (e: any) {
     sshError.value = e.message
@@ -738,6 +774,17 @@ h3 { margin: var(--space-4) 0 8px; font-size: 0.98rem; }
 }
 .hit-list { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .discovered ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.detect-chips {
+  list-style: none; padding: 0; margin: 12px 0 0;
+  display: flex; flex-wrap: wrap; gap: 8px;
+}
+.detect-chips li {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 0.85rem;
+  background: color-mix(in srgb, var(--bg, #fff) 92%, var(--accent, #2563eb));
+}
 .overrides {
   margin-top: var(--space-4);
   padding: var(--space-3);

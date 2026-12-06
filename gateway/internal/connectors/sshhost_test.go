@@ -23,6 +23,9 @@ func TestAllowlistedCommands(t *testing.T) {
 	if _, ok := AllowlistedSSHCommands["inventory"]; !ok {
 		t.Fatal("missing inventory")
 	}
+	if _, ok := AllowlistedSSHCommands["discover"]; !ok {
+		t.Fatal("missing discover")
+	}
 	if _, ok := AllowlistedSSHCommands["ollama-restart"]; !ok {
 		t.Fatal("missing ollama-restart")
 	}

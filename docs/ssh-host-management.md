@@ -6,26 +6,43 @@ Alternative au `uniflot-host-agent` (:9100). La **passerelle** ouvre des session
 
 `019_ssh_hosts.sql` — colonnes `management_mode`, `ssh_*` sur `hosts`.
 
+## Découverte automatique (onboard)
+
+`POST /api/admin/host-ssh-onboard` enchaîne, sans étape manuelle :
+
+1. enregistrement hôte (`management_mode=ssh`)
+2. test SSH (hostname / whoami)
+3. **discovery** : CPU/GPU/VRAM, fingerprint, units/ports LLM connus, modèles Ollama
+4. **enroll** des services détectés dans la flotte (`base_url=http://{ssh_host}:{port}`)
+5. sync inventaire modèles (best-effort)
+
+Flags optionnels : `run_discovery` (défaut `true`), `enroll_services` (défaut `true`).
+
+`POST /api/admin/hosts/{host}/discover-services` utilise le même chemin SSH si l’hôte est en mode SSH.
+
 ## API
 
 | Méthode | Chemin | Rôle |
 |---|---|---|
-| POST | `/api/admin/host-ssh-onboard` | crée/maj hôte en mode SSH + test + inventaire |
+| POST | `/api/admin/host-ssh-onboard` | crée/maj hôte + test + découverte + enroll |
 | GET/PUT | `/api/admin/hosts/{host}/ssh` | lire / enregistrer la config SSH |
 | POST | `/api/admin/hosts/{host}/ssh/test` | echo/hostname/whoami |
-| POST | `/api/admin/hosts/{host}/ssh/exec` | commande allow-list (`inventory`, `ollama-status`, …) |
+| POST | `/api/admin/hosts/{host}/ssh/exec` | allow-list (`inventory`/`discover`, `ollama-*`, …) |
+| POST | `/api/admin/hosts/{host}/discover-services` | rediscovery SSH (ou agent) |
 | GET (WS) | `/api/admin/hosts/{host}/ssh/ws?token=` | terminal interactif (xterm) |
 
 Secrets (`ssh_password`, `ssh_private_key`) jamais renvoyés en JSON.
 
 ## Console
 
-- Wizard `/flotte/onboarding` : bloc **Onboarding SSH** en tête
-- Fiche `/flotte/{host}` : config SSH, boutons ops, `UfSSHTerminal`
+- Wizard `/flotte/onboarding` : **Ajouter + découverte auto**
+- Fiche `/flotte/{host}` : Relancer découverte, ops SSH, `UfSSHTerminal`
 
 ## Réseau / firewall
 
-Ouvrir **TCP 22** (ou le port SSH choisi) **depuis la passerelle Uniflot → hôte**.  
+- **TCP 22** (ou port SSH) **passerelle → hôte** (pilotage)
+- Ports LLM (ex. **11434**) **passerelle → hôte** (trafic modèles une fois le service enrollé)
+
 Plus besoin d’ouvrir :9100 pour le pilotage SSH.
 
 ## Sécurité

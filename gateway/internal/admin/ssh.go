@@ -166,35 +166,136 @@ func (a *API) handleHostSSHExec(w http.ResponseWriter, r *http.Request, hostName
 		_ = a.Store.UpdateHostSSHStatus(r.Context(), host.ID, err.Error(), false)
 	} else {
 		_ = a.Store.UpdateHostSSHStatus(r.Context(), host.ID, "", true)
-		if body.Command == "inventory" {
-			inv := connectors.ParseInventory(out)
-			resp["inventory"] = inv
-			a.applySSHInventory(r.Context(), host, inv)
+		cmd := strings.TrimSpace(body.Command)
+		if cmd == "inventory" || cmd == "discover" {
+			disc := connectors.ParseDiscovery(out, host.SSHHost)
+			resp["inventory"] = disc.Inventory
+			resp["discovery"] = disc
+			enrolled, _ := a.applySSHDiscovery(r.Context(), host, disc, true)
+			resp["enrolled_services"] = enrolled
 		}
 	}
 	writeJSON(w, resp)
 }
 
 func (a *API) applySSHInventory(ctx context.Context, host store.Host, inv map[string]any) {
-	snap := store.HostAgentSnapshot{
-		Version:            "ssh",
-		HeartbeatAt:        ptrTime(time.Now().UTC()),
-		InventoryUpdatedAt: ptrTime(time.Now().UTC()),
-		CPUModel:           str(inv["cpu_model"]),
-		GPUSummary:         str(inv["gpu_summary"]),
-		GPUDriver:          str(inv["gpu_driver"]),
-		Fingerprint:        "ssh:" + host.Name + ":" + str(inv["hostname"]),
-		HealthScore:        70,
+	// Legacy path kept for ParseInventory-only callers.
+	disc := connectors.ParseDiscovery("", host.SSHHost)
+	disc.Inventory = inv
+	if v := str(inv["cpu_model"]); v != "" {
+		disc.Hardware.CPUModel = v
+	}
+	if v := str(inv["gpu_summary"]); v != "" {
+		disc.Hardware.GPUSummary = v
+	}
+	if v := str(inv["gpu_driver"]); v != "" {
+		disc.Hardware.GPUDriver = v
 	}
 	if cores := str(inv["cpu_cores"]); cores != "" {
 		if n, err := strconv.Atoi(cores); err == nil {
-			snap.CPUCores = n
+			disc.Hardware.CPUCores = n
 		}
 	}
-	if str(inv["ollama"]) == "active" {
-		snap.HealthScore = 90
+	disc.Fingerprint = "ssh:" + host.Name + ":" + str(inv["hostname"])
+	disc.SuggestedCapacity = 1
+	_, _ = a.applySSHDiscovery(ctx, host, disc, false)
+}
+
+// applySSHDiscovery persists hardware/fingerprint/observed services and optionally enrolls them in the fleet.
+func (a *API) applySSHDiscovery(ctx context.Context, host store.Host, disc connectors.SSHDiscovery, enrollServices bool) ([]map[string]any, error) {
+	now := time.Now().UTC()
+	profile, _ := json.Marshal(disc.HardwareProfile)
+	observed, _ := json.Marshal(map[string]any{
+		"discovered_services": disc.DiscoveredServices,
+		"agent_version":       "ssh",
+		"declared_capacity":   disc.SuggestedCapacity,
+		"suggested_capacity":  disc.SuggestedCapacity,
+		"gpu_vendor":          disc.HardwareProfile.Vendor,
+		"models":              disc.Models,
+		"ollama_version":      disc.OllamaVersion,
+		"management_mode":     "ssh",
+	})
+	score := 40
+	if disc.Hardware.CPUModel != "" || disc.Hardware.CPUCores > 0 {
+		score += 10
 	}
-	_ = a.Store.UpdateHostAgentSnapshot(ctx, host.ID, snap)
+	if disc.Hardware.GPUVRAMMBTotal > 0 || disc.HardwareProfile.Vendor == "cpu" || disc.HardwareProfile.Vendor == "apple" {
+		score += 20
+	}
+	if len(disc.DiscoveredServices) > 0 {
+		score += 15
+	}
+	score += 15 // fresh SSH discovery heartbeat
+	if host.Quarantined {
+		score = minInt(score, 25)
+	}
+	if score > 100 {
+		score = 100
+	}
+	snap := store.HostAgentSnapshot{
+		Version:            "ssh",
+		DeclaredCapacity:   disc.SuggestedCapacity,
+		HeartbeatAt:        &now,
+		InventoryUpdatedAt: &now,
+		CPUModel:           disc.Hardware.CPUModel,
+		CPUCores:           disc.Hardware.CPUCores,
+		GPUSummary:         disc.Hardware.GPUSummary,
+		GPUDriver:          disc.Hardware.GPUDriver,
+		GPUVRAMMB:          disc.Hardware.GPUVRAMMBTotal,
+		GPUVRAMFreeMB:      disc.Hardware.GPUVRAMMBFree,
+		Fingerprint:        disc.Fingerprint,
+		GPUVendor:          disc.HardwareProfile.Vendor,
+		GPUProfileJSON:     string(profile),
+		SuggestedCapacity:  disc.SuggestedCapacity,
+		ObservedConfigJSON: string(observed),
+		HealthScore:        score,
+	}
+	if err := a.Store.UpdateHostAgentSnapshot(ctx, host.ID, snap); err != nil {
+		return nil, err
+	}
+
+	var enrolled []map[string]any
+	if !enrollServices {
+		return enrolled, nil
+	}
+	cap := disc.SuggestedCapacity
+	if cap <= 0 {
+		cap = 1
+	}
+	for _, svc := range disc.DiscoveredServices {
+		if strings.TrimSpace(svc.BaseURL) == "" || strings.TrimSpace(svc.Name) == "" {
+			continue
+		}
+		group, err := a.Store.UpsertCapacityGroup(ctx, host.Name+"-"+svc.Name, cap)
+		if err != nil {
+			continue
+		}
+		hid := host.ID
+		saved, err := a.Store.UpsertService(ctx, store.Service{
+			HostID:          &hid,
+			Name:            svc.Name,
+			Kind:            svc.Kind,
+			BaseURL:         svc.BaseURL,
+			Capacity:        cap,
+			CapacityGroupID: &group.ID,
+			Weight:          1,
+			Priority:        100,
+			DesiredState:    store.DesiredAdmitting,
+			AgentServiceName: svc.Name,
+		})
+		if err != nil {
+			enrolled = append(enrolled, map[string]any{"name": svc.Name, "ok": false, "error": err.Error()})
+			continue
+		}
+		enrolled = append(enrolled, map[string]any{
+			"name":     saved.Name,
+			"id":       saved.ID,
+			"kind":     saved.Kind,
+			"base_url": saved.BaseURL,
+			"ok":       true,
+		})
+	}
+	return enrolled, nil
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
@@ -290,22 +391,25 @@ func (a *API) handleHostSSHWS(w http.ResponseWriter, r *http.Request, hostName s
 	_, _ = io.Copy(io.Discard, stdout)
 }
 
-// handleSSHOnboard creates/updates a host for SSH management and optionally runs inventory.
+// handleSSHOnboard creates/updates a host for SSH management and runs full discovery
+// (hardware, fingerprint, local LLM services, models) then auto-enrolls discovered services.
 func (a *API) handleSSHOnboard(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	var body struct {
-		HostName      string            `json:"host_name"`
-		SSHHost       string            `json:"ssh_host"`
-		SSHPort       int               `json:"ssh_port"`
-		SSHUser       string            `json:"ssh_user"`
-		SSHAuthMode   string            `json:"ssh_auth_mode"`
-		SSHPassword   string            `json:"ssh_password"`
-		SSHPrivateKey string            `json:"ssh_private_key"`
-		Labels        map[string]string `json:"labels"`
-		RunInventory  bool              `json:"run_inventory"`
+		HostName       string            `json:"host_name"`
+		SSHHost        string            `json:"ssh_host"`
+		SSHPort        int               `json:"ssh_port"`
+		SSHUser        string            `json:"ssh_user"`
+		SSHAuthMode    string            `json:"ssh_auth_mode"`
+		SSHPassword    string            `json:"ssh_password"`
+		SSHPrivateKey  string            `json:"ssh_private_key"`
+		Labels         map[string]string `json:"labels"`
+		RunInventory   *bool             `json:"run_inventory"`   // deprecated alias
+		RunDiscovery   *bool             `json:"run_discovery"`   // default true
+		EnrollServices *bool             `json:"enroll_services"` // default true
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
@@ -319,6 +423,17 @@ func (a *API) handleSSHOnboard(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"host_name, ssh_host et ssh_user requis"}`, http.StatusBadRequest)
 		return
 	}
+	runDiscovery := true
+	if body.RunDiscovery != nil {
+		runDiscovery = *body.RunDiscovery
+	} else if body.RunInventory != nil {
+		runDiscovery = *body.RunInventory
+	}
+	enrollServices := true
+	if body.EnrollServices != nil {
+		enrollServices = *body.EnrollServices
+	}
+
 	host, _, err := a.Store.EnsureHost(r.Context(), name)
 	if err != nil {
 		http.Error(w, `{"error":"création hôte impossible"}`, http.StatusInternalServerError)
@@ -338,9 +453,9 @@ func (a *API) handleSSHOnboard(w http.ResponseWriter, r *http.Request) {
 		"host":            host.Name,
 		"management_mode": "ssh",
 		"ssh_configured":  host.SSHConfigured,
-		"note":            "Hôte en mode SSH — plus besoin de uniflot-host-agent pour le pilotage.",
+		"note":            "Hôte en mode SSH — découverte auto (inventaire, services, modèles) sans uniflot-host-agent.",
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	test, err := connectors.SSHTest(ctx, a.hostSSHEndpoint(host))
 	out["test"] = test
@@ -351,15 +466,35 @@ func (a *API) handleSSHOnboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = a.Store.UpdateHostSSHStatus(r.Context(), host.ID, "", true)
-	if body.RunInventory {
-		raw, invErr := connectors.SSHRun(ctx, a.hostSSHEndpoint(host), connectors.InventoryScript)
-		inv := connectors.ParseInventory(raw)
-		out["inventory"] = inv
-		if invErr == nil {
-			a.applySSHInventory(r.Context(), host, inv)
-		} else {
-			out["inventory_error"] = invErr.Error()
+
+	if runDiscovery {
+		disc, discErr := connectors.SSHDiscover(ctx, a.hostSSHEndpoint(host), host.SSHHost)
+		out["discovery"] = disc
+		out["inventory"] = disc.Inventory
+		out["discovered_services"] = disc.DiscoveredServices
+		out["hardware"] = disc.Hardware
+		out["hardware_profile"] = disc.HardwareProfile
+		out["suggested_capacity"] = disc.SuggestedCapacity
+		out["fingerprint"] = disc.Fingerprint
+		out["models"] = disc.Models
+		out["detections"] = disc.Detections
+		if discErr != nil {
+			out["discovery_error"] = discErr.Error()
+			// Still apply whatever was parsed from partial output.
 		}
+		enrolled, applyErr := a.applySSHDiscovery(r.Context(), host, disc, enrollServices)
+		if applyErr != nil {
+			out["apply_error"] = applyErr.Error()
+		}
+		out["enrolled_services"] = enrolled
+		if len(enrolled) > 0 && a.SyncNow != nil {
+			_ = a.SyncNow()
+			out["sync_triggered"] = true
+		}
+		if disc.Hostname != "" && strings.TrimSpace(body.HostName) == "" {
+			out["suggested_name"] = disc.Hostname
+		}
+		out["note"] = "SSH OK — découverte terminée ; services détectés enregistrés dans la flotte (base_url = IP hôte)."
 	}
 	writeJSON(w, out)
 }
