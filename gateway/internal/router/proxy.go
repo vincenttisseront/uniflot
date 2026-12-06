@@ -287,6 +287,10 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 	defer p.Selector.Fleet.Release(req.ServiceID, req.ID)
 
 	svc := cand.Service
+	if IsOpenAICompatKind(svc.Kind) {
+		http.Error(w, `{"error":"service OpenAI-compat — utilisez /v1/chat/completions (ou /v1/embeddings)"}`, http.StatusNotImplemented)
+		return
+	}
 	if (path == "/api/chat" || path == "/api/generate") && OllamaBodyHasImages(body) {
 		okVision, vErr := p.ProbeVisionCapability(r.Context(), svc, cand.UpstreamName)
 		if vErr != nil {
@@ -653,7 +657,8 @@ func ProbeUpstreamDetailed(ctx context.Context, client *http.Client, svc store.S
 	if err != nil {
 		return ProbeResult{Health: store.HealthUnhealthy, Detail: err.Error(), NetworkFail: true}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(svc.BaseURL, "/")+"/api/tags", nil)
+	listPath := UpstreamListPath(svc.Kind)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(svc.BaseURL, "/")+listPath, nil)
 	if err != nil {
 		return ProbeResult{Health: store.HealthUnhealthy, Detail: err.Error(), NetworkFail: true}
 	}
@@ -676,6 +681,15 @@ func ProbeUpstreamDetailed(ctx context.Context, client *http.Client, svc store.S
 	if resp.StatusCode >= 300 {
 		return ProbeResult{Health: store.HealthUnhealthy, Detail: fmt.Sprintf("HTTP %d", resp.StatusCode)}
 	}
+	now := time.Now().UTC()
+	engine := EngineForKind(svc.Kind)
+	if IsOpenAICompatKind(svc.Kind) {
+		models, err := parseOpenAIModelsListBody(body, svc.ID, engine, now)
+		if err != nil {
+			return ProbeResult{Health: store.HealthUnhealthy, Detail: "invalid openai models payload"}
+		}
+		return ProbeResult{Health: store.HealthHealthy, Detail: fmt.Sprintf("HTTP %d", resp.StatusCode), Models: models}
+	}
 	var parsed struct {
 		Models []struct {
 			Name   string `json:"name"`
@@ -686,7 +700,6 @@ func ProbeUpstreamDetailed(ctx context.Context, client *http.Client, svc store.S
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return ProbeResult{Health: store.HealthUnhealthy, Detail: "invalid tags payload"}
 	}
-	now := time.Now().UTC()
 	var models []store.ModelReplica
 	for _, m := range parsed.Models {
 		name := m.Name
@@ -698,7 +711,7 @@ func ProbeUpstreamDetailed(ctx context.Context, client *http.Client, svc store.S
 			PublicName:   name,
 			UpstreamName: name,
 			Digest:       m.Digest,
-			Engine:       "ollama",
+			Engine:       engine,
 			LastSeenAt:   now,
 		})
 	}

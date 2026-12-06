@@ -104,7 +104,8 @@ func (w *WarmPool) Reconcile(ctx context.Context) WarmReconcileReport {
 	}
 
 	for _, svc := range services {
-		if svc.Kind == "mcp" {
+		if svc.Kind == "mcp" || IsOpenAICompatKind(svc.Kind) {
+			// Warm pool uses Ollama /api/ps + keep_alive — skip OpenAI-compat upstreams.
 			continue
 		}
 		row := WarmServiceReport{ServiceID: svc.ID}

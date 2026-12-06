@@ -153,16 +153,24 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	ctxRes := TruncateMessages(msgs, mode, maxTok)
 	stream := req.Stream
 	svc := cand.Service
-
-	shadowPayload, _ := json.Marshal(BuildOllamaChatPayload(
-		req.Model, ctxRes.Messages, stream, tools, req.ToolChoice, req.ResponseFormat,
-	))
+	openaiUp := IsOpenAICompatKind(svc.Kind)
+	shadowPath := UpstreamChatPath(svc.Kind)
+	var shadowPayload []byte
+	if openaiUp {
+		shadowPayload, _ = json.Marshal(BuildOpenAIChatPayload(
+			cand.UpstreamName, ctxRes.Messages, stream, tools, req.ToolChoice, req.ResponseFormat,
+		))
+	} else {
+		shadowPayload, _ = json.Marshal(BuildOllamaChatPayload(
+			cand.UpstreamName, ctxRes.Messages, stream, tools, req.ToolChoice, req.ResponseFormat,
+		))
+	}
 
 	upCtx, cancelUp := context.WithCancel(r.Context())
 	defer cancelUp()
 	corrID := trace.CorrelationID(r.Context(), live.ID)
 
-	resp, latencyMs, err := p.doOllamaChat(upCtx, r, svc, cand.UpstreamName, ctxRes.Messages, stream, tools, req.ToolChoice, req.ResponseFormat)
+	resp, latencyMs, err := p.doUpstreamChat(upCtx, r, svc, cand.UpstreamName, ctxRes.Messages, stream, tools, req.ToolChoice, req.ResponseFormat)
 	if err != nil {
 		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, corrID, 0, latencyMs, err.Error())
 		http.Error(w, `{"error":{"message":"upstream unreachable","type":"server_error"}}`, http.StatusBadGateway)
@@ -175,7 +183,7 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		b, _ := io.ReadAll(resp.Body)
 		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, corrID, resp.StatusCode, latencyMs, strings.TrimSpace(string(b)))
 		if p.Traffic != nil {
-			_ = p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, corrID)
+			_ = p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, shadowPath, shadowPayload, svc, resp.StatusCode, latencyMs, corrID)
 		}
 		http.Error(w, fmt.Sprintf(`{"error":{"message":%q,"type":"upstream_error"}}`, strings.TrimSpace(string(b))), resp.StatusCode)
 		return
@@ -183,8 +191,8 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 
 	p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, corrID, resp.StatusCode, latencyMs, "")
 	if p.Traffic != nil {
-		shadowHit = p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, corrID)
-		p.Traffic.MaybeDualPathCanary(r.Context(), p.HTTP, req.Model, "/api/chat", shadowPayload, svc, resp.StatusCode, latencyMs, corrID, canaryHit)
+		shadowHit = p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, shadowPath, shadowPayload, svc, resp.StatusCode, latencyMs, corrID)
+		p.Traffic.MaybeDualPathCanary(r.Context(), p.HTTP, req.Model, shadowPath, shadowPayload, svc, resp.StatusCode, latencyMs, corrID, canaryHit)
 	}
 
 	streamPol := p.streamPolicySnapshot()
@@ -192,6 +200,11 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	p.WriteOpsHeadersSticky(w, r.Context(), svc, live.ID, sticky)
 	w.Header().Set("X-Uniflot-Context", contextHeaderValue(ctxRes))
 	w.Header().Set("X-Uniflot-Stream", streamModeHeader(streamPol))
+	if openaiUp {
+		w.Header().Set("X-Uniflot-Upstream-Kind", "openai")
+	} else {
+		w.Header().Set("X-Uniflot-Upstream-Kind", "ollama")
+	}
 	if canaryHit {
 		w.Header().Set("X-Uniflot-Canary", "1")
 	}
@@ -208,21 +221,26 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		if wantMCP {
 			w.Header().Set("X-Uniflot-MCP-Tools", fmt.Sprintf("injected=%d,executed=%d", mcpInjected, executed))
 		}
-		mapped, mappedFinish := MapOllamaAssistantToOpenAI(msg, "")
-		if mappedFinish != "" {
-			finish = mappedFinish
+		var payload []byte
+		if openaiUp && executed == 0 {
+			payload = rewriteOpenAIResponseModel(raw, req.Model)
+		} else {
+			mapped, mappedFinish := MapOllamaAssistantToOpenAI(msg, "")
+			if mappedFinish != "" {
+				finish = mappedFinish
+			}
+			payload, _ = json.Marshal(map[string]any{
+				"id":      id,
+				"object":  "chat.completion",
+				"created": created,
+				"model":   req.Model,
+				"choices": []map[string]any{{
+					"index":         0,
+					"message":       mapped,
+					"finish_reason": finish,
+				}},
+			})
 		}
-		payload, _ := json.Marshal(map[string]any{
-			"id":      id,
-			"object":  "chat.completion",
-			"created": created,
-			"model":   req.Model,
-			"choices": []map[string]any{{
-				"index":         0,
-				"message":       mapped,
-				"finish_reason": finish,
-			}},
-		})
 		if cacheKey != "" && executed == 0 {
 			p.Cache.Put(cacheKey, CachedResponse{
 				StatusCode:  http.StatusOK,
@@ -241,15 +259,20 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
-	_ = PipeOpenAISSE(w, observed, cancelUp, streamPol, OpenAISSEMeta{
-		ID:      id,
-		Created: created,
-		Model:   req.Model,
-	})
+	if openaiUp {
+		// Upstream already emits OpenAI SSE — coalesce/passthrough without NDJSON remapping.
+		_ = PipeUpstreamStream(w, observed, cancelUp, streamPol)
+	} else {
+		_ = PipeOpenAISSE(w, observed, cancelUp, streamPol, OpenAISSEMeta{
+			ID:      id,
+			Created: created,
+			Model:   req.Model,
+		})
+	}
 	p.observePerf(r.Context(), req.Model, true, observed, 0)
 }
 
-func (p *Proxy) doOllamaChat(
+func (p *Proxy) doUpstreamChat(
 	ctx context.Context,
 	r *http.Request,
 	svc store.Service,
@@ -260,10 +283,17 @@ func (p *Proxy) doOllamaChat(
 	toolChoice json.RawMessage,
 	responseFormat json.RawMessage,
 ) (*http.Response, int, error) {
-	upstreamPayload, _ := json.Marshal(BuildOllamaChatPayload(
-		upstreamModel, messages, stream, tools, toolChoice, responseFormat,
-	))
-	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+"/api/chat", bytes.NewReader(upstreamPayload))
+	var upstreamPayload []byte
+	if IsOpenAICompatKind(svc.Kind) {
+		upstreamPayload, _ = json.Marshal(BuildOpenAIChatPayload(
+			upstreamModel, messages, stream, tools, toolChoice, responseFormat,
+		))
+	} else {
+		upstreamPayload, _ = json.Marshal(BuildOllamaChatPayload(
+			upstreamModel, messages, stream, tools, toolChoice, responseFormat,
+		))
+	}
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(svc.BaseURL, "/")+UpstreamChatPath(svc.Kind), bytes.NewReader(upstreamPayload))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -285,6 +315,21 @@ func (p *Proxy) doOllamaChat(
 	return resp, latencyMs, nil
 }
 
+// doOllamaChat keeps the historical name for callers/tests; prefers kind-aware routing.
+func (p *Proxy) doOllamaChat(
+	ctx context.Context,
+	r *http.Request,
+	svc store.Service,
+	upstreamModel string,
+	messages []ChatMessage,
+	stream bool,
+	tools []json.RawMessage,
+	toolChoice json.RawMessage,
+	responseFormat json.RawMessage,
+) (*http.Response, int, error) {
+	return p.doUpstreamChat(ctx, r, svc, upstreamModel, messages, stream, tools, toolChoice, responseFormat)
+}
+
 func parseOllamaAssistant(raw []byte) OllamaMessage {
 	var ollama struct {
 		Message  OllamaMessage `json:"message"`
@@ -296,6 +341,13 @@ func parseOllamaAssistant(raw []byte) OllamaMessage {
 		msg.Content = ollama.Response
 	}
 	return msg
+}
+
+func parseUpstreamAssistant(svc store.Service, raw []byte) OllamaMessage {
+	if IsOpenAICompatKind(svc.Kind) {
+		return parseOpenAIAssistant(raw)
+	}
+	return parseOllamaAssistant(raw)
 }
 
 func (p *Proxy) runMCPToolLoop(
@@ -310,7 +362,7 @@ func (p *Proxy) runMCPToolLoop(
 	mcpNames map[string]struct{},
 	wantMCP bool,
 ) (OllamaMessage, string, int) {
-	msg := parseOllamaAssistant(firstRaw)
+	msg := parseUpstreamAssistant(svc, firstRaw)
 	finish := "stop"
 	if len(msg.ToolCalls) > 0 {
 		finish = "tool_calls"
@@ -341,7 +393,7 @@ func (p *Proxy) runMCPToolLoop(
 		}
 		currentMsgs = appendMCPToolResults(currentMsgs, msg.ToolCalls, results)
 
-		resp, _, err := p.doOllamaChat(upCtx, r, svc, upstreamModel, currentMsgs, false, tools, req.ToolChoice, req.ResponseFormat)
+		resp, _, err := p.doUpstreamChat(upCtx, r, svc, upstreamModel, currentMsgs, false, tools, req.ToolChoice, req.ResponseFormat)
 		if err != nil {
 			msg = OllamaMessage{Role: "assistant", Content: "MCP tool follow-up failed: " + err.Error()}
 			return msg, "stop", executed
@@ -352,7 +404,7 @@ func (p *Proxy) runMCPToolLoop(
 			msg = OllamaMessage{Role: "assistant", Content: fmt.Sprintf("upstream error after MCP tools: %s", strings.TrimSpace(string(raw)))}
 			return msg, "stop", executed
 		}
-		msg = parseOllamaAssistant(raw)
+		msg = parseUpstreamAssistant(svc, raw)
 		if len(msg.ToolCalls) == 0 {
 			return msg, "stop", executed
 		}

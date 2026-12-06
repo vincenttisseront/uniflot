@@ -13,9 +13,10 @@ Routes, paramètres et versions **réellement testés**. Une option non listée 
 | Ollama | `POST /api/embed` | si modèle embeddings | Présent |
 | Ollama | `pull` / `delete` / `create` / `push` | **non exposés** → 405 | Testé |
 | OpenAI | `GET /v1/models` | Même registre | Testé lot 2 |
-| OpenAI | `POST /v1/chat/completions` | ± SSE ; tools / `response_format` → Ollama ; vision + MCP-as-tools (lots 16, **19**) | Testé lots 2–3, 13, 16, **19** |
+| OpenAI | `POST /v1/chat/completions` | ± SSE ; tools / `response_format` → Ollama (`kind=ollama`) ; **passthrough** `/v1/chat/completions` pour amont OpenAI-compat (`kind=openai` / llama.cpp / vLLM / TGI) ; vision + MCP-as-tools (lots 16, **19**) | Testé lots 2–3, 13, 16, **19** + openai upstream |
 | OpenAI | `GET /v1/mcp/tools` | Catalogue MCP flotte au format `tools[]` OpenAI | Testé lot **19** |
-| OpenAI | `POST /v1/embeddings` | `input` string ou `string[]` ; batch gateway | Testé lot 13 |
+| OpenAI | `POST /v1/embeddings` | `input` string ou `string[]` ; batch gateway ; amont Ollama `/api/embed` ou OpenAI `/v1/embeddings` selon `kind` | Testé lot 13 + openai upstream |
+| Amont | `kind=openai` (llama.cpp / vLLM / TGI) | Sonde `GET /v1/models` ; chat/embed natifs OpenAI ; warm pool Ollama-only (skip) ; façade client Ollama `/api/*` → 501 (utiliser `/v1`) | Présent |
 | SDK Python | `sdk/python` (`uniflot.Uniflot`) | Drop-in OpenAI SDK ; retries ; `last_headers` `X-Uniflot-*` | Testé lot 16 |
 | SDK TypeScript | `sdk/typescript` (`@uniflot/sdk`) | Drop-in OpenAI SDK ; retries ; `lastHeaders` | Testé lot 16 |
 | MCP | `/mcp/{service}` | Streamable HTTP, `tools/list`, `tools/call` | **2025-03-26** lot 3 |

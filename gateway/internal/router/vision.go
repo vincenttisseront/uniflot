@@ -257,8 +257,9 @@ func modelNameSuggestsVision(name string) bool {
 }
 
 // ProbeVisionCapability calls upstream /api/show and reports vision support.
+// OpenAI-compat upstreams have no /api/show — fall back to name heuristics.
 func (p *Proxy) ProbeVisionCapability(ctx context.Context, svc store.Service, upstreamModel string) (bool, error) {
-	if p == nil {
+	if p == nil || IsOpenAICompatKind(svc.Kind) {
 		return modelNameSuggestsVision(upstreamModel), nil
 	}
 	base := p.HTTP
