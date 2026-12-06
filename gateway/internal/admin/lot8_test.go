@@ -46,4 +46,7 @@ func TestHostInstallOneLinerContainsService(t *testing.T) {
 	if !strings.Contains(cmd, "/usr/local/bin/uniflot-host-agent") {
 		t.Fatalf("one-liner missing binary install path: %s", cmd)
 	}
+	if !strings.Contains(cmd, "releases/download/") {
+		t.Fatalf("one-liner missing release download: %s", cmd)
+	}
 }

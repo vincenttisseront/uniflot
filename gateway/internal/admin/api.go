@@ -2062,15 +2062,24 @@ UNIFLOT_UNIT
 if [ ! -x /usr/local/bin/uniflot-host-agent ]; then
   if [ -n "${UNIFLOT_HOST_AGENT_BIN:-}" ] && [ -f "${UNIFLOT_HOST_AGENT_BIN}" ]; then
     sudo install -m 0755 "${UNIFLOT_HOST_AGENT_BIN}" /usr/local/bin/uniflot-host-agent
-  elif command -v go >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
-    TMP=$(mktemp -d)
-    git clone --depth 1 https://github.com/vincenttisseront/uniflot.git "$TMP/uniflot"
-    (cd "$TMP/uniflot/host-agent" && go build -o uniflot-host-agent ./cmd/uniflot-host-agent)
-    sudo install -m 0755 "$TMP/uniflot/host-agent/uniflot-host-agent" /usr/local/bin/uniflot-host-agent
-    rm -rf "$TMP"
   else
-    echo "Binaire manquant: placez uniflot-host-agent dans /usr/local/bin, ou UNIFLOT_HOST_AGENT_BIN=/chemin/vers/binaire (sinon Go+git requis pour compiler)." >&2
-    exit 1
+    ARCH=$(uname -m)
+    case "$ARCH" in x86_64) A=amd64;; aarch64|arm64) A=arm64;; *) A="";; esac
+    REL="${UNIFLOT_HOST_AGENT_RELEASE:-host-agent-v0.9.0}"
+    if [ -n "$A" ] && command -v curl >/dev/null 2>&1; then
+      curl -fsSL -o /tmp/uniflot-host-agent "https://github.com/vincenttisseront/uniflot/releases/download/${REL}/uniflot-host-agent-linux-${A}"
+      sudo install -m 0755 /tmp/uniflot-host-agent /usr/local/bin/uniflot-host-agent
+      rm -f /tmp/uniflot-host-agent
+    elif command -v go >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
+      TMP=$(mktemp -d)
+      git clone --depth 1 https://github.com/vincenttisseront/uniflot.git "$TMP/uniflot"
+      (cd "$TMP/uniflot/host-agent" && go build -o uniflot-host-agent ./cmd/uniflot-host-agent)
+      sudo install -m 0755 "$TMP/uniflot/host-agent/uniflot-host-agent" /usr/local/bin/uniflot-host-agent
+      rm -rf "$TMP"
+    else
+      echo "Binaire manquant: curl le release host-agent, ou UNIFLOT_HOST_AGENT_BIN=/chemin/binaire." >&2
+      exit 1
+    fi
   fi
 fi
 sudo systemctl daemon-reload
