@@ -67,7 +67,8 @@
       <div class="actions">
         <button class="btn btn-primary" type="button" :disabled="busy" @click="saveSSH">Enregistrer SSH</button>
         <button class="btn" type="button" :disabled="busy" @click="testSSH">Tester</button>
-        <button class="btn" type="button" :disabled="busy" @click="execSSH('inventory')">Inventaire</button>
+        <button class="btn btn-primary" type="button" :disabled="busy" @click="discoverServices">Relancer découverte</button>
+        <button class="btn" type="button" :disabled="busy" @click="execSSH('inventory')">Inventaire SSH</button>
         <button class="btn" type="button" :disabled="busy" @click="execSSH('ollama-status')">Ollama status</button>
         <button class="btn" type="button" :disabled="busy" @click="execSSH('ollama-restart')">Restart Ollama</button>
       </div>
@@ -296,9 +297,18 @@ async function refreshHealth() {
 
 async function discoverServices() {
   busy.value = true
+  error.value = ''
   try {
     const res = await api(`/api/admin/hosts/${hostName.value}/discover-services`, { method: 'POST' })
     discovered.value = res.services || []
+    if (res.models?.length) {
+      models.value = { models: res.models, engine: 'ollama', mode: res.mode }
+    }
+    const nOk = (res.enrolled_services || []).filter((x: any) => x.ok).length
+    okMsg.value = res.mode === 'ssh'
+      ? `Découverte SSH : ${(res.services || []).length} service(s), ${nOk} enrollé(s)`
+      : `Découverte agent : ${(res.services || []).length} service(s)`
+    await load()
   } catch (e: any) {
     error.value = e.message
   } finally {

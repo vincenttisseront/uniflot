@@ -684,6 +684,33 @@ func (a *API) handleHostDiscoverServices(w http.ResponseWriter, r *http.Request,
 		http.Error(w, `{"error":"hôte introuvable"}`, http.StatusNotFound)
 		return
 	}
+	// SSH-managed hosts: discovery runs over SSH (no agent :9100).
+	if host.ManagementMode == "ssh" || (host.SSHConfigured && host.AgentBaseURL == "") {
+		enroll := r.URL.Query().Get("enroll") != "false"
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		defer cancel()
+		disc, err := connectors.SSHDiscover(ctx, a.hostSSHEndpoint(host), host.SSHHost)
+		if err != nil && len(disc.DiscoveredServices) == 0 {
+			http.Error(w, `{"error":"découverte SSH impossible"}`, http.StatusBadGateway)
+			return
+		}
+		enrolled, _ := a.applySSHDiscovery(r.Context(), host, disc, enroll)
+		_ = a.Store.UpdateHostSSHStatus(r.Context(), host.ID, "", true)
+		writeJSON(w, map[string]any{
+			"host":               host.Name,
+			"mode":               "ssh",
+			"services":           disc.DiscoveredServices,
+			"discovery":          disc,
+			"enrolled_services":  enrolled,
+			"detections":         disc.Detections,
+			"models":             disc.Models,
+			"hardware":           disc.Hardware,
+			"hardware_profile":   disc.HardwareProfile,
+			"suggested_capacity": disc.SuggestedCapacity,
+			"fingerprint":        disc.Fingerprint,
+		})
+		return
+	}
 	ha, ok := a.hostAgentCtrl()
 	if !ok {
 		http.Error(w, `{"error":"connecteur host-agent indisponible"}`, http.StatusServiceUnavailable)
@@ -694,7 +721,7 @@ func (a *API) handleHostDiscoverServices(w http.ResponseWriter, r *http.Request,
 		http.Error(w, `{"error":"découverte impossible"}`, http.StatusBadGateway)
 		return
 	}
-	writeJSON(w, map[string]any{"host": host.Name, "services": services})
+	writeJSON(w, map[string]any{"host": host.Name, "mode": "agent", "services": services})
 }
 
 func (a *API) handleHostModels(w http.ResponseWriter, r *http.Request, hostName string) {

@@ -206,7 +206,8 @@ func ParseInventory(raw string) map[string]any {
 
 // AllowlistedSSHCommands maps console ops to remote commands (no free-form shell via REST).
 var AllowlistedSSHCommands = map[string]string{
-	"inventory":      InventoryScript,
+	"inventory":      DiscoveryScript,
+	"discover":       DiscoveryScript,
 	"ollama-status":  "systemctl status --no-pager ollama || true; curl -sf --max-time 2 http://127.0.0.1:11434/api/tags | head -c 500 || true",
 	"ollama-start":   "sudo systemctl start ollama && systemctl is-active ollama",
 	"ollama-stop":    "sudo systemctl stop ollama && systemctl is-active ollama || true",
