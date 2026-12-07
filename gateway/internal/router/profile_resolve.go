@@ -3,6 +3,8 @@ package router
 import (
 	"context"
 	"strings"
+
+	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 )
 
 // ProfileGuarantees are absolute constraints advertised by a logical profile.
@@ -24,10 +26,28 @@ type ResolvedProfile struct {
 	AllModels bool
 }
 
-// ProfileResolver looks up capability profiles. Implemented by store.Store once profiles land.
+// ProfileFromStore maps store.ProfileResolve into the router view.
+func ProfileFromStore(r store.ProfileResolve) ResolvedProfile {
+	p := r.Profile
+	return ResolvedProfile{
+		Name:        p.Name,
+		Description: p.Description,
+		Enabled:     p.Enabled,
+		Guarantees: ProfileGuarantees{
+			RequireJSONSchema: p.RequireJSONSchema,
+			LocalOnly:         p.LocalOnly,
+			MaxContextTokens:  p.MaxContextTokens,
+			FallbackPolicy:    p.FallbackPolicy,
+		},
+		Members:   append([]string(nil), r.Members...),
+		AllModels: r.AllModels,
+	}
+}
+
+// ProfileResolver looks up capability profiles. *store.Store satisfies via ResolveProfileModels / ListEnabledProfiles.
 type ProfileResolver interface {
-	ResolveProfileModels(ctx context.Context, name string) (ResolvedProfile, error)
-	ListEnabledProfiles(ctx context.Context) ([]ResolvedProfile, error)
+	ResolveProfileModels(ctx context.Context, name string) (store.ProfileResolve, error)
+	ListEnabledProfiles(ctx context.Context) ([]store.ServiceProfile, error)
 }
 
 // IsLogicalProfileName reports names that should be treated as profiles, not physical models.
