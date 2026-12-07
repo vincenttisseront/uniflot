@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -13,59 +12,69 @@ import (
 	"github.com/vincenttisseront/uniflot/gateway/internal/store"
 )
 
-// ProfilesStore is the persistence surface for capability profiles.
-// *store.Store satisfies this (ListProfiles, GetProfileByName, UpsertProfile,
-// DeleteProfile, SetProfileMembers, ResolveProfileModels).
-type ProfilesStore interface {
-	ListProfiles(ctx context.Context) ([]store.ServiceProfile, error)
-	GetProfileByName(ctx context.Context, name string) (store.ServiceProfile, error)
-	UpsertProfile(ctx context.Context, p store.ServiceProfile) (store.ServiceProfile, error)
-	DeleteProfile(ctx context.Context, id string) error
-	SetProfileMembers(ctx context.Context, profileID string, publicModels []string) error
-	ResolveProfileModels(ctx context.Context, name string) (store.ProfileResolve, error)
+// CapabilityProfile is the admin JSON shape for a logical capacity profile.
+type CapabilityProfile struct {
+	ID                string    `json:"id,omitempty"`
+	Name              string    `json:"name"`
+	Description       string    `json:"description"`
+	Enabled           bool      `json:"enabled"`
+	RequireJSONSchema bool      `json:"require_json_schema"`
+	LocalOnly         bool      `json:"local_only"`
+	MaxContextTokens  int       `json:"max_context_tokens"`
+	FallbackPolicy    string    `json:"fallback_policy,omitempty"`
+	Members           []string  `json:"members"`
+	CreatedAt         time.Time `json:"created_at,omitempty"`
+	UpdatedAt         time.Time `json:"updated_at,omitempty"`
+	AllModels         bool      `json:"all_models,omitempty"`
 }
 
-func (a *API) profilesStore() ProfilesStore {
-	if a.Store == nil {
-		return nil
+func profileToAPI(p store.ServiceProfile) CapabilityProfile {
+	members := make([]string, 0, len(p.Members))
+	for _, m := range p.Members {
+		if strings.TrimSpace(m.PublicModel) != "" {
+			members = append(members, m.PublicModel)
+		}
 	}
-	return a.Store
+	return CapabilityProfile{
+		ID:                p.ID,
+		Name:              p.Name,
+		Description:       p.Description,
+		Enabled:           p.Enabled,
+		RequireJSONSchema: p.RequireJSONSchema,
+		LocalOnly:         p.LocalOnly,
+		MaxContextTokens:  p.MaxContextTokens,
+		FallbackPolicy:    p.FallbackPolicy,
+		Members:           members,
+		CreatedAt:         p.CreatedAt,
+		UpdatedAt:         p.UpdatedAt,
+		AllModels:         len(members) == 0 && strings.EqualFold(p.Name, "auto"),
+	}
 }
 
 func (a *API) handleProfiles(w http.ResponseWriter, r *http.Request) {
-	ps := a.profilesStore()
-	if ps == nil {
-		http.Error(w, `{"error":"profils indisponibles"}`, http.StatusServiceUnavailable)
+	if a.Store == nil {
+		http.Error(w, `{"error":"store indisponible"}`, http.StatusServiceUnavailable)
 		return
 	}
-	switch r.Method {
-	case http.MethodGet:
-		list, err := ps.ListProfiles(r.Context())
-		if err != nil {
-			http.Error(w, `{"error":"profils indisponibles"}`, http.StatusInternalServerError)
-			return
-		}
-		if list == nil {
-			list = []store.ServiceProfile{}
-		}
-		views := make([]map[string]any, 0, len(list))
-		for _, p := range list {
-			views = append(views, profileView(p, nil))
-		}
-		writeJSON(w, map[string]any{
-			"environment":  a.EnvLabel,
-			"refreshed_at": time.Now().UTC(),
-			"profiles":     views,
-		})
-	default:
+	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
 	}
+	list, err := a.Store.ListProfiles(r.Context())
+	if err != nil {
+		http.Error(w, `{"error":"lecture profils impossible"}`, http.StatusInternalServerError)
+		return
+	}
+	out := make([]CapabilityProfile, 0, len(list))
+	for _, p := range list {
+		out = append(out, profileToAPI(p))
+	}
+	writeJSON(w, map[string]any{"profiles": out})
 }
 
 func (a *API) handleProfileRoutes(w http.ResponseWriter, r *http.Request) {
-	ps := a.profilesStore()
-	if ps == nil {
-		http.Error(w, `{"error":"profils indisponibles"}`, http.StatusServiceUnavailable)
+	if a.Store == nil {
+		http.Error(w, `{"error":"store indisponible"}`, http.StatusServiceUnavailable)
 		return
 	}
 	name := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/admin/profiles/"), "/")
@@ -73,191 +82,104 @@ func (a *API) handleProfileRoutes(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	name = strings.ToLower(strings.TrimSpace(name))
-
 	switch r.Method {
 	case http.MethodGet:
-		p, err := ps.GetProfileByName(r.Context(), name)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				http.Error(w, `{"error":"profil introuvable"}`, http.StatusNotFound)
-				return
-			}
-			http.Error(w, `{"error":"profils indisponibles"}`, http.StatusInternalServerError)
-			return
-		}
-		var resolve *store.ProfileResolve
-		if resolved, err := ps.ResolveProfileModels(r.Context(), name); err == nil {
-			resolve = &resolved
-		}
-		writeJSON(w, profileView(p, resolve))
+		a.getProfile(w, r, name)
 	case http.MethodPut, http.MethodPost:
-		a.upsertProfile(w, r, ps, name)
+		a.putProfile(w, r, name)
 	case http.MethodDelete:
-		if name == "auto" {
-			http.Error(w, `{"error":"le profil « auto » est réservé et ne peut pas être supprimé"}`, http.StatusForbidden)
-			return
-		}
-		p, err := ps.GetProfileByName(r.Context(), name)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				http.Error(w, `{"error":"profil introuvable"}`, http.StatusNotFound)
-				return
-			}
-			http.Error(w, `{"error":"échec suppression"}`, http.StatusInternalServerError)
-			return
-		}
-		if err := ps.DeleteProfile(r.Context(), p.ID); err != nil {
-			http.Error(w, `{"error":"échec suppression"}`, http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, map[string]any{"ok": true, "name": name})
+		a.deleteProfile(w, r, name)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
-func (a *API) upsertProfile(w http.ResponseWriter, r *http.Request, ps ProfilesStore, name string) {
-	body, err := io.ReadAll(r.Body)
+func (a *API) getProfile(w http.ResponseWriter, r *http.Request, name string) {
+	p, err := a.Store.GetProfileByName(r.Context(), name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Error(w, `{"error":"profil introuvable"}`, http.StatusNotFound)
+		return
+	}
 	if err != nil {
+		http.Error(w, `{"error":"lecture profil impossible"}`, http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, profileToAPI(p))
+}
+
+func (a *API) putProfile(w http.ResponseWriter, r *http.Request, name string) {
+	var body CapabilityProfile
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
 		return
 	}
-	var req struct {
-		Description       *string  `json:"description"`
-		Enabled           *bool    `json:"enabled"`
-		RequireJSONSchema *bool    `json:"require_json_schema"`
-		LocalOnly         *bool    `json:"local_only"`
-		MaxContextTokens  *int     `json:"max_context_tokens"`
-		Members           []string `json:"members"`
-	}
-	if len(body) > 0 {
-		if err := json.Unmarshal(body, &req); err != nil {
-			http.Error(w, `{"error":"requête invalide"}`, http.StatusBadRequest)
-			return
-		}
-	}
-
-	cur := store.ServiceProfile{
-		Name:           name,
-		Enabled:        true,
-		FallbackPolicy: store.FallbackCompatibleOnly,
-	}
-	if existing, err := ps.GetProfileByName(r.Context(), name); err == nil {
-		cur = existing
-		cur.Name = name
-	} else if name == "auto" && cur.Description == "" {
-		cur.Description = "Routage automatique sur toute la flotte"
-		cur.ID = "auto"
-	}
-
-	if req.Description != nil {
-		cur.Description = strings.TrimSpace(*req.Description)
-	}
-	if req.Enabled != nil {
-		cur.Enabled = *req.Enabled
-	}
-	if req.RequireJSONSchema != nil {
-		cur.RequireJSONSchema = *req.RequireJSONSchema
-	}
-	if req.LocalOnly != nil {
-		cur.LocalOnly = *req.LocalOnly
-	}
-	if req.MaxContextTokens != nil && *req.MaxContextTokens >= 0 {
-		cur.MaxContextTokens = *req.MaxContextTokens
-	}
-
-	membersProvided := false
-	if len(body) > 0 {
-		var raw map[string]json.RawMessage
-		if err := json.Unmarshal(body, &raw); err == nil {
-			if _, ok := raw["members"]; ok {
-				membersProvided = true
-			}
-		}
-	}
-	members := normalizeMembers(req.Members)
-
-	saved, err := ps.UpsertProfile(r.Context(), cur)
-	if err != nil {
-		http.Error(w, `{"error":"échec enregistrement"}`, http.StatusInternalServerError)
+	body.Name = name
+	if strings.TrimSpace(body.Name) == "" {
+		http.Error(w, `{"error":"name requis"}`, http.StatusBadRequest)
 		return
 	}
-	if membersProvided {
-		if err := ps.SetProfileMembers(r.Context(), saved.ID, members); err != nil {
-			http.Error(w, `{"error":"échec mise à jour des membres"}`, http.StatusInternalServerError)
+	saved, err := a.Store.UpsertProfile(r.Context(), store.ServiceProfile{
+		Name:              body.Name,
+		Description:       body.Description,
+		Enabled:           body.Enabled,
+		RequireJSONSchema: body.RequireJSONSchema,
+		LocalOnly:         body.LocalOnly,
+		MaxContextTokens:  body.MaxContextTokens,
+		FallbackPolicy:    body.FallbackPolicy,
+	})
+	if err != nil {
+		http.Error(w, `{"error":"enregistrement profil impossible"}`, http.StatusInternalServerError)
+		return
+	}
+	if body.Members != nil {
+		if err := a.Store.SetProfileMembers(r.Context(), saved.ID, body.Members); err != nil {
+			http.Error(w, `{"error":"membres profil impossibles"}`, http.StatusInternalServerError)
 			return
 		}
-		// Reload so response includes members.
-		if fresh, err := ps.GetProfileByName(r.Context(), name); err == nil {
-			saved = fresh
+		saved, err = a.Store.GetProfileByName(r.Context(), saved.Name)
+		if err != nil {
+			http.Error(w, `{"error":"relecture profil impossible"}`, http.StatusInternalServerError)
+			return
 		}
 	}
-	writeJSON(w, profileView(saved, nil))
+	writeJSON(w, profileToAPI(saved))
 }
 
-func normalizeMembers(in []string) []string {
-	if in == nil {
-		return []string{}
+func (a *API) deleteProfile(w http.ResponseWriter, r *http.Request, name string) {
+	if strings.EqualFold(strings.TrimSpace(name), "auto") {
+		http.Error(w, `{"error":"profil auto non supprimable"}`, http.StatusBadRequest)
+		return
 	}
-	out := make([]string, 0, len(in))
-	seen := map[string]struct{}{}
-	for _, m := range in {
-		m = strings.TrimSpace(m)
-		if m == "" {
-			continue
-		}
-		key := strings.ToLower(m)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, m)
+	p, err := a.Store.GetProfileByName(r.Context(), name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Error(w, `{"error":"profil introuvable"}`, http.StatusNotFound)
+		return
 	}
-	return out
+	if err != nil {
+		http.Error(w, `{"error":"lecture profil impossible"}`, http.StatusInternalServerError)
+		return
+	}
+	if err := a.Store.DeleteProfile(r.Context(), p.ID); err != nil {
+		http.Error(w, `{"error":"suppression impossible"}`, http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "deleted": p.Name})
 }
 
-func profileMemberNames(members []store.ProfileMember) []string {
-	if len(members) == 0 {
-		return []string{}
+// Ensure seed profile exists (used by tests / optional boot). Not required: migration seeds auto.
+func ensureAutoProfile(ctx context.Context, st *store.Store) error {
+	if st == nil {
+		return nil
 	}
-	out := make([]string, 0, len(members))
-	for _, m := range members {
-		if n := strings.TrimSpace(m.PublicModel); n != "" {
-			out = append(out, n)
-		}
+	_, err := st.GetProfileByName(ctx, "auto")
+	if err == nil || !errors.Is(err, pgx.ErrNoRows) {
+		return err
 	}
-	return out
-}
-
-func profileView(p store.ServiceProfile, resolve *store.ProfileResolve) map[string]any {
-	members := profileMemberNames(p.Members)
-	allModels := false
-	if resolve != nil {
-		allModels = resolve.AllModels
-		if len(resolve.Members) > 0 {
-			members = resolve.Members
-		}
-	} else if len(members) == 0 && strings.EqualFold(p.Name, "auto") {
-		allModels = true
-	}
-	return map[string]any{
-		"id":                  p.ID,
-		"name":                p.Name,
-		"description":         p.Description,
-		"enabled":             p.Enabled,
-		"require_json_schema": p.RequireJSONSchema,
-		"local_only":          p.LocalOnly,
-		"max_context_tokens":  p.MaxContextTokens,
-		"fallback_policy":     p.FallbackPolicy,
-		"members":             members,
-		"all_models":          allModels,
-		"guarantees": map[string]any{
-			"require_json_schema": p.RequireJSONSchema,
-			"local_only":          p.LocalOnly,
-			"max_context_tokens":  p.MaxContextTokens,
-		},
-		"created_at": p.CreatedAt,
-		"updated_at": p.UpdatedAt,
-	}
+	_, err = st.UpsertProfile(ctx, store.ServiceProfile{
+		Name:           "auto",
+		Description:    "Profil par défaut — choisir une réplique compatible dans la flotte",
+		Enabled:        true,
+		FallbackPolicy: store.FallbackCompatibleOnly,
+	})
+	return err
 }

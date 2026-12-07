@@ -19,20 +19,46 @@ import (
 )
 
 // HandleOpenAIModels implements GET /v1/models from the federated catalogue.
+// When Profiles is configured, enabled logical profiles are listed first (e.g. auto).
+// Physical public names remain listed for backward compatibility; opaque clients
+// still must not learn placement from response headers.
 func (p *Proxy) HandleOpenAIModels(w http.ResponseWriter, r *http.Request) {
 	rights := rightsFromRequest(r)
-	models, err := p.Selector.Catalogue(r.Context(), rights)
-	if err != nil {
-		http.Error(w, `{"error":{"message":"inventory unavailable","type":"server_error"}}`, http.StatusInternalServerError)
-		return
-	}
 	type item struct {
 		ID      string `json:"id"`
 		Object  string `json:"object"`
 		Created int64  `json:"created"`
 		OwnedBy string `json:"owned_by"`
 	}
-	data := make([]item, 0, len(models))
+	data := make([]item, 0, 16)
+	seen := map[string]struct{}{}
+	if p.Profiles != nil {
+		if profiles, err := p.Profiles.ListEnabledProfiles(r.Context()); err == nil {
+			for _, pr := range profiles {
+				name := strings.TrimSpace(pr.Name)
+				if name == "" {
+					continue
+				}
+				key := strings.ToLower(name)
+				if _, ok := seen[key]; ok {
+					continue
+				}
+				seen[key] = struct{}{}
+				created := time.Now().Unix()
+				if !pr.UpdatedAt.IsZero() {
+					created = pr.UpdatedAt.Unix()
+				} else if !pr.CreatedAt.IsZero() {
+					created = pr.CreatedAt.Unix()
+				}
+				data = append(data, item{ID: name, Object: "model", Created: created, OwnedBy: "uniflot"})
+			}
+		}
+	}
+	models, err := p.Selector.Catalogue(r.Context(), rights)
+	if err != nil {
+		http.Error(w, `{"error":{"message":"inventory unavailable","type":"server_error"}}`, http.StatusInternalServerError)
+		return
+	}
 	for _, m := range models {
 		live := false
 		for _, rep := range m.Replicas {
@@ -44,6 +70,11 @@ func (p *Proxy) HandleOpenAIModels(w http.ResponseWriter, r *http.Request) {
 		if !live && len(m.Replicas) > 0 {
 			continue
 		}
+		key := strings.ToLower(m.PublicName)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
 		data = append(data, item{
 			ID:      m.PublicName,
 			Object:  "model",
@@ -101,12 +132,15 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 
 	rights := rightsFromRequest(r)
 	sessionID := r.Header.Get("X-Uniflot-Session")
-	live, cand, canaryHit, sticky, err := p.acquirePrimary(r.Context(), req.Model, rights, sessionID, priority)
+	live, cand, canaryHit, sticky, logicalModel, err := p.acquireLogical(r.Context(), req.Model, rights, sessionID, priority)
 	if err != nil {
-		p.writeOpenAIRouteError(w, r, err, req.Model)
+		p.writeOpenAIRouteError(w, r, err, logicalModel)
 		return
 	}
 	defer p.Selector.Fleet.Release(live.ServiceID, live.ID)
+	if logicalModel == "" {
+		logicalModel = req.Model
+	}
 
 	msgs, hasVision, err := req.ToChatMessages()
 	if err != nil {
@@ -172,8 +206,15 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 
 	resp, latencyMs, err := p.doUpstreamChat(upCtx, r, svc, cand.UpstreamName, ctxRes.Messages, stream, tools, req.ToolChoice, req.ResponseFormat)
 	if err != nil {
-		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, corrID, 0, latencyMs, err.Error())
-		http.Error(w, `{"error":{"message":"upstream unreachable","type":"server_error"}}`, http.StatusBadGateway)
+		p.recordCanaryOutcome(r.Context(), logicalModel, canaryHit, cand, corrID, 0, latencyMs, err.Error())
+		msg := "upstream unreachable"
+		if !IsOperatorSession(r) {
+			msg = SanitizeUpstreamError(err.Error())
+			if msg == "" || msg == err.Error() {
+				msg = "upstream unreachable"
+			}
+		}
+		http.Error(w, fmt.Sprintf(`{"error":{"message":%q,"type":"server_error"}}`, msg), http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
@@ -181,22 +222,26 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	shadowHit := false
 	if resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(resp.Body)
-		p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, corrID, resp.StatusCode, latencyMs, strings.TrimSpace(string(b)))
+		detail := strings.TrimSpace(string(b))
+		p.recordCanaryOutcome(r.Context(), logicalModel, canaryHit, cand, corrID, resp.StatusCode, latencyMs, detail)
 		if p.Traffic != nil {
-			_ = p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, shadowPath, shadowPayload, svc, resp.StatusCode, latencyMs, corrID)
+			_ = p.Traffic.MaybeShadow(r.Context(), p.HTTP, logicalModel, shadowPath, shadowPayload, svc, resp.StatusCode, latencyMs, corrID)
 		}
-		http.Error(w, fmt.Sprintf(`{"error":{"message":%q,"type":"upstream_error"}}`, strings.TrimSpace(string(b))), resp.StatusCode)
+		if !IsOperatorSession(r) {
+			detail = SanitizeUpstreamError(detail)
+		}
+		http.Error(w, fmt.Sprintf(`{"error":{"message":%q,"type":"upstream_error"}}`, detail), resp.StatusCode)
 		return
 	}
 
-	p.recordCanaryOutcome(r.Context(), req.Model, canaryHit, cand, corrID, resp.StatusCode, latencyMs, "")
+	p.recordCanaryOutcome(r.Context(), logicalModel, canaryHit, cand, corrID, resp.StatusCode, latencyMs, "")
 	if p.Traffic != nil {
-		shadowHit = p.Traffic.MaybeShadow(r.Context(), p.HTTP, req.Model, shadowPath, shadowPayload, svc, resp.StatusCode, latencyMs, corrID)
-		p.Traffic.MaybeDualPathCanary(r.Context(), p.HTTP, req.Model, shadowPath, shadowPayload, svc, resp.StatusCode, latencyMs, corrID, canaryHit)
+		shadowHit = p.Traffic.MaybeShadow(r.Context(), p.HTTP, logicalModel, shadowPath, shadowPayload, svc, resp.StatusCode, latencyMs, corrID)
+		p.Traffic.MaybeDualPathCanary(r.Context(), p.HTTP, logicalModel, shadowPath, shadowPayload, svc, resp.StatusCode, latencyMs, corrID, canaryHit)
 	}
 
 	streamPol := p.streamPolicySnapshot()
-	p.RecordFailoverIfNeeded(r.Context(), req.Model, svc.ID, live.ID)
+	p.RecordFailoverIfNeeded(r.Context(), logicalModel, svc.ID, live.ID)
 	p.WriteOpsHeadersSticky(w, r.Context(), svc, live.ID, sticky)
 	w.Header().Set("X-Uniflot-Context", contextHeaderValue(ctxRes))
 	w.Header().Set("X-Uniflot-Stream", streamModeHeader(streamPol))
@@ -211,9 +256,14 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	if shadowHit {
 		w.Header().Set("X-Uniflot-Shadow", "1")
 	}
+	p.applyClientOpacity(w, r, live.ID)
 	id := "chatcmpl-" + live.ID
 	created := time.Now().Unix()
-	observed := metrics.NewObservedReader(resp.Body)
+	bodyReader := io.Reader(resp.Body)
+	if openaiUp && stream {
+		bodyReader = NewRewriteSSEModelReader(resp.Body, logicalModel)
+	}
+	observed := metrics.NewObservedReader(bodyReader)
 
 	if !stream {
 		raw, _ := io.ReadAll(observed)
@@ -223,7 +273,7 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		}
 		var payload []byte
 		if openaiUp && executed == 0 {
-			payload = rewriteOpenAIResponseModel(raw, req.Model)
+			payload = rewriteOpenAIResponseModel(raw, logicalModel)
 		} else {
 			mapped, mappedFinish := MapOllamaAssistantToOpenAI(msg, "")
 			if mappedFinish != "" {
@@ -233,7 +283,7 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 				"id":      id,
 				"object":  "chat.completion",
 				"created": created,
-				"model":   req.Model,
+				"model":   logicalModel,
 				"choices": []map[string]any{{
 					"index":         0,
 					"message":       mapped,
@@ -251,7 +301,7 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(payload)
-		p.observePerf(r.Context(), req.Model, false, observed, float64(latencyMs))
+		p.observePerf(r.Context(), logicalModel, false, observed, float64(latencyMs))
 		return
 	}
 
@@ -260,16 +310,16 @@ func (p *Proxy) HandleOpenAIChatCompletions(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 	if openaiUp {
-		// Upstream already emits OpenAI SSE — coalesce/passthrough without NDJSON remapping.
+		// Upstream already emits OpenAI SSE — coalesce/passthrough; model rewritten via RewriteSSEModelReader.
 		_ = PipeUpstreamStream(w, observed, cancelUp, streamPol)
 	} else {
 		_ = PipeOpenAISSE(w, observed, cancelUp, streamPol, OpenAISSEMeta{
 			ID:      id,
 			Created: created,
-			Model:   req.Model,
+			Model:   logicalModel,
 		})
 	}
-	p.observePerf(r.Context(), req.Model, true, observed, 0)
+	p.observePerf(r.Context(), logicalModel, true, observed, 0)
 }
 
 func (p *Proxy) doUpstreamChat(

@@ -31,6 +31,8 @@ type Proxy struct {
 	Cache              *ResponseCache // optional: semantic response cache (lot 14)
 	// MCP optional: fleet MCP catalogue as OpenAI tools (lot 19).
 	MCP MCPToolsBridge
+	// Profiles optional: capability profiles (auto, …) → concrete public models.
+	Profiles ProfileResolver
 
 	contextMu        sync.RWMutex
 	contextMode      store.ContextMode
@@ -393,6 +395,54 @@ func (p *Proxy) handleInference(w http.ResponseWriter, r *http.Request, path str
 		fallbackTTFT = 0
 	}
 	p.observePerf(r.Context(), meta.Model, streaming, observed, fallbackTTFT)
+}
+
+// acquireLogical resolves capability profiles then acquires a seat.
+// logicalName is what clients must see in response.model (profile or physical).
+func (p *Proxy) acquireLogical(ctx context.Context, requested string, rights ClientRights, sessionID string, class PriorityClass) (*LiveRequest, Candidate, bool, StickyOutcome, string, error) {
+	requested = strings.TrimSpace(requested)
+	logical := requested
+	if p != nil && p.Profiles != nil && requested != "" {
+		if res, err := p.Profiles.ResolveProfileModels(ctx, requested); err == nil {
+			rp := ProfileFromStore(res)
+			if rp.Enabled {
+				logical = rp.Name
+				var catalogueNames []string
+				if p.Selector != nil {
+					if models, cerr := p.Selector.Catalogue(ctx, rights); cerr == nil {
+						for _, m := range models {
+							catalogueNames = append(catalogueNames, m.PublicName)
+						}
+					}
+				}
+				expanded := ExpandProfileToModels(rp, catalogueNames)
+				if len(expanded) == 0 {
+					return nil, Candidate{}, false, StickyOutcome{}, logical, ErrNoReplica
+				}
+				var lastErr error
+				for _, name := range expanded {
+					live, cand, canary, sticky, err := p.acquirePrimary(ctx, name, rights, sessionID, class)
+					if err == nil {
+						return live, cand, canary, sticky, logical, nil
+					}
+					lastErr = err
+				}
+				if lastErr == nil {
+					lastErr = ErrNoReplica
+				}
+				return nil, Candidate{}, false, StickyOutcome{}, logical, lastErr
+			}
+		}
+	}
+	live, cand, canary, sticky, err := p.acquirePrimary(ctx, requested, rights, sessionID, class)
+	return live, cand, canary, sticky, logical, err
+}
+
+func (p *Proxy) applyClientOpacity(w http.ResponseWriter, r *http.Request, requestID string) {
+	if IsOperatorSession(r) {
+		return
+	}
+	WriteClientSafeHeaders(w, requestID)
 }
 
 func (p *Proxy) acquirePrimary(ctx context.Context, publicModel string, rights ClientRights, sessionID string, class PriorityClass) (*LiveRequest, Candidate, bool, StickyOutcome, error) {
