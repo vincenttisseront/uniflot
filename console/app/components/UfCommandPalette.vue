@@ -47,19 +47,11 @@ const models = ref<any[]>([])
 type Item = { id: string; kind: string; label: string; run: () => void }
 
 const pages: Item[] = [
-  { id: 'p-overview', kind: 'page', label: 'Vue d’ensemble', run: () => navigateTo('/vue-ensemble') },
-  { id: 'p-activity', kind: 'page', label: 'Activité', run: () => navigateTo('/activite') },
-  { id: 'p-fleet', kind: 'page', label: 'Flotte', run: () => navigateTo('/flotte') },
-  { id: 'p-discover', kind: 'page', label: 'Discover réseau', run: () => navigateTo('/flotte/discover') },
-  { id: 'p-onboard', kind: 'page', label: 'Onboarding hôte', run: () => navigateTo('/flotte/onboarding') },
-  { id: 'p-models', kind: 'page', label: 'Modèles', run: () => navigateTo('/modeles') },
-  { id: 'p-mcp', kind: 'page', label: 'MCP', run: () => navigateTo('/mcp') },
+  { id: 'p-assistant', kind: 'page', label: 'Assistant', run: () => navigateTo('/assistant') },
+  { id: 'p-integration', kind: 'page', label: 'Intégration API', run: () => navigateTo('/integration') },
+  { id: 'p-deps', kind: 'page', label: 'Dépendances', run: () => navigateTo('/dependances') },
   { id: 'p-apps', kind: 'page', label: 'Applications', run: () => navigateTo('/applications') },
-  { id: 'p-audit', kind: 'page', label: 'Audit', run: () => navigateTo('/audit') },
-  { id: 'p-presets', kind: 'page', label: 'Presets IDE', run: () => navigateTo('/presets') },
   { id: 'p-chat', kind: 'page', label: 'Chat', run: () => navigateTo('/chat') },
-  { id: 'p-workspace', kind: 'page', label: 'Workspace', run: () => navigateTo('/workspace') },
-  { id: 'a-sync', kind: 'action', label: 'Sync inventaire maintenant', run: () => api('/api/admin/sync', { method: 'POST' }).catch(() => {}) },
 ]
 
 const filtered = computed(() => {

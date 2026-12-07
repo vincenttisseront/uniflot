@@ -30,7 +30,7 @@ onMounted(async () => {
     user.value = res.user
     role.value = res.role
     env.value = res.environment
-    await navigateTo(res.role === 'utilisateur_chat' ? '/chat' : '/vue-ensemble')
+    await navigateTo(res.role === 'utilisateur_chat' ? '/chat' : '/assistant')
   } catch (e: any) {
     error.value = e.message || 'Échec SSO'
   }
