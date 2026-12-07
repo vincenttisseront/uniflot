@@ -6,7 +6,7 @@
       <BrandLogo
         v-if="showNav"
         size="md"
-        :link-to="isChatOnly ? '/chat' : '/vue-ensemble'"
+        :link-to="isChatOnly ? '/chat' : '/assistant'"
       />
       <BrandLogo v-else size="sm" :show-wordmark="true" />
       <UfEnvChip v-if="env" :env="env" />
@@ -185,7 +185,7 @@ const railOpen = computed(() => !!railHost.value)
 const navOpen = ref(false)
 const cmdOpen = ref(false)
 const globalQ = ref('')
-const appVersion = computed(() => String(config.public.appVersion || '0.9.0'))
+const appVersion = computed(() => String(config.public.appVersion || '0.9.1'))
 
 const showNav = computed(() => !route.path.startsWith('/login') && !!token.value)
 const isChatOnly = computed(() => role.value === 'utilisateur_chat')
@@ -206,41 +206,15 @@ const roleLabel = computed(() => {
 
 const navGroups = computed(() => [
   {
-    id: 'pilotage',
-    label: t('nav.group.pilotage'),
-    incident: true,
-    items: [
-      { to: '/vue-ensemble', label: t('nav.overview'), icon: 'overview', incident: true },
-      { to: '/activite', label: t('nav.activity'), icon: 'activity', incident: true },
-      { to: '/flotte', label: t('nav.fleet'), icon: 'fleet', incident: true },
-    ],
-  },
-  {
-    id: 'catalogue',
-    label: t('nav.group.catalogue'),
+    id: 'guide',
+    label: t('nav.group.guide'),
     incident: false,
     items: [
-      { to: '/modeles', label: t('nav.models'), icon: 'models', incident: false },
-      { to: '/mcp', label: t('nav.mcp'), icon: 'mcp', incident: false },
-    ],
-  },
-  {
-    id: 'acces',
-    label: t('nav.group.acces'),
-    incident: false,
-    items: [
+      { to: '/assistant', label: t('nav.assistant'), icon: 'overview', incident: false },
+      { to: '/integration', label: t('nav.integration'), icon: 'presets', incident: false },
+      { to: '/dependances', label: t('nav.deps'), icon: 'fleet', incident: true },
       { to: '/applications', label: t('nav.apps'), icon: 'apps', incident: false },
-      { to: '/presets', label: t('nav.presets'), icon: 'presets', incident: false },
-    ],
-  },
-  {
-    id: 'conformite',
-    label: t('nav.group.conformite'),
-    incident: true,
-    items: [
-      { to: '/audit', label: t('nav.audit'), icon: 'audit', incident: true },
       { to: '/chat', label: t('nav.chat'), icon: 'chat', incident: false },
-      { to: '/workspace', label: t('nav.workspace'), icon: 'settings', incident: false },
     ],
   },
 ])

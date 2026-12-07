@@ -24,7 +24,7 @@ Sans Go sur l’hôte :
 
 ```bash
 ARCH=$(uname -m); case "$ARCH" in x86_64) A=amd64;; aarch64|arm64) A=arm64;; *) echo unsupported; exit 1;; esac
-curl -fsSL -o /tmp/uniflot-host-agent "https://github.com/vincenttisseront/uniflot/releases/download/host-agent-v0.9.0/uniflot-host-agent-linux-${A}"
+curl -fsSL -o /tmp/uniflot-host-agent "https://github.com/vincenttisseront/uniflot/releases/download/host-agent-v0.9.1/uniflot-host-agent-linux-${A}"
 sudo install -m 0755 /tmp/uniflot-host-agent /usr/local/bin/uniflot-host-agent
 ```
 

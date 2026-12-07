@@ -2095,7 +2095,7 @@ if [ ! -x /usr/local/bin/uniflot-host-agent ]; then
   else
     ARCH=$(uname -m)
     case "$ARCH" in x86_64) A=amd64;; aarch64|arm64) A=arm64;; *) A="";; esac
-    REL="${UNIFLOT_HOST_AGENT_RELEASE:-host-agent-v0.9.0}"
+    REL="${UNIFLOT_HOST_AGENT_RELEASE:-host-agent-v0.9.1}"
     if [ -n "$A" ] && command -v curl >/dev/null 2>&1; then
       curl -fsSL -o /tmp/uniflot-host-agent "https://github.com/vincenttisseront/uniflot/releases/download/${REL}/uniflot-host-agent-linux-${A}"
       sudo install -m 0755 /tmp/uniflot-host-agent /usr/local/bin/uniflot-host-agent

@@ -172,7 +172,7 @@ func (p *Proxy) handleFleet(w http.ResponseWriter, r *http.Request, info *auth.C
 			},
 			"serverInfo": map[string]any{
 				"name":    "uniflot-fleet",
-				"version": "0.9.0",
+				"version": "0.9.1",
 			},
 			"instructions": "Catalogue MCP flotte Uniflot. Les outils exposés dépendent des ACL de la clé cliente et des backends actuellement sains.",
 		})
