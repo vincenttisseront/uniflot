@@ -221,6 +221,7 @@ const navGroups = computed(() => [
     incident: false,
     items: [
       { to: '/modeles', label: t('nav.models'), icon: 'models', incident: false },
+      { to: '/profils', label: t('nav.profiles'), icon: 'models', incident: false },
       { to: '/mcp', label: t('nav.mcp'), icon: 'mcp', incident: false },
     ],
   },
