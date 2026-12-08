@@ -107,6 +107,11 @@
               class="tok-rate mono tabular"
               aria-label="Débit tokens par seconde"
             >{{ formatTokRate(msg, i) }}</span>
+            <NuxtLink
+              v-if="msg.role === 'assistant' && msg.requestId"
+              class="request-link"
+              :to="`/dependances?request=${encodeURIComponent(msg.requestId)}`"
+            >Chemin réel {{ msg.requestId }}</NuxtLink>
           </div>
         </div>
         <p v-if="!messages.length" class="empty">Aucun message pour l’instant.</p>
@@ -122,6 +127,7 @@ type Msg = {
   content: string
   canary?: boolean
   shadow?: boolean
+  requestId?: string
   tokensPerSec?: number | null
   startedAt?: number
   tokenCount?: number
@@ -275,6 +281,7 @@ function applyOpsHeaders(res: Response, assistant: Msg) {
   // #18 — liseré canary / shadow
   assistant.canary = res.headers.get('X-Uniflot-Canary') === '1'
   assistant.shadow = res.headers.get('X-Uniflot-Shadow') === '1'
+  assistant.requestId = res.headers.get('X-Uniflot-Request') || res.headers.get('X-Request-Id') || ''
 }
 
 async function send() {

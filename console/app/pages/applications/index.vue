@@ -1,6 +1,7 @@
 <template>
   <div>
     <UfBreadcrumb :crumbs="[{ label: 'Applications' }]" />
+    <UfLinkPath :segments="pathSegments" />
     <h1>Clés par application</h1>
     <p class="meta">
       Une clé par application, filtrée par IP. Le secret n’est affiché qu’une fois.
@@ -38,6 +39,18 @@
       row-key="id"
       :empty-text="`Aucune clé${q ? ' pour cette recherche' : ''}.`"
     >
+      <template #cell-label="{ row }">
+        <button class="linkish" type="button" @click="selectedId = row.id">{{ row.label }}</button>
+      </template>
+      <template #cell-links="{ row }">
+        <ul class="compact-list">
+          <li>{{ cidrText(row) }}</li>
+          <li>profil {{ profileFor(row) }}</li>
+          <li>dernier hôte {{ lastHost(row) }}</li>
+          <li v-if="lastIp(row)">refus IP {{ lastIp(row) }}</li>
+          <li>plafond {{ row.rpm_limit ? `${row.rpm_limit}/min` : 'illimité' }}</li>
+        </ul>
+      </template>
       <template #cell-fingerprint="{ row }"><span class="mono">{{ row.fingerprint }}</span></template>
       <template #cell-scope="{ row }">{{ scopeLabel(row.scope) }}</template>
       <template #cell-restrictions="{ row }">
@@ -253,7 +266,11 @@ const isAdmin = computed(() => role.value === 'administrateur')
 const readOnly = computed(() => role.value === 'operateur')
 const keys = ref<any[]>([])
 const mappings = ref<any[]>([])
-const q = ref('')
+const route = useRoute()
+const q = ref(typeof route.query.q === 'string' ? route.query.q : '')
+const selectedId = ref('')
+const profiles = ref<any[]>([])
+const refusals = ref<any[]>([])
 const error = ref('')
 const busy = ref(false)
 const showCreate = ref(false)
@@ -283,6 +300,7 @@ const filtered = computed(() => {
 const keyCols = computed<UfColumn[]>(() => {
   const cols: UfColumn[] = [
     { key: 'label', label: 'Libellé', width: 140 },
+    { key: 'links', label: 'Liaisons', width: 240, getValue: (r) => [cidrText(r), profileFor(r), lastHost(r)].join(' · ') },
     { key: 'fingerprint', label: 'Empreinte', width: 160 },
     { key: 'scope', label: 'Portée', width: 110, getValue: (r) => scopeLabel(r.scope) },
     { key: 'restrictions', label: 'Restrictions', width: 220, getValue: (r) => restrictionLines(r).join(' · ') },
@@ -347,6 +365,43 @@ function bodyFromForm(src: any) {
     allowed_windows: csv(src.windows),
   }
 }
+const pathSegments = computed(() => {
+  const row = keys.value.find((k) => k.id === selectedId.value) || filtered.value[0]
+  if (!row) return []
+  const host = lastHost(row)
+  return [
+    { label: row.label, to: `/dependances?q=${encodeURIComponent(row.label)}` },
+    { label: cidrText(row) },
+    { label: profileFor(row), to: '/profils' },
+    { label: host === '—' ? 'hôte' : host, to: host === '—' ? '/dependances' : `/dependances?q=${encodeURIComponent(host)}` },
+  ]
+})
+
+function cidrText(k: any) {
+  const cidrs = k.allowed_cidrs || []
+  return cidrs.length ? cidrs.join(', ') : 'toutes les IP'
+}
+function profileFor(k: any) {
+  const enabled = profiles.value.filter((p) => p.enabled !== false)
+  const names = enabled.map((p) => p.name)
+  if (k.scope === 'models' && (k.allowed_models || []).length) {
+    const wanted = new Set((k.allowed_models as string[]).map((m) => m.toLowerCase()))
+    const hit = enabled.find((p) => (p.members || []).some((m: string) => wanted.has(String(m).toLowerCase())))
+    return hit?.name || (names.includes('auto') ? 'auto' : names[0] || 'auto')
+  }
+  return names.includes('auto') ? 'auto' : (names[0] || 'auto')
+}
+function refusalsFor(k: any) {
+  return refusals.value.filter((r) => r.key_id === k.id || r.key_label === k.label)
+}
+function lastHost(k: any) {
+  const row = refusalsFor(k).find((r) => r.host_name)
+  return row?.host_name || '—'
+}
+function lastIp(k: any) {
+  const row = refusalsFor(k).find((r) => r.kind === 'ip_forbidden')
+  return row ? (row.reason || row.host_name || 'hors CIDR') : ''
+}
 function restrictionLines(k: any) {
   const lines = []
   if ((k.allowed_models || []).length) lines.push(`Modèles: ${k.allowed_models.join(', ')}`)
@@ -410,6 +465,12 @@ async function refresh() {
     const path = role.value === 'administrateur' ? '/api/admin/keys' : '/api/admin/keys-readonly'
     const res = await api<{ keys: any[] }>(path)
     keys.value = res.keys || []
+    const [profileRes, refusalRes] = await Promise.all([
+      api<any>('/api/admin/profiles').catch(() => ({ profiles: [] })),
+      api<any>('/api/admin/refusals?limit=100').catch(() => ({ events: [] })),
+    ])
+    profiles.value = profileRes.profiles || []
+    refusals.value = refusalRes.events || []
     if (isAdmin.value) {
       const mappingRes = await api<{ mappings: any[] }>('/api/admin/oidc/mappings')
       mappings.value = mappingRes.mappings || []
@@ -421,6 +482,12 @@ async function refresh() {
     try {
       const res = await api<{ keys: any[] }>('/api/admin/keys-readonly')
       keys.value = res.keys || []
+      const [profileRes, refusalRes] = await Promise.all([
+        api<any>('/api/admin/profiles').catch(() => ({ profiles: [] })),
+        api<any>('/api/admin/refusals?limit=100').catch(() => ({ events: [] })),
+      ])
+      profiles.value = profileRes.profiles || []
+      refusals.value = refusalRes.events || []
       error.value = ''
       await loadScopeCatalog()
     } catch (e2: any) {
@@ -650,6 +717,7 @@ select { padding: 10px 12px; border: 1px solid var(--border); border-radius: var
   font-size: 0.9em;
 }
 .tiny { font-size: 0.82rem; margin: 6px; }
+.linkish { background: none; border: 0; padding: 0; color: var(--accent-cyan); cursor: pointer; font: inherit; }
 @media (max-width: 900px) {
   .scopes-matrix { grid-template-columns: 1fr; }
 }

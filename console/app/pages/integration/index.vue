@@ -2,6 +2,7 @@
   <div class="integration-page">
     <header class="presets-hero" aria-label="Intégration API">
       <UfBreadcrumb :crumbs="[{ label: 'Assistant', to: '/assistant' }, { label: 'Intégration API' }]" />
+      <UfLinkPath :segments="pathSegments" />
       <h1 class="display hero-title">Intégration API</h1>
       <p class="lead">Une URL, un nom de modèle, une clé. Rien d’autre à choisir ici.</p>
       <code class="hero-code mono" aria-label="URL de base">{{ origin || '…' }}</code>
@@ -16,8 +17,15 @@
     </header>
 
     <section class="panel model-panel" aria-labelledby="model-title">
-      <h2 id="model-title">Modèle</h2>
-      <p>Envoyez <strong class="mono">{{ modelName }}</strong> dans le champ <span class="mono">model</span>.</p>
+      <h2 id="model-title">Application</h2>
+      <label>
+        Clé
+        <select v-model="selectedKeyId">
+          <option value="">Choisir une application</option>
+          <option v-for="key in keys" :key="key.id" :value="key.id">{{ key.label }}</option>
+        </select>
+      </label>
+      <p>Envoyez <strong class="mono">{{ modelName }}</strong>. IP acceptées : <span class="mono">{{ cidrText }}</span>.</p>
     </section>
 
     <section class="ide-mockups" aria-label="Exemples d’appel">
@@ -72,7 +80,36 @@
           <UfCopyButton :text="tsSnippet" label="Copier" />
         </div>
       </article>
+
+      <article class="ide-mock" aria-labelledby="ex-ide">
+        <div class="ide-chrome">
+          <div class="dots" aria-hidden="true"><span /><span /><span /></div>
+          <strong id="ex-ide">Cursor et Continue</strong>
+        </div>
+        <div class="ide-body">
+          <pre class="mono ide-json">{{ ideSnippet }}</pre>
+        </div>
+        <div class="ide-actions">
+          <UfCopyButton :text="ideSnippet" label="Copier" />
+        </div>
+      </article>
     </section>
+
+    <form class="panel access" @submit.prevent="lookup">
+      <h2>Chemin d’un request_id</h2>
+      <p>Réservé à l’opérateur. Le client ne reçoit que le nom logique.</p>
+      <label>
+        request_id
+        <input v-model="requestId" type="text" autocomplete="off" spellcheck="false" />
+      </label>
+      <button class="btn" type="submit">Ouvrir</button>
+      <p v-if="trace">
+        {{ trace.logical_model || 'nom logique inconnu' }}
+        <template v-if="trace.host"> → {{ trace.host }}</template>
+        <template v-if="trace.failover"> · bascule avant le premier token</template>
+        <NuxtLink :to="`/dependances?request=${encodeURIComponent(requestId)}`">Voir sur la carte</NuxtLink>
+      </p>
+    </form>
 
     <section class="panel access" aria-labelledby="access-title">
       <h2 id="access-title">Clé d’application</h2>
@@ -86,10 +123,27 @@
 </template>
 
 <script setup lang="ts">
+const route = useRoute()
 const { api } = useApi()
 const modelName = ref('auto')
 const windowOrigin = ref('')
 const publicOrigin = ref('')
+const keys = ref<any[]>([])
+const selectedKeyId = ref('')
+const requestId = ref(typeof route.query.request === 'string' ? route.query.request : '')
+const trace = ref<any>(null)
+
+const selectedKey = computed(() => keys.value.find((key) => key.id === selectedKeyId.value) || null)
+const cidrText = computed(() => {
+  const cidrs = selectedKey.value?.allowed_cidrs || []
+  return cidrs.length ? cidrs.join(', ') : 'toutes les IP'
+})
+const pathSegments = computed(() => [
+  { label: selectedKey.value?.label || 'application', to: selectedKey.value ? `/dependances?q=${encodeURIComponent(selectedKey.value.label)}` : '/applications' },
+  { label: cidrText.value },
+  { label: modelName.value, to: '/profils' },
+  { label: 'carte', to: '/dependances' },
+])
 
 const origin = computed(() => publicOrigin.value || windowOrigin.value)
 
@@ -132,6 +186,20 @@ await client.chat.completions.create({
   messages: [{ role: "user", content: "Bonjour" }],
 })`)
 
+const ideSnippet = computed(() => `OpenAI Base URL = ${openaiBase.value}
+API Key = $UNIFLOT_API_KEY
+Model = ${modelName.value}
+IP acceptées = ${cidrText.value}
+
+Continue · config.json
+{
+  "title": "Uniflot",
+  "provider": "openai",
+  "model": "${modelName.value}",
+  "apiBase": "${openaiBase.value}",
+  "apiKey": "\${UNIFLOT_API_KEY}"
+}`)
+
 function firstProfileName(data: unknown): string | null {
   const raw = Array.isArray(data)
     ? data
@@ -150,8 +218,31 @@ function firstProfileName(data: unknown): string | null {
   return null
 }
 
+async function lookup() {
+  const id = requestId.value.trim()
+  if (!id) return
+  try {
+    trace.value = await api(`/api/admin/trace?id=${encodeURIComponent(id)}`)
+  } catch {
+    trace.value = null
+  }
+}
+
 onMounted(async () => {
   windowOrigin.value = window.location.origin
+  try {
+    const keyRes = await api<any>('/api/admin/keys')
+    keys.value = keyRes.keys || []
+  } catch {
+    try {
+      const keyRes = await api<any>('/api/admin/keys-readonly')
+      keys.value = keyRes.keys || []
+    } catch { /* ignore */ }
+  }
+  const wanted = typeof route.query.app === 'string' ? route.query.app : ''
+  const match = keys.value.find((key) => key.label === wanted) || keys.value[0]
+  if (match) selectedKeyId.value = match.id
+  if (requestId.value) lookup()
   try {
     const presets = await api<{ openai_base_url?: string }>('/api/admin/ide-presets')
     const url = String(presets?.openai_base_url || '').trim().replace(/\/v1\/?$/, '').replace(/\/+$/, '')

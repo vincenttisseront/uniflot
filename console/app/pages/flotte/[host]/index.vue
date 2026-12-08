@@ -1,6 +1,7 @@
 <template>
   <div class="host-page">
     <UfBreadcrumb :crumbs="[{ label: 'Flotte', to: '/flotte' }, { label: hostName }]" />
+    <UfLinkPath :segments="[{ label: 'Carte', to: `/dependances?q=${encodeURIComponent(hostName)}` }, { label: hostName }]" />
     <header class="page-head">
       <h1 class="display">{{ hostName }}</h1>
       <p class="meta">

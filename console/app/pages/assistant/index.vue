@@ -45,14 +45,18 @@
 
     <section v-else class="panel">
       <h2>Prêt</h2>
-      <p>Les clients appellent <span class="mono">auto</span>. Le modèle réel reste invisible.</p>
+      <p>La clé est reliée au profil <span class="mono">auto</span>. Les clients appellent ce nom. Le modèle réel reste invisible.</p>
+      <UfLinkPath :segments="pathSegments" />
+      <ul v-if="services.length">
+        <li v-for="s in services" :key="s.name + (s.port || '')">{{ ssh.host }} → {{ s.name }} → auto → {{ key.label }}</li>
+      </ul>
       <pre class="mono snippet">curl -s "$BASE/v1/chat/completions" \
   -H "Authorization: Bearer $UNIFLOT_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"model":"auto","messages":[{"role":"user","content":"ping"}]}'</pre>
       <p>
-        <NuxtLink class="btn btn-primary" to="/integration">Intégration API</NuxtLink>
-        <NuxtLink class="btn" to="/dependances">Dépendances</NuxtLink>
+        <NuxtLink class="btn btn-primary" :to="`/integration?app=${encodeURIComponent(key.label)}`">Intégration API</NuxtLink>
+        <NuxtLink class="btn" :to="`/dependances?q=${encodeURIComponent(key.label || ssh.host)}`">Voir sur la carte</NuxtLink>
       </p>
     </section>
 
@@ -72,6 +76,13 @@ const ssh = reactive({ host: '', user: '', password: '' })
 const key = reactive({ label: '', cidrs: '' })
 
 const services = computed(() => disc.value?.discovered_services || disc.value?.enrolled_services || [])
+const pathSegments = computed(() => [
+  { label: key.label || 'application', to: `/dependances?q=${encodeURIComponent(key.label || '')}` },
+  { label: key.cidrs.trim() || 'toutes les IP' },
+  { label: 'auto', to: '/profils' },
+  { label: services.value[0]?.name || 'service', to: `/dependances?q=${encodeURIComponent(ssh.host || key.label)}` },
+  { label: ssh.host || 'hôte', to: ssh.host ? `/flotte/${encodeURIComponent(ssh.host)}` : '/assistant' },
+])
 
 async function onboard() {
   busy.value = true
