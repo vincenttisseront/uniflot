@@ -43,6 +43,9 @@ const q = ref('')
 const idx = ref(0)
 const hosts = ref<any[]>([])
 const models = ref<any[]>([])
+const keys = ref<any[]>([])
+const profiles = ref<any[]>([])
+const refusals = ref<any[]>([])
 
 type Item = { id: string; kind: string; label: string; run: () => void }
 
@@ -67,9 +70,20 @@ const filtered = computed(() => {
     id: `m-${m.public_name || m.name}`,
     kind: 'modèle',
     label: m.public_name || m.name || String(m),
-    run: () => navigateTo(`/modeles?q=${encodeURIComponent(m.public_name || m.name || '')}`),
+    run: () => navigateTo(`/dependances?q=${encodeURIComponent(m.public_name || m.name || '')}`),
   }))
-  const all = [...pages, ...hostItems, ...modelItems]
+  const autoName = profiles.value.find((p) => String(p.name).toLowerCase() === 'auto')?.name || profiles.value[0]?.name || 'auto'
+  const pathItems: Item[] = keys.value.map((k) => {
+    const host = refusals.value.find((r) => (r.key_id === k.id || r.key_label === k.label) && r.host_name)?.host_name
+    const label = host ? `${k.label} → ${autoName} → ${host}` : `${k.label} → ${autoName}`
+    return {
+      id: `path-${k.id}`,
+      kind: 'chemin',
+      label,
+      run: () => navigateTo(`/dependances?q=${encodeURIComponent(k.label)}`),
+    }
+  })
+  const all = [...pages, ...pathItems, ...hostItems, ...modelItems]
   if (!needle) return all.slice(0, 12)
   return all.filter((i) => i.label.toLowerCase().includes(needle) || i.kind.includes(needle)).slice(0, 20)
 })
@@ -88,6 +102,23 @@ watch(open, async (v) => {
     try {
       const m = await api('/api/admin/models')
       models.value = Array.isArray(m) ? m : (m.models || m.replicas || [])
+    } catch { /* ignore */ }
+    try {
+      const keyRes = await api<any>('/api/admin/keys')
+      keys.value = keyRes.keys || []
+    } catch {
+      try {
+        const keyRes = await api<any>('/api/admin/keys-readonly')
+        keys.value = keyRes.keys || []
+      } catch { /* ignore */ }
+    }
+    try {
+      const profileRes = await api<any>('/api/admin/profiles')
+      profiles.value = profileRes.profiles || []
+    } catch { /* ignore */ }
+    try {
+      const refusalRes = await api<any>('/api/admin/refusals?limit=50')
+      refusals.value = refusalRes.events || []
     } catch { /* ignore */ }
   } else {
     dlg.value?.close()

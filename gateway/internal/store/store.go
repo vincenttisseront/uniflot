@@ -1085,9 +1085,10 @@ func (s *Store) ListAuditEvents(ctx context.Context, limit int) ([]AuditEvent, e
 
 // AuditFilter selects audit rows. When FleetOnly is true, only fleet_* actions are returned.
 type AuditFilter struct {
-	Limit     int
-	FleetOnly bool
-	Actions   []string
+	Limit         int
+	FleetOnly     bool
+	Actions       []string
+	CorrelationID string
 }
 
 func (s *Store) ListAuditEventsFiltered(ctx context.Context, f AuditFilter) ([]AuditEvent, error) {
@@ -1106,6 +1107,10 @@ func (s *Store) ListAuditEventsFiltered(ctx context.Context, f AuditFilter) ([]A
 	if len(f.Actions) > 0 {
 		where = append(where, fmt.Sprintf(`action = ANY($%d)`, len(args)+1))
 		args = append(args, f.Actions)
+	}
+	if f.CorrelationID != "" {
+		where = append(where, fmt.Sprintf(`correlation_id = $%d`, len(args)+1))
+		args = append(args, f.CorrelationID)
 	}
 	if len(where) > 0 {
 		q += ` WHERE ` + strings.Join(where, ` AND `)
@@ -1147,13 +1152,14 @@ func (s *Store) AddRefusalEvent(ctx context.Context, ev RefusalEvent) (RefusalEv
 }
 
 type RefusalFilter struct {
-	Kind    string
-	KeyID   string
-	Model   string
-	Service string
-	Since   *time.Time
-	Until   *time.Time
-	Limit   int
+	Kind          string
+	KeyID         string
+	Model         string
+	Service       string
+	Since         *time.Time
+	Until         *time.Time
+	Limit         int
+	CorrelationID string
 }
 
 func (s *Store) ListRefusalEvents(ctx context.Context, f RefusalFilter) ([]RefusalEvent, error) {
@@ -1193,6 +1199,11 @@ func (s *Store) ListRefusalEvents(ctx context.Context, f RefusalFilter) ([]Refus
 	if f.Until != nil {
 		q += fmt.Sprintf(` AND created_at <= $%d`, n)
 		args = append(args, *f.Until)
+		n++
+	}
+	if f.CorrelationID != "" {
+		q += fmt.Sprintf(` AND correlation_id = $%d`, n)
+		args = append(args, f.CorrelationID)
 		n++
 	}
 	q += fmt.Sprintf(` ORDER BY created_at DESC LIMIT $%d`, n)

@@ -62,6 +62,7 @@ func (a *API) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/sync", a.Auth.RequireRoles(a.handleSync, ops...))
 	mux.HandleFunc("/api/admin/models", a.Auth.RequireRoles(a.handleModels, ops...))
 	mux.HandleFunc("/api/admin/models/", a.Auth.RequireRoles(a.handleModelRoutes, ops...))
+	mux.HandleFunc("/api/admin/trace", a.Auth.RequireRoles(a.handleTrace, ops...))
 	mux.HandleFunc("/api/admin/profiles", a.Auth.RequireRoles(a.handleProfiles, ops...))
 	mux.HandleFunc("/api/admin/profiles/", a.Auth.RequireRoles(a.handleProfileRoutes, ops...))
 	mux.HandleFunc("/api/admin/routing", a.Auth.RequireRoles(a.handleRouting, ops...))
