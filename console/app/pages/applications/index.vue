@@ -1,10 +1,10 @@
 <template>
   <div>
     <UfBreadcrumb :crumbs="[{ label: 'Applications' }]" />
-    <h1>Applications, accès et clés</h1>
+    <h1>Clés par application</h1>
     <p class="meta">
-      Empreinte uniquement — jamais la valeur secrète. Distinguez <strong>Suspendre</strong> (réversible) et
-      <strong>Révoquer</strong> (définitif).
+      Une clé par application, filtrée par IP. Le secret n’est affiché qu’une fois.
+      Suspendre est réversible ; révoquer est définitif.
     </p>
     <p v-if="readOnly" class="note panel">Lecture seule pour le rôle opérateur — suspension / révocation réservées à l’administrateur.</p>
 
@@ -178,7 +178,13 @@ const KeyFields = defineComponent({
   },
   template: `
     <div class="form-grid">
-      <label class="field"><span>Libellé</span><input v-model="model.label" required /></label>
+      <label class="field"><span>Application</span><input v-model="model.label" required placeholder="mon-app" /></label>
+      <label class="field"><span>Filtrage IP / CIDR</span><input v-model="model.cidrs" placeholder="192.168.1.0/24, 10.0.0.8" /></label>
+    </div>
+    <p class="muted tiny">Vide = toutes les IP. Plusieurs valeurs séparées par des virgules.</p>
+    <details>
+      <summary>Options avancées</summary>
+    <div class="form-grid">
       <label class="field">
         <span>Portée</span>
         <select v-model="model.scope">
@@ -190,7 +196,7 @@ const KeyFields = defineComponent({
       <label class="field"><span>Quota RPM (0 = illimité)</span><input v-model.number="model.rpm_limit" type="number" min="0" /></label>
       <label class="field"><span>Groupes capacité (virgules)</span><input v-model="model.groups" placeholder="ex: gpu-a, gpu-b" /></label>
       <label class="field"><span>Services MCP (virgules)</span><input v-model="model.services" placeholder="ex: demo-readonly, alpha" /></label>
-      <label class="field"><span>Fenêtres UTC</span><input v-model="model.windows" placeholder="ex: mon-fri@08:00-18:00, sat@09:00-12:00" /></label>
+      <label class="field"><span>Fenêtres UTC</span><input v-model="model.windows" placeholder="ex: mon-fri@08:00-18:00" /></label>
     </div>
 
     <!-- #19 — matrice scopes visuelle (modèles / tools / IP) -->
@@ -237,6 +243,7 @@ const KeyFields = defineComponent({
         </div>
       </div>
     </div>
+    </details>
   `,
 })
 
