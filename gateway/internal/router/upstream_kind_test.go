@@ -119,6 +119,7 @@ func TestOpenAIUpstreamChatPassthrough(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(string(body)))
 	req.Header.Set("Authorization", "Bearer k")
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Uniflot-Role", "administrateur") // operator session keeps topology headers
 	mux.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("chat: %d %s", rec.Code, rec.Body.String())

@@ -68,6 +68,7 @@ func TestOpenAIModelsAndChatCompletions(t *testing.T) {
 	req2 := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
 	req2.Header.Set("Authorization", "Bearer k")
 	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("X-Uniflot-Role", "administrateur")
 	mux.ServeHTTP(rec2, req2)
 	if rec2.Code != 200 {
 		t.Fatalf("chat: %d %s", rec2.Code, rec2.Body.String())

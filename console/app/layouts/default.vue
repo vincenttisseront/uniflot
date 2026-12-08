@@ -214,6 +214,7 @@ const navGroups = computed(() => [
       { to: '/integration', label: t('nav.integration'), icon: 'presets', incident: false },
       { to: '/dependances', label: t('nav.deps'), icon: 'fleet', incident: true },
       { to: '/applications', label: t('nav.apps'), icon: 'apps', incident: false },
+      { to: '/profils', label: t('nav.profiles'), icon: 'models', incident: false },
       { to: '/chat', label: t('nav.chat'), icon: 'chat', incident: false },
     ],
   },

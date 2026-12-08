@@ -51,6 +51,7 @@ const pages: Item[] = [
   { id: 'p-integration', kind: 'page', label: 'Intégration API', run: () => navigateTo('/integration') },
   { id: 'p-deps', kind: 'page', label: 'Dépendances', run: () => navigateTo('/dependances') },
   { id: 'p-apps', kind: 'page', label: 'Applications', run: () => navigateTo('/applications') },
+  { id: 'p-profils', kind: 'page', label: 'Profils', run: () => navigateTo('/profils') },
   { id: 'p-chat', kind: 'page', label: 'Chat', run: () => navigateTo('/chat') },
 ]
 

@@ -62,6 +62,8 @@ func (a *API) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("/api/admin/sync", a.Auth.RequireRoles(a.handleSync, ops...))
 	mux.HandleFunc("/api/admin/models", a.Auth.RequireRoles(a.handleModels, ops...))
 	mux.HandleFunc("/api/admin/models/", a.Auth.RequireRoles(a.handleModelRoutes, ops...))
+	mux.HandleFunc("/api/admin/profiles", a.Auth.RequireRoles(a.handleProfiles, ops...))
+	mux.HandleFunc("/api/admin/profiles/", a.Auth.RequireRoles(a.handleProfileRoutes, ops...))
 	mux.HandleFunc("/api/admin/routing", a.Auth.RequireRoles(a.handleRouting, ops...))
 	mux.HandleFunc("/api/admin/mcp", a.Auth.RequireRoles(a.handleMCPList, ops...))
 	mux.HandleFunc("/api/admin/mcp/", a.Auth.RequireRoles(a.handleMCPDetail, ops...))
@@ -148,9 +150,9 @@ func navForRole(role store.Role) []string {
 	case store.RoleChat:
 		return []string{"chat"}
 	case store.RoleOperator:
-		return []string{"vue-ensemble", "activite", "flotte", "modeles", "mcp", "applications-lecture", "audit", "chat"}
+		return []string{"vue-ensemble", "activite", "flotte", "modeles", "profils", "mcp", "applications-lecture", "audit", "chat"}
 	default:
-		return []string{"vue-ensemble", "activite", "flotte", "modeles", "mcp", "applications", "audit", "chat", "backup"}
+		return []string{"vue-ensemble", "activite", "flotte", "modeles", "profils", "mcp", "applications", "audit", "chat", "backup"}
 	}
 }
 

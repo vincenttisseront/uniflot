@@ -235,6 +235,84 @@ type OpenAISSEMeta struct {
 	Model   string
 }
 
+// RewriteSSEModelReader wraps an OpenAI SSE byte stream and rewrites each
+// data JSON object's "model" field to LogicalModel. Incomplete lines are
+// buffered across Read calls. Non-opaque paths can keep using PipeUpstreamStream
+// / PipeOpenAISSE unchanged; openai.go can wrap the upstream body with this
+// reader before piping when client opacity is required.
+type RewriteSSEModelReader struct {
+	R            io.Reader
+	LogicalModel string
+
+	buf bytes.Buffer // unprocessed input
+	out bytes.Buffer // bytes ready for the next Read
+	eof bool
+}
+
+// NewRewriteSSEModelReader returns an io.Reader that rewrites OpenAI SSE model ids.
+// If logicalModel is empty, the underlying reader is returned unchanged.
+func NewRewriteSSEModelReader(r io.Reader, logicalModel string) io.Reader {
+	if r == nil || logicalModel == "" {
+		return r
+	}
+	return &RewriteSSEModelReader{R: r, LogicalModel: logicalModel}
+}
+
+func (rr *RewriteSSEModelReader) Read(p []byte) (int, error) {
+	if rr == nil || rr.R == nil {
+		return 0, io.EOF
+	}
+	for rr.out.Len() == 0 && !rr.eof {
+		tmp := make([]byte, 4096)
+		n, err := rr.R.Read(tmp)
+		if n > 0 {
+			_, _ = rr.buf.Write(tmp[:n])
+			rr.drainLines(false)
+		}
+		if err != nil {
+			if err == io.EOF {
+				rr.eof = true
+				rr.drainLines(true)
+				if rr.out.Len() == 0 {
+					return 0, io.EOF
+				}
+				break
+			}
+			if rr.out.Len() == 0 {
+				return 0, err
+			}
+			break
+		}
+	}
+	n, _ := rr.out.Read(p)
+	if n > 0 {
+		return n, nil
+	}
+	if rr.eof {
+		return 0, io.EOF
+	}
+	return 0, nil
+}
+
+// drainLines rewrites complete lines (ending in \n). When flush is true, any
+// trailing partial line is emitted as a final chunk.
+func (rr *RewriteSSEModelReader) drainLines(flush bool) {
+	for {
+		data := rr.buf.Bytes()
+		idx := bytes.IndexByte(data, '\n')
+		if idx < 0 {
+			if flush && len(data) > 0 {
+				rr.out.Write(RewriteOpenAISSEModel(append([]byte(nil), data...), rr.LogicalModel))
+				rr.buf.Reset()
+			}
+			return
+		}
+		line := append([]byte(nil), data[:idx+1]...)
+		rr.buf.Next(idx + 1)
+		rr.out.Write(RewriteOpenAISSEModel(line, rr.LogicalModel))
+	}
+}
+
 // PipeOpenAISSE reads Ollama NDJSON chat chunks and emits coalesced OpenAI SSE events.
 func PipeOpenAISSE(dst http.ResponseWriter, src io.Reader, cancel context.CancelFunc, policy StreamPolicy, meta OpenAISSEMeta) error {
 	policy = normalizeStreamPolicy(policy)

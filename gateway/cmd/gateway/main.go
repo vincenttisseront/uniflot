@@ -67,6 +67,7 @@ func main() {
 	sticky := router.NewStickyStore(settings.StickyEnabled, stickyTTL)
 	sel := &router.Selector{Store: st, Fleet: fleet, Policy: st, Hosts: st, Sticky: sticky}
 	proxy := router.NewProxy(sel)
+	proxy.Profiles = st
 	proxy.SetContextPolicy(settings.ContextMode, settings.ContextMaxTokens)
 	proxy.SetStreamPolicy(router.StreamPolicy{
 		CoalesceMs:       settings.StreamCoalesceMs,
