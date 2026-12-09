@@ -131,7 +131,7 @@ func homeForRole(role store.Role) string {
 	if role == store.RoleChat {
 		return "/chat"
 	}
-	return "/dependances"
+	return "/vue-ensemble"
 }
 
 func (a *API) handleMe(w http.ResponseWriter, r *http.Request) {

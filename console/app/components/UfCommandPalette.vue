@@ -50,11 +50,16 @@ const refusals = ref<any[]>([])
 type Item = { id: string; kind: string; label: string; run: () => void }
 
 const pages: Item[] = [
-  { id: 'p-assistant', kind: 'page', label: 'Ajouter une machine', run: () => navigateTo('/assistant') },
-  { id: 'p-integration', kind: 'page', label: 'Intégration API', run: () => navigateTo('/integration') },
+  { id: 'p-dash', kind: 'page', label: 'Tableau de bord', run: () => navigateTo('/vue-ensemble') },
+  { id: 'p-activity', kind: 'page', label: 'Activité', run: () => navigateTo('/activite') },
   { id: 'p-deps', kind: 'page', label: 'Carte', run: () => navigateTo('/dependances') },
-  { id: 'p-apps', kind: 'page', label: 'Clés', run: () => navigateTo('/applications') },
+  { id: 'p-models', kind: 'page', label: 'Modèles', run: () => navigateTo('/modeles') },
+  { id: 'p-apps', kind: 'page', label: 'Clés API', run: () => navigateTo('/applications') },
+  { id: 'p-integration', kind: 'page', label: 'Intégration API', run: () => navigateTo('/integration') },
   { id: 'p-profils', kind: 'page', label: 'Profils', run: () => navigateTo('/profils') },
+  { id: 'p-assistant', kind: 'page', label: 'Ajouter une machine', run: () => navigateTo('/assistant') },
+  { id: 'p-fleet', kind: 'page', label: 'Hôtes', run: () => navigateTo('/flotte') },
+  { id: 'p-audit', kind: 'page', label: 'Journal d’audit', run: () => navigateTo('/audit') },
   { id: 'p-chat', kind: 'page', label: 'Chat', run: () => navigateTo('/chat') },
 ]
 

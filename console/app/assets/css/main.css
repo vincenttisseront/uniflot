@@ -1,35 +1,35 @@
-/* Papier technique chaud — système Stitch Uniflot */
+/* Console type passerelle : fond blanc, encre noire, accent bleu */
 :root,
 [data-density="comfort"] {
-  --bg-depth-0: #1c1c18;
-  --bg-depth-1: #31312d;
-  --bg-depth-2: #404945;
-  --bg: #fcf9f3;
-  --bg-soft: #f6f3ed;
-  --surface: #f0eee8;
+  --bg-depth-0: #111111;
+  --bg-depth-1: #1f1f1f;
+  --bg-depth-2: #2a2a2a;
+  --bg: #f6f7f9;
+  --bg-soft: #f3f4f6;
+  --surface: #ffffff;
   --surface-raised: #ffffff;
-  --text: #1c1c18;
-  --muted: #404945;
-  --border: #c0c9c3;
-  --accent: #003629;
-  --accent-hover: #1b4d3e;
-  --accent-cyan: #1b4d3e;
-  --accent-amber: #a23e18;
-  --ok: #1b4d3e;
-  --warn: #c85a32;
-  --err: #ba1a1a;
-  --node-healthy: #1b4d3e;
-  --node-drain: #c85a32;
-  --node-down: #ba1a1a;
-  --node-canary: #58605c;
-  --edge-mcp: #58605c;
-  --heat-low: #e5e2dc;
-  --heat-mid: #1b4d3e;
-  --heat-high: #c85a32;
-  --focus: #003629;
-  --nav-active-bg: transparent;
-  --hero-fg: #1c1c18;
-  --hero-muted: #404945;
+  --text: #111111;
+  --muted: #6b7280;
+  --border: #e6e7eb;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-cyan: #2563eb;
+  --accent-amber: #d97706;
+  --ok: #15803d;
+  --warn: #c2410c;
+  --err: #dc2626;
+  --node-healthy: #15803d;
+  --node-drain: #c2410c;
+  --node-down: #dc2626;
+  --node-canary: #4b5563;
+  --edge-mcp: #6b7280;
+  --heat-low: #e5e7eb;
+  --heat-mid: #2563eb;
+  --heat-high: #c2410c;
+  --focus: #2563eb;
+  --nav-active-bg: #f3f4f6;
+  --hero-fg: #111111;
+  --hero-muted: #6b7280;
   --on-error-container: #93000a;
   --space-1: 4px;
   --space-2: 8px;
@@ -39,8 +39,8 @@
   --space-6: 32px;
   --font-size: 14px;
   --line: 1.45;
-  --font-display: "Alata", "Avenir Next", "Segoe UI", sans-serif;
-  --font: "Instrument Sans", "Segoe UI", "Helvetica Neue", sans-serif;
+  --font-display: "Inter", "Segoe UI", "Helvetica Neue", sans-serif;
+  --font: "Inter", "Segoe UI", "Helvetica Neue", sans-serif;
   --mono: "Source Code Pro", "SFMono-Regular", Menlo, Consolas, monospace;
   --radius: 14px;
   --radius-field: 8px;
@@ -149,10 +149,10 @@ button, input, select {
 
 h1, .display {
   font-family: var(--font-display);
-  font-weight: 400;
-  letter-spacing: -0.2px;
-  line-height: 32px;
-  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+  font-size: 28px;
 }
 
 h2.section-title, .section-title {
