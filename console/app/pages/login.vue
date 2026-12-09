@@ -105,7 +105,7 @@ function applySession(res: { token: string; user: string; role: string; environm
   user.value = res.user
   role.value = res.role
   env.value = res.environment
-  return navigateTo(res.home || (res.role === 'utilisateur_chat' ? '/chat' : '/assistant'))
+  return navigateTo(res.home || (res.role === 'utilisateur_chat' ? '/chat' : '/dependances'))
 }
 
 async function submit() {

@@ -50,10 +50,10 @@ const refusals = ref<any[]>([])
 type Item = { id: string; kind: string; label: string; run: () => void }
 
 const pages: Item[] = [
-  { id: 'p-assistant', kind: 'page', label: 'Assistant', run: () => navigateTo('/assistant') },
+  { id: 'p-assistant', kind: 'page', label: 'Ajouter une machine', run: () => navigateTo('/assistant') },
   { id: 'p-integration', kind: 'page', label: 'Intégration API', run: () => navigateTo('/integration') },
-  { id: 'p-deps', kind: 'page', label: 'Dépendances', run: () => navigateTo('/dependances') },
-  { id: 'p-apps', kind: 'page', label: 'Applications', run: () => navigateTo('/applications') },
+  { id: 'p-deps', kind: 'page', label: 'Carte', run: () => navigateTo('/dependances') },
+  { id: 'p-apps', kind: 'page', label: 'Clés', run: () => navigateTo('/applications') },
   { id: 'p-profils', kind: 'page', label: 'Profils', run: () => navigateTo('/profils') },
   { id: 'p-chat', kind: 'page', label: 'Chat', run: () => navigateTo('/chat') },
 ]

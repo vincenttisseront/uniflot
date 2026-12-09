@@ -1,8 +1,7 @@
 <template>
   <div>
-    <UfBreadcrumb :crumbs="[{ label: 'Assistant' }]" />
-    <h1>Mise en service</h1>
-    <p class="meta">Quatre étapes, presque rien à choisir. La découverte, l’enrôlement et le profil <span class="mono">auto</span> se font tout seuls.</p>
+    <h1>Ajouter une machine</h1>
+    <p class="meta">Quatre temps sur la même page. La carte se remplit à mesure que l’accès SSH est saisi. Le profil <span class="mono">auto</span> se relie tout seul.</p>
 
     <ol class="steps" aria-label="Étapes">
       <li v-for="(s, i) in steps" :key="s.id" :class="{ on: step === i, done: step > i }">
@@ -11,7 +10,7 @@
     </ol>
 
     <section v-if="step === 0" class="panel">
-      <h2>Hôte SSH</h2>
+      <h2>1. Accès SSH</h2>
       <p class="muted">Adresse, utilisateur, mot de passe. Le reste (GPU, Ollama, llama.cpp) est détecté et enregistré automatiquement.</p>
       <form class="form" @submit.prevent="onboard">
         <label>Adresse <input v-model="ssh.host" required placeholder="192.168.1.20" autocomplete="off" /></label>
@@ -22,7 +21,7 @@
     </section>
 
     <section v-else-if="step === 1" class="panel">
-      <h2>Découverte</h2>
+      <h2>2. Services découverts</h2>
       <p v-if="disc">{{ disc.note || 'Terminé.' }}</p>
       <ul v-if="services.length">
         <li v-for="s in services" :key="s.name + (s.port || '')">{{ s.name }} · {{ s.base_url || s.port }}</li>
@@ -32,7 +31,7 @@
     </section>
 
     <section v-else-if="step === 2" class="panel">
-      <h2>Clé d’application</h2>
+      <h2>3. Clé d’application</h2>
       <p class="muted">Un nom et les IP autorisées. Sans IP, la clé est acceptée de partout.</p>
       <form class="form" @submit.prevent="createKey">
         <label>Application <input v-model="key.label" required placeholder="mon-app" /></label>
@@ -44,7 +43,7 @@
     </section>
 
     <section v-else class="panel">
-      <h2>Prêt</h2>
+      <h2>4. Profil auto</h2>
       <p>La clé est reliée au profil <span class="mono">auto</span>. Les clients appellent ce nom. Le modèle réel reste invisible.</p>
       <UfLinkPath :segments="pathSegments" />
       <ul v-if="services.length">
@@ -66,7 +65,7 @@
 
 <script setup lang="ts">
 const { api } = useApi()
-const steps = ['Hôte', 'Découverte', 'Clé', 'Intégration']
+const steps = ['Accès SSH', 'Services découverts', 'Clé d’application', 'Profil auto']
 const step = ref(0)
 const busy = ref(false)
 const error = ref('')
