@@ -2,81 +2,83 @@
   <div class="shell" :class="{ 'chat-bleed': isChatView, 'incident-mode': ws.incidentMode }">
     <a class="skip-link" href="#main-content">Aller au contenu</a>
     <UfStaleBanner :on-retry="retryStale" />
-    <header v-if="showNav" class="top">
-      <div class="brand-nav">
-        <NuxtLink class="brand" :to="isChatOnly ? '/chat' : '/dependances'" :title="`Uniflot ${appVersion}`">
-          <span class="brand-dot" aria-hidden="true" />
-          <span class="brand-name">Uniflot</span>
-        </NuxtLink>
-        <nav id="main-nav" class="primary-nav" aria-label="Navigation principale">
-          <NuxtLink
-            v-for="item in primaryNav"
-            :key="item.to"
-            :to="item.to"
-            class="nav-link"
-            :class="{ 'is-active': isActive(item.to) }"
-          >
-            {{ item.label }}
+    <div v-if="showNav" class="workspace">
+      <aside id="main-nav" class="side" :class="{ open: navOpen }" aria-label="Navigation">
+        <div class="side-head">
+          <NuxtLink class="brand" :to="isChatOnly ? '/chat' : '/vue-ensemble'" :title="`Uniflot ${appVersion}`">
+            <span class="brand-mark" aria-hidden="true">U</span>
+            <span class="brand-name">Uniflot</span>
           </NuxtLink>
-        </nav>
-      </div>
-      <div class="top-actions">
-        <NuxtLink
-          v-for="item in secondaryNav"
-          :key="item.to"
-          :to="item.to"
-          class="nav-link quiet"
-          :class="{ 'is-active': isActive(item.to) }"
-        >
-          {{ item.label }}
-        </NuxtLink>
-        <UfEnvChip v-if="env" :env="env" />
-        <span v-if="user" class="user">{{ user }}</span>
-        <button
-          v-if="!isChatOnly"
-          class="btn incident-pill"
-          type="button"
-          :aria-pressed="ws.incidentMode ? 'true' : 'false'"
-          :title="t('top.incident')"
-          @click="setIncidentMode(!ws.incidentMode)"
-        >
-          <span class="incident-dot" aria-hidden="true" />
-          {{ ws.incidentMode ? 'Mode incident actif · Quitter' : 'Mode incident' }}
-        </button>
-        <button class="btn btn-ghost" type="button" :title="t('top.command')" @click="cmdOpen = true">
-          ⌘K
-        </button>
-        <button class="btn btn-ghost" type="button" title="Langue" @click="toggleLocale">
-          {{ locale.toUpperCase() }}
-        </button>
-        <button class="btn btn-ghost" type="button" :title="t('nav.logout')" @click="logout">
-          {{ t('nav.logout') }}
-        </button>
-      </div>
-    </header>
-    <div class="body" v-if="showNav">
-      <div class="main-wrap">
-        <main
-          id="main-content"
-          class="main page-enter full-bleed"
-          :class="{
-            'fleet-motif': isFleetView,
-            'chat-main': isChatView,
-          }"
-          tabindex="-1"
-        >
-          <slot />
-        </main>
-        <UfContextRail :open="railOpen" :title="railTitle" @close="closeRail">
-          <slot name="rail" />
-          <div v-if="railHost">
-            <p><strong>{{ railHost.name }}</strong></p>
-            <UfHealthBadge :score="railHost.health_score" :quarantined="railHost.quarantined" />
-            <p class="note">heartbeat {{ railHost.heartbeat_at || '—' }}</p>
-            <p v-if="railHost.quarantine_reason" class="note">{{ railHost.quarantine_reason }}</p>
-            <NuxtLink class="btn btn-primary" :to="`/flotte/${railHost.name}`">Ouvrir l’hôte</NuxtLink>
+          <button class="side-search" type="button" @click="cmdOpen = true">
+            <span>Rechercher…</span>
+            <kbd>⌘K</kbd>
+          </button>
+        </div>
+        <nav class="side-nav">
+          <div v-for="group in navGroups" :key="group.label" class="nav-group">
+            <div class="nav-group-label">{{ group.label }}</div>
+            <NuxtLink
+              v-for="item in group.items"
+              :key="item.to"
+              :to="item.to"
+              class="nav-link"
+              :class="{ 'is-active': isActive(item.to) }"
+              @click="navOpen = false"
+            >
+              {{ item.label }}
+            </NuxtLink>
           </div>
-        </UfContextRail>
+        </nav>
+        <footer class="side-foot">
+          <div class="who">
+            <span class="avatar" aria-hidden="true">{{ initial }}</span>
+            <span class="who-text">
+              <strong>{{ user || 'session' }}</strong>
+              <span>{{ roleLabel }}</span>
+            </span>
+          </div>
+          <button class="btn btn-ghost" type="button" @click="logout">{{ t('nav.logout') }}</button>
+        </footer>
+      </aside>
+      <div class="main-col">
+        <header class="top">
+          <button class="btn nav-toggle" type="button" aria-controls="main-nav" :aria-expanded="navOpen ? 'true' : 'false'" @click="navOpen = !navOpen">
+            Menu
+          </button>
+          <UfEnvChip v-if="env" :env="env" />
+          <span class="spacer" />
+          <button
+            v-if="!isChatOnly"
+            class="btn incident-pill"
+            type="button"
+            :aria-pressed="ws.incidentMode ? 'true' : 'false'"
+            @click="setIncidentMode(!ws.incidentMode)"
+          >
+            <span class="incident-dot" aria-hidden="true" />
+            {{ ws.incidentMode ? 'Incident actif' : 'Incident' }}
+          </button>
+          <button class="btn btn-ghost" type="button" title="Langue" @click="toggleLocale">{{ locale.toUpperCase() }}</button>
+        </header>
+        <div class="main-wrap">
+          <main
+            id="main-content"
+            class="main page-enter full-bleed"
+            :class="{ 'chat-main': isChatView }"
+            tabindex="-1"
+          >
+            <slot />
+          </main>
+          <UfContextRail :open="railOpen" :title="railTitle" @close="closeRail">
+            <slot name="rail" />
+            <div v-if="railHost">
+              <p><strong>{{ railHost.name }}</strong></p>
+              <UfHealthBadge :score="railHost.health_score" :quarantined="railHost.quarantined" />
+              <p class="note">heartbeat {{ railHost.heartbeat_at || '—' }}</p>
+              <p v-if="railHost.quarantine_reason" class="note">{{ railHost.quarantine_reason }}</p>
+              <NuxtLink class="btn btn-primary" :to="`/flotte/${railHost.name}`">Ouvrir l’hôte</NuxtLink>
+            </div>
+          </UfContextRail>
+        </div>
       </div>
     </div>
     <main v-else id="main-content" class="main alone page-enter" tabindex="-1">
@@ -103,32 +105,59 @@ const railHost = useState<any>('rail-host', () => null)
 const railTitle = useState('rail-title', () => 'Hôte')
 const railOpen = computed(() => !!railHost.value)
 const cmdOpen = ref(false)
+const navOpen = ref(false)
 const appVersion = computed(() => String(config.public.appVersion || '0.9.1'))
 
 const showNav = computed(() => !route.path.startsWith('/login') && !!token.value)
 const isChatOnly = computed(() => role.value === 'utilisateur_chat')
-const isFleetView = computed(() =>
-  route.path.startsWith('/vue-ensemble')
-  || route.path.startsWith('/flotte')
-  || route.path.startsWith('/activite'),
-)
 const isChatView = computed(() => route.path === '/chat' || route.path.startsWith('/chat/'))
-
-const primaryNav = computed(() => {
-  if (isChatOnly.value) return [{ to: '/chat', label: t('nav.chat') }]
-  return [
-    { to: '/dependances', label: t('nav.deps') },
-    { to: '/assistant', label: t('nav.assistant') },
-    { to: '/applications', label: t('nav.keys') },
-    { to: '/integration', label: t('nav.integration') },
-  ]
+const roleLabel = computed(() => {
+  switch (role.value) {
+    case 'administrateur': return 'Administrateur'
+    case 'operateur': return 'Opérateur'
+    case 'utilisateur_chat': return 'Chat'
+    default: return role.value || ''
+  }
 })
+const initial = computed(() => (user.value || 'U').slice(0, 1).toUpperCase())
 
-const secondaryNav = computed(() => {
-  if (isChatOnly.value) return []
+const navGroups = computed(() => {
+  if (isChatOnly.value) {
+    return [{ label: 'Chat', items: [{ to: '/chat', label: t('nav.chat') }] }]
+  }
   return [
-    { to: '/profils', label: t('nav.profiles') },
-    { to: '/chat', label: t('nav.chat') },
+    {
+      label: 'Observabilité',
+      items: [
+        { to: '/vue-ensemble', label: 'Tableau de bord' },
+        { to: '/activite', label: 'Activité' },
+        { to: '/dependances', label: 'Carte' },
+        { to: '/modeles', label: 'Modèles' },
+      ],
+    },
+    {
+      label: 'Passerelle',
+      items: [
+        { to: '/applications', label: 'Clés API' },
+        { to: '/integration', label: 'Intégration' },
+        { to: '/profils', label: 'Profils' },
+        { to: '/assistant', label: 'Ajouter une machine' },
+      ],
+    },
+    {
+      label: 'Flotte',
+      items: [
+        { to: '/flotte', label: 'Hôtes' },
+        { to: '/mcp', label: 'Outils MCP' },
+      ],
+    },
+    {
+      label: 'Organisation',
+      items: [
+        { to: '/audit', label: 'Journal d’audit' },
+        { to: '/chat', label: 'Chat' },
+      ],
+    },
   ]
 })
 
@@ -174,85 +203,138 @@ async function logout() {
 </script>
 
 <style scoped>
-.shell { min-height: 100vh; display: flex; flex-direction: column; background: var(--bg); }
-.top {
+.shell { min-height: 100vh; background: var(--bg); color: var(--text); }
+.workspace { min-height: 100vh; display: flex; }
+.side {
+  width: 248px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border-right: 1px solid var(--border);
+  min-height: 100vh;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+}
+.side-head { padding: 16px 14px 8px; }
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  font-size: 16px;
+}
+.brand:hover { text-decoration: none; }
+.brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #111;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+}
+.side-search {
+  margin-top: 14px;
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 24px;
-  padding: 16px 32px;
+  gap: 8px;
+  border: 1px solid var(--border);
   background: var(--bg);
-  border-bottom: 1px solid var(--border);
-  flex-wrap: wrap;
+  color: var(--muted);
+  border-radius: 10px;
+  padding: 8px 10px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
 }
-.brand-nav { display: flex; align-items: center; gap: 32px; min-width: 0; }
-.brand {
-  display: inline-flex;
+.side-search kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px 5px;
+  background: #fff;
+}
+.side-nav { flex: 1; overflow: auto; padding: 8px 10px 16px; }
+.nav-group { margin-top: 14px; }
+.nav-group-label {
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #9ca3af;
+}
+.nav-link {
+  display: block;
+  margin-top: 2px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  color: #374151;
+  text-decoration: none;
+  font-size: 14px;
+  font-weight: 500;
+}
+.nav-link:hover { background: var(--bg); text-decoration: none; color: var(--text); }
+.nav-link.is-active { background: var(--nav-active-bg); color: var(--text); font-weight: 600; }
+.side-foot {
+  border-top: 1px solid var(--border);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.who { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.avatar {
+  width: 28px; height: 28px; border-radius: 999px;
+  background: #111; color: #fff;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 700; flex-shrink: 0;
+}
+.who-text { display: flex; flex-direction: column; min-width: 0; font-size: 12px; color: var(--muted); }
+.who-text strong { color: var(--text); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.top {
+  display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--text);
-  text-decoration: none;
+  padding: 10px 20px;
+  background: #fff;
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 5;
 }
-.brand:hover { text-decoration: none; }
-.brand-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 9999px;
-  background: var(--accent);
-  flex-shrink: 0;
-}
-.brand-name {
-  font-family: var(--font-display);
-  font-size: 20px;
-  line-height: 26px;
-  letter-spacing: -0.1px;
-}
-.primary-nav { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
-.nav-link {
-  color: var(--muted);
-  text-decoration: none;
-  font-weight: 600;
-  font-size: 14px;
-  line-height: 18px;
-  padding-bottom: 2px;
-  border-bottom: 2px solid transparent;
-}
-.nav-link:hover { color: var(--text); text-decoration: none; }
-.nav-link.is-active {
-  color: var(--accent);
-  border-bottom-color: var(--accent);
-}
-.nav-link.quiet { font-weight: 500; }
-.top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
-.user { color: var(--muted); font-size: 13px; }
-.incident-pill {
-  background: var(--danger-soft);
-  color: var(--on-error-container);
-  border-color: var(--err);
-}
-.incident-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 9999px;
-  background: var(--err);
-}
-.incident-pill[aria-pressed="true"] {
-  background: var(--err);
-  color: #fff;
-  border-color: var(--err);
-}
+.spacer { flex: 1; }
+.nav-toggle { display: none; }
+.incident-pill { background: var(--danger-soft); color: var(--on-error-container); border-color: #fecaca; }
+.incident-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--err); }
+.incident-pill[aria-pressed="true"] { background: var(--err); color: #fff; border-color: var(--err); }
 .incident-pill[aria-pressed="true"] .incident-dot { background: #fff; }
-.body { display: flex; flex: 1; min-height: 0; }
 .shell.incident-mode .top { box-shadow: inset 0 -2px 0 var(--err); }
-.main { flex: 1; padding: 32px; min-width: 0; width: 100%; }
+.main-wrap { display: flex; flex: 1; min-width: 0; }
+.main { flex: 1; padding: 28px 32px 48px; min-width: 0; }
 .main.alone { max-width: 520px; margin: 8vh auto; }
 .main.chat-main { padding: 0; display: flex; flex-direction: column; }
 .note { color: var(--muted); font-size: 0.9rem; }
-
 @media (max-width: 900px) {
-  .top { padding: 12px 16px; gap: 12px; }
-  .brand-nav { gap: 16px; }
-  .user { display: none; }
+  .nav-toggle { display: inline-flex; }
+  .side {
+    display: none;
+    position: fixed;
+    z-index: 30;
+    height: 100vh;
+  }
+  .side.open { display: flex; }
   .main { padding: 16px; }
 }
 </style>

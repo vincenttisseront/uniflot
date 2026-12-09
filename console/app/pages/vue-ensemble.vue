@@ -1,121 +1,150 @@
 <template>
-  <div class="overview">
-    <!-- #2 Hero flotte plein cadre : marque + un CTA, sans strip de stats -->
-    <section class="hero" aria-label="Uniflot">
-      <BrandLogo size="hero" light stacked />
-      <p class="tagline">{{ fleetStatusLine }}</p>
-      <div class="hero-actions">
-        <NuxtLink class="btn btn-primary hero-cta" to="/flotte">Ouvrir la flotte</NuxtLink>
-        <button class="btn" type="button" :disabled="syncing" @click="syncNow">{{ syncing ? 'Sync…' : 'Sync inventaire' }}</button>
+  <div class="dash">
+    <header class="dash-head">
+      <div>
+        <h1>Tableau de bord</h1>
+        <p class="sub">
+          Une API OpenAI pour les moteurs de la flotte.
+          <template v-if="env"> Projet {{ env }}.</template>
+          Dernière lecture {{ formatTime(data?.refreshed_at) }}.
+        </p>
       </div>
-      <p class="meta hero-meta">Dernière actualisation : {{ formatTime(data?.refreshed_at) }} · Europe/Paris</p>
+      <div class="actions">
+        <NuxtLink class="btn" to="/applications">Créer une clé</NuxtLink>
+        <NuxtLink class="btn btn-primary" to="/assistant">Ajouter une machine</NuxtLink>
+      </div>
+    </header>
+
+    <p v-if="error" class="error-box" role="alert">{{ error }}</p>
+
+    <section class="cards" aria-label="Indicateurs">
+      <article class="card">
+        <span>Requêtes en cours</span>
+        <strong class="tabular">{{ data?.active_requests ?? '—' }}</strong>
+        <em>File {{ data?.queue_depth ?? 0 }}</em>
+      </article>
+      <article class="card">
+        <span>Places</span>
+        <strong class="tabular">{{ data?.capacity_used ?? '—' }}<small>/{{ data?.capacity_total ?? '—' }}</small></strong>
+        <em>{{ seatPct }} occupées</em>
+      </article>
+      <article class="card">
+        <span>Services LLM</span>
+        <strong class="tabular">{{ healthy }}/{{ llm.length }}</strong>
+        <em>{{ kindsLabel }}</em>
+      </article>
+      <article class="card">
+        <span>Hôtes</span>
+        <strong class="tabular">{{ hosts.length }}</strong>
+        <em>{{ quarantined ? quarantined + ' en quarantaine' : 'aucun en quarantaine' }}</em>
+      </article>
     </section>
 
-    <section v-if="data?.incidents?.length" class="panel incidents" aria-label="Incidents">
-      <h2>Incidents nécessitant une action</h2>
-      <div v-for="(inc, i) in data.incidents" :key="i" class="incident">
-        <strong>{{ inc.title }}</strong>
-        <span> · {{ inc.service }}</span>
-        <NuxtLink v-if="hostName(inc)" class="open" :to="ficheLink(inc)">Ouvrir la fiche</NuxtLink>
-      </div>
-    </section>
-    <p v-else class="ok-line">Aucun incident nécessitant une action.</p>
+    <div class="split">
+      <section class="panel usage" aria-labelledby="usage-title">
+        <div class="panel-head">
+          <h2 id="usage-title">Charge par service</h2>
+          <NuxtLink to="/activite">Ouvrir l’activité</NuxtLink>
+        </div>
+        <p v-if="!llm.length" class="empty">Aucun moteur enrôlé. Ajoutez une machine pour voir la charge.</p>
+        <ul v-else>
+          <li v-for="svc in ranked" :key="svc.service_id">
+            <div class="row">
+              <div>
+                <strong>{{ svc.service_name }}</strong>
+                <span class="mono">{{ svc.kind }} · {{ svc.host_name }}</span>
+              </div>
+              <span class="tabular">{{ svc.active }}/{{ svc.capacity || '—' }}</span>
+            </div>
+            <div class="bar" aria-hidden="true">
+              <span :style="{ width: barWidth(svc) }" :class="svc.node_state" />
+            </div>
+            <p class="hint">{{ svc.node_state_label || svc.health_label || '—' }}<template v-if="svc.models?.length"> · {{ svc.models.slice(0, 2).join(', ') }}</template></p>
+          </li>
+        </ul>
+      </section>
 
-    <section class="stats panel" aria-label="Capacité et politiques">
-      <div>Capacité flotte : <strong class="tabular">{{ data?.capacity_used ?? '—' }} / {{ data?.capacity_total ?? '—' }}</strong> places occupées</div>
-      <div>Requêtes en cours : <strong class="tabular">{{ data?.active_requests ?? '—' }}</strong></div>
-      <div>File d’attente : <strong class="tabular">{{ data?.queue_depth ?? 0 }}</strong></div>
-      <div>Politique de routage : <strong class="mono">{{ data?.routing_policy || '—' }}</strong></div>
-      <div>Sticky KV-cache : <strong>{{ data?.sticky_enabled ? 'oui' : 'non' }}</strong>
-        <span v-if="data?.sticky_ttl_seconds"> · TTL <span class="tabular">{{ data.sticky_ttl_seconds }}</span> s</span>
-      </div>
-      <div>Warm pool : <strong>{{ data?.warm_pool_enabled ? 'oui' : 'non' }}</strong>
-        <span v-if="data?.warm_pool_size"> · N=<span class="tabular">{{ data.warm_pool_size }}</span></span>
-      </div>
-      <div>Contexte : <strong class="mono">{{ data?.context_mode || 'off' }}</strong>
-        <span v-if="data?.context_max_tokens"> · max <span class="tabular">{{ data.context_max_tokens }}</span> tok</span>
-      </div>
-      <div>Stream coalesce : <strong class="tabular">{{ data?.stream_coalesce_ms ?? '—' }}</strong> ms
-        <span v-if="data?.stream_write_timeout_ms != null"> · write timeout <span class="tabular">{{ data.stream_write_timeout_ms }}</span> ms</span>
-      </div>
-      <div>Embeddings batch : max <strong class="tabular">{{ data?.embed_batch_max ?? '—' }}</strong>
-        <span v-if="data?.embed_batch_concurrency"> · concurrency <span class="tabular">{{ data.embed_batch_concurrency }}</span></span>
-      </div>
-      <div>Cache sémantique : <strong>{{ data?.response_cache_enabled ? 'oui' : 'non' }}</strong>
-        <span v-if="data?.response_cache_ttl_seconds"> · TTL <span class="tabular">{{ data.response_cache_ttl_seconds }}</span> s</span>
-      </div>
-      <div>Limites soft / VIP : <strong>{{ data?.soft_limits_enabled ? 'soft RPM' : 'RPM dur' }}</strong>
-        <span> · file <strong>{{ data?.priority_queue_enabled === false ? 'FIFO' : 'VIP/batch' }}</strong></span>
-      </div>
-      <div>Métriques TTFT : <strong>{{ data?.metrics_enabled === false ? 'off' : 'on' }}</strong>
-        <span v-if="data?.metrics_sample_size"> · réservoir <span class="tabular">{{ data.metrics_sample_size }}</span></span>
-      </div>
-      <div>TTL inventaire : <strong class="tabular">{{ data?.inventory_ttl_seconds ?? '—' }}</strong> s</div>
-      <div>GPU : {{ data?.gpu || 'non disponible' }}</div>
-    </section>
-
-    <p v-if="error" class="error-box">{{ error }}</p>
+      <aside class="stack">
+        <section class="panel" aria-labelledby="inc-title">
+          <div class="panel-head">
+            <h2 id="inc-title">Incidents</h2>
+            <NuxtLink to="/dependances">Carte</NuxtLink>
+          </div>
+          <p v-if="!data?.incidents?.length" class="empty">Aucun incident nécessitant une action.</p>
+          <ul v-else class="incidents">
+            <li v-for="(inc, i) in data.incidents" :key="i">
+              <strong>{{ inc.title }}</strong>
+              <span>{{ inc.service }}</span>
+              <NuxtLink v-if="hostName(inc)" :to="ficheLink(inc)">Ouvrir</NuxtLink>
+            </li>
+          </ul>
+        </section>
+        <section class="panel" aria-labelledby="go-title">
+          <h2 id="go-title">Raccourcis</h2>
+          <div class="links">
+            <NuxtLink to="/applications">Clés API</NuxtLink>
+            <NuxtLink to="/integration">Intégration</NuxtLink>
+            <NuxtLink to="/profils">Profils</NuxtLink>
+            <NuxtLink to="/flotte">Hôtes</NuxtLink>
+            <NuxtLink to="/modeles">Modèles</NuxtLink>
+            <NuxtLink to="/audit">Journal d’audit</NuxtLink>
+          </div>
+        </section>
+      </aside>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 const { api } = useApi()
-const toast = useToast()
 const env = useState<string | null>('env', () => null)
 const fleet = ref<any>(null)
 const data = ref<any>(null)
 const error = ref('')
-const syncing = ref(false)
 
-const fleetStatusLine = computed(() => {
-  const svcs = fleet.value?.services || []
-  if (!svcs.length) return 'Passerelle Uniflot — flotte en attente de nœuds.'
-  const admitting = svcs.filter((s: any) => s.admission === 'admitting').length
-  const drain = svcs.filter((s: any) => s.node_state === 'drain' || s.admission === 'draining').length
-  const q = (fleet.value?.hosts || []).filter((h: any) => h.quarantined).length
-  let line = `${admitting}/${svcs.length} nœuds admitting`
-  if (drain) line += ` · ${drain} en drain`
-  if (q) line += ` · ${q} en quarantaine`
-  return line
+const hosts = computed(() => fleet.value?.hosts || [])
+const llm = computed(() => (fleet.value?.services || []).filter((s: any) => s.kind !== 'mcp'))
+const healthy = computed(() => llm.value.filter((s: any) => {
+  if (s.node_state) return s.node_state === 'healthy'
+  return s.health === 'healthy' || s.admission === 'admitting'
+}).length)
+const quarantined = computed(() => hosts.value.filter((h: any) => h.quarantined).length)
+const kindsLabel = computed(() => {
+  const kinds = [...new Set(llm.value.map((s: any) => s.kind).filter(Boolean))]
+  return kinds.length ? kinds.join(' · ') : 'aucun moteur'
 })
-
-async function syncNow() {
-  syncing.value = true
-  try {
-    await api('/api/admin/sync', { method: 'POST' })
-    await refresh()
-    toast.success('Inventaire synchronisé')
-  } catch (e: any) {
-    toast.error('Sync', e.message)
-  } finally {
-    syncing.value = false
-  }
-}
+const seatPct = computed(() => {
+  const used = Number(data.value?.capacity_used || 0)
+  const total = Number(data.value?.capacity_total || 0)
+  if (!total) return '0 %'
+  return `${Math.round((used / total) * 100)} %`
+})
+const ranked = computed(() => [...llm.value].sort((a: any, b: any) => Number(b.active || 0) - Number(a.active || 0)).slice(0, 6))
 
 const hostByService = computed(() => {
   const map: Record<string, string> = {}
-  for (const s of fleet.value?.services || []) {
-    map[s.service_id] = s.host_name
-  }
+  for (const s of fleet.value?.services || []) map[s.service_id] = s.host_name
   return map
 })
 
 function hostName(inc: any) {
   return hostByService.value[inc.service_id]
 }
-
 function ficheLink(inc: any) {
-  const host = hostName(inc)
-  return `/flotte/${host}/services/${inc.service}`
+  return `/flotte/${hostName(inc)}/services/${inc.service}`
 }
-
+function barWidth(svc: any) {
+  const cap = Number(svc.capacity || 0)
+  const active = Number(svc.active || 0)
+  if (!cap) return active ? '8%' : '0%'
+  return `${Math.max(0, Math.min(100, Math.round((active / cap) * 100)))}%`
+}
 function formatTime(v?: string) {
   if (!v) return '—'
   return new Intl.DateTimeFormat('fr-FR', {
     timeZone: 'Europe/Paris',
     hour: '2-digit',
     minute: '2-digit',
-    second: '2-digit',
   }).format(new Date(v)) + ' Europe/Paris'
 }
 
@@ -138,86 +167,43 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.overview {
-  margin: calc(var(--space-5) * -1);
-  min-height: calc(100vh - 56px);
-}
-
-.hero {
-  min-height: min(100vh - 56px, 720px);
+.dash-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+h1 { margin: 0; }
+.sub { margin: 6px 0 0; color: var(--muted); max-width: 40rem; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 22px 0; }
+.card {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  padding: clamp(32px, 8vw, 72px) clamp(20px, 6vw, 64px);
-  background:
-    radial-gradient(ellipse 80% 55% at 70% 20%, color-mix(in srgb, var(--accent-cyan) 28%, transparent), transparent 60%),
-    radial-gradient(ellipse 50% 40% at 15% 80%, color-mix(in srgb, var(--accent-amber) 18%, transparent), transparent 55%),
-    linear-gradient(160deg, var(--bg-depth-0), var(--bg-depth-1) 45%, var(--bg-depth-2));
-  color: var(--hero-fg);
+  gap: 6px;
+  box-shadow: var(--elevation-1);
 }
-
-.tagline {
-  margin: var(--space-4) 0 var(--space-5);
-  max-width: 28rem;
-  font-size: 1.05rem;
-  color: var(--hero-muted);
-}
-
-.hero-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-}
-.hero-cta {
-  align-self: flex-start;
-  text-decoration: none;
-  padding: 12px 18px;
-  font-weight: 600;
-}
-
-.hero-cta:hover {
-  text-decoration: none;
-}
-
-.hero-meta {
-  margin-top: var(--space-5);
-  color: var(--hero-muted);
-  font-size: 0.9em;
-}
-
-.incidents,
-.ok-line,
-.stats,
-.error-box {
-  margin-left: var(--space-5);
-  margin-right: var(--space-5);
-}
-
-.incidents {
-  margin-top: var(--space-5);
-  margin-bottom: var(--space-4);
-  border-color: color-mix(in srgb, var(--accent-amber) 55%, var(--border));
-}
-
-.incidents h2 { margin: 0 0 12px; font-size: 1rem; }
-.incident { margin-bottom: 8px; }
-.open { margin-left: 12px; }
-.ok-line {
-  margin-top: var(--space-5);
-  margin-bottom: var(--space-4);
-  color: var(--ok);
-}
-.stats {
-  display: grid;
-  gap: var(--space-2);
-  margin-bottom: var(--space-5);
-}
-
-@media (max-width: 768px) {
-  .hero {
-    min-height: min(100vh - 56px, 560px);
-    padding: 40px 20px;
-  }
+.card span { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase; }
+.card strong { font-size: 28px; letter-spacing: -0.04em; line-height: 1; }
+.card strong small { font-size: 16px; color: var(--muted); font-weight: 600; }
+.card em { font-style: normal; color: var(--muted); font-size: 13px; }
+.split { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(260px, 0.8fr); gap: 12px; }
+.panel { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 16px; box-shadow: var(--elevation-1); }
+.panel-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+h2 { margin: 0 0 12px; font-size: 16px; }
+.usage ul, .incidents { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.row .mono { display: block; color: var(--muted); font-size: 12px; }
+.bar { height: 8px; border-radius: 999px; background: #f3f4f6; overflow: hidden; margin-top: 6px; }
+.bar span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.bar span.drain { background: var(--warn); }
+.bar span.down { background: var(--err); }
+.hint, .empty { color: var(--muted); font-size: 13px; margin: 4px 0 0; }
+.incidents li { display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
+.incidents span { color: var(--muted); }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+.links { display: flex; flex-direction: column; gap: 8px; }
+.links a { font-weight: 600; }
+@media (max-width: 980px) {
+  .cards, .split { grid-template-columns: 1fr; }
 }
 </style>

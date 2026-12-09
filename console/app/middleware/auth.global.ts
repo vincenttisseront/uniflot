@@ -40,7 +40,7 @@ export default defineNuxtRouteMiddleware(async (to) => {
       const status = await refreshMe()
       if (status === 'unauthorized') return
       if (role.value) {
-        return navigateTo(role.value === 'utilisateur_chat' ? '/chat' : '/dependances')
+        return navigateTo(role.value === 'utilisateur_chat' ? '/chat' : '/vue-ensemble')
       }
     }
     return
@@ -60,6 +60,6 @@ export default defineNuxtRouteMiddleware(async (to) => {
     return navigateTo('/chat')
   }
   if (to.path === '/' || to.path === '/index') {
-    return navigateTo(chatOnly ? '/chat' : '/dependances')
+    return navigateTo(chatOnly ? '/chat' : '/vue-ensemble')
   }
 })
