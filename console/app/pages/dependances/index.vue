@@ -1,11 +1,10 @@
 <template>
   <div class="dep-page" :aria-busy="loading ? 'true' : 'false'">
-    <UfBreadcrumb :crumbs="[{ label: 'Dépendances' }]" />
     <header class="head">
       <div>
-        <h1 class="display">Dépendances</h1>
+        <h1 class="display">Qui parle à quoi</h1>
         <p class="meta">
-          Application, profil, service, hôte. L’épaisseur suit les places actives et les refus des 15 dernières minutes.
+          Cliquez sur une application pour isoler son chemin. L’épaisseur suit le trafic récent.
           <template v-if="refreshed"> Dernière actualisation : {{ refreshed }}.</template>
         </p>
       </div>
@@ -72,13 +71,13 @@
           <svg class="map" :viewBox="`0 0 ${graph.width} ${graph.height}`" role="group" :aria-label="graph.summary">
             <text v-for="label in graph.labels" :key="label.text" class="col-label" :x="label.x" y="22">{{ label.text }}</text>
             <g v-if="graph.frame">
-              <rect class="local-frame" :x="graph.frame.x" :y="graph.frame.y" :width="graph.frame.w" :height="graph.frame.h" rx="12" />
+              <rect class="local-frame" :x="graph.frame.x" :y="graph.frame.y" :width="graph.frame.w" :height="graph.frame.h" rx="20" />
               <text class="frame-label" :x="graph.frame.x + 8" :y="graph.frame.y + 12">{{ graph.frame.label }}</text>
             </g>
             <path
               v-for="edge in graph.edges"
               :key="edge.key"
-              :class="['link', { bad: edge.bad, failover: edge.failover, ghost: edge.ghost, barred: edge.barred, dim: dimmed(edge.key) }]"
+              :class="['link', { bad: edge.bad, warn: edge.warn && !edge.bad, failover: edge.failover, ghost: edge.ghost, barred: edge.barred, dim: dimmed(edge.key) }]"
               :d="edge.d"
               :stroke-width="edge.width"
             >
@@ -101,7 +100,7 @@
               @keydown.space.prevent="onNode(node)"
             >
               <title>{{ node.hint }}</title>
-              <rect class="box" :width="node.w" :height="node.h" rx="8" />
+              <rect class="box" :width="node.w" :height="node.h" rx="14" />
               <text class="title" x="14" y="24">{{ node.title }}</text>
               <text class="sub" x="14" y="42">{{ node.sub }}</text>
               <text class="sub" x="14" y="60">{{ node.foot }}</text>
@@ -346,39 +345,41 @@ h1 { margin: 0 0 4px; }
 .trial, .trace { margin: 0 0 12px; }
 label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; color: var(--muted); }
 .check { flex-direction: row; align-items: center; }
-input { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-raised); color: var(--text); }
+input { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-field); background: var(--surface-raised); color: var(--text); }
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: 10px 14px; margin: 0; padding: 0; color: var(--muted); font-size: 0.85rem; }
 .legend li { display: inline-flex; align-items: center; gap: 6px; }
-.swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.swatch { width: 8px; height: 8px; border-radius: 9999px; display: inline-block; }
 .swatch.healthy { background: var(--node-healthy); }
 .swatch.drain { background: var(--node-drain); }
 .swatch.down, .swatch.bad { background: var(--node-down); }
-.swatch.flow { width: 16px; height: 0; border-top: 2px dashed var(--accent-cyan); background: transparent; }
-.stage { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.swatch.flow { width: 16px; height: 0; border-top: 2px dashed var(--node-drain); background: transparent; }
+.stage { overflow-x: auto; border: 1px solid var(--border); border-radius: 20px; background: var(--bg-soft); padding: 8px; }
 .map { width: 100%; min-width: 760px; height: auto; display: block; }
-.col-label, .frame-label { font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; fill: var(--muted); }
+.col-label { font-family: var(--font); font-size: 16px; font-weight: 600; fill: var(--text); }
+.frame-label { font-family: var(--font); font-size: 12px; font-weight: 500; fill: var(--muted); }
 .local-frame { fill: none; stroke: var(--node-healthy); stroke-dasharray: 5 4; }
-.node { cursor: pointer; }
-.node .box { fill: var(--surface-raised); stroke: var(--border); stroke-width: 1.5; }
-.node.app .box { stroke: var(--accent-cyan); }
-.node.profile .box { stroke: var(--node-canary); }
-.node.host .box { fill: color-mix(in srgb, var(--accent-cyan) 8%, var(--surface-raised)); }
-.node.ghost .box { fill: transparent; stroke-dasharray: 5 4; }
+.node { cursor: pointer; transition: opacity 120ms ease-out; }
+.node .box { fill: var(--surface-raised); stroke: var(--border); stroke-width: 1.5; filter: drop-shadow(0 2px 10px rgba(28, 28, 24, 0.05)); }
+.node.app .box { stroke: var(--accent); }
+.node.profile .box { stroke: var(--border); }
+.node.host .box { fill: var(--surface-raised); }
+.node.ghost .box { fill: transparent; stroke-dasharray: 5 4; filter: none; }
 .node.barred .box { stroke-dasharray: 4 3; opacity: 0.55; }
 .node.outside .box { stroke: var(--node-drain); }
 .node-state-healthy .box { stroke: var(--node-healthy); }
 .node-state-drain .box { stroke: var(--node-drain); }
 .node-state-down .box { stroke: var(--node-down); }
-.node.hot .box { stroke-width: 2.5; }
-.title { font-size: 14px; font-weight: 700; fill: var(--text); }
-.sub { font-size: 12px; fill: var(--muted); }
+.node.hot .box { stroke: var(--accent); stroke-width: 2; }
+.title { font-family: var(--font); font-size: 16px; font-weight: 600; fill: var(--text); }
+.sub { font-family: var(--mono); font-size: 12px; font-weight: 500; fill: var(--muted); }
 .track { fill: color-mix(in srgb, var(--border) 75%, transparent); }
-.fill { fill: var(--accent-cyan); }
-.link { fill: none; stroke: var(--muted); stroke-linecap: round; }
-.link.bad { stroke: var(--node-down); }
-.link.failover { stroke: var(--accent-cyan); stroke-dasharray: 7 5; animation: dash 1.2s linear infinite; }
-.link.ghost, .link.barred { stroke-dasharray: 4 4; }
-.dim { opacity: 0.2; }
+.fill { fill: var(--node-healthy); }
+.link { fill: none; stroke: var(--node-healthy); stroke-linecap: round; transition: opacity 120ms ease-out; }
+.link.bad { stroke: var(--node-down); stroke-dasharray: 6 5; }
+.link.warn { stroke: var(--node-drain); }
+.link.failover { stroke: var(--node-drain); stroke-dasharray: 7 5; }
+.link.ghost, .link.barred { stroke: var(--border); stroke-dasharray: 4 4; }
+.dim { opacity: 0.25; }
 .tip { margin-top: 8px; }
 @keyframes dash { to { stroke-dashoffset: -24; } }
 @media (prefers-reduced-motion: reduce) {

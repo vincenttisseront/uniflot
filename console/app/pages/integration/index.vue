@@ -4,7 +4,7 @@
       <UfBreadcrumb :crumbs="[{ label: 'Assistant', to: '/assistant' }, { label: 'Intégration API' }]" />
       <UfLinkPath :segments="pathSegments" />
       <h1 class="display hero-title">Intégration API</h1>
-      <p class="lead">Une URL, un nom de modèle, une clé. Rien d’autre à choisir ici.</p>
+      <p class="lead">Le client envoie toujours le modèle logique « auto ». Il ne voit jamais le vrai modèle ni le serveur.</p>
       <code class="hero-code mono" aria-label="URL de base">{{ origin || '…' }}</code>
       <p class="sdk-note">
         Le SDK OpenAI utilise un <span class="mono">base_url</span> qui se termine par <span class="mono">/v1</span>

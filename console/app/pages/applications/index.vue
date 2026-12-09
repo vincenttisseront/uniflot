@@ -2,9 +2,9 @@
   <div>
     <UfBreadcrumb :crumbs="[{ label: 'Applications' }]" />
     <UfLinkPath :segments="pathSegments" />
-    <h1>Clés par application</h1>
+    <h1>Clé d’application</h1>
     <p class="meta">
-      Une clé par application, filtrée par IP. Le secret n’est affiché qu’une fois.
+      Deux champs suffisent : le nom et les IP autorisées. Le secret n’est affiché qu’une fois.
       Suspendre est réversible ; révoquer est définitif.
     </p>
     <p v-if="readOnly" class="note panel">Lecture seule pour le rôle opérateur — suspension / révocation réservées à l’administrateur.</p>

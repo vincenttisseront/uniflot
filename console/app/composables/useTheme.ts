@@ -14,7 +14,7 @@ function applyTheme(mode: ThemeMode) {
 }
 
 export function useTheme() {
-  const theme = useState<ThemeMode>('theme', () => 'system')
+  const theme = useState<ThemeMode>('theme', () => 'light')
 
   function setTheme(mode: ThemeMode) {
     theme.value = mode
@@ -32,7 +32,7 @@ export function useTheme() {
 
   function initTheme() {
     if (!import.meta.client) return
-    let next: ThemeMode = 'system'
+    let next: ThemeMode = 'light'
     try {
       const stored = localStorage.getItem(STORAGE_KEY)
       if (stored === 'light' || stored === 'dark' || stored === 'system') next = stored

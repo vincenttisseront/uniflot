@@ -108,6 +108,7 @@ export interface GraphEdge {
   hint: string
   width: number
   bad: boolean
+  warn?: boolean
   failover: boolean
   ghost: boolean
   barred: boolean
@@ -437,8 +438,8 @@ export function buildLinkGraph(raw: LinkInput): GraphModel {
   const columns: Col[] = [
     { id: 'app', title: 'Applications', w: 220, keys: [] },
     { id: 'profile', title: 'Profils', w: 176, keys: [] },
-    { id: 'service', title: 'Services', w: 236, keys: [] },
-    { id: 'host', title: 'Hôtes', w: 200, keys: [] },
+    { id: 'service', title: 'Services LLM', w: 236, keys: [] },
+    { id: 'host', title: 'Hôtes GPU', w: 200, keys: [] },
   ]
   if (mcp.length) columns.push({ id: 'mcp', title: 'Outils', w: 156, keys: [] })
 
@@ -680,6 +681,7 @@ export function buildLinkGraph(raw: LinkInput): GraphModel {
         hint: [profile.name, '→', service.name, `${service.active}/${service.capacity} places`, issue].filter(Boolean).join(' · '),
         width: Math.min(5.5, 1.4 + load * 0.45),
         bad: !!issue,
+        warn: service.state === 'drain',
         failover: false,
         ghost: false,
         barred: from.barred || to.barred,
@@ -703,6 +705,7 @@ export function buildLinkGraph(raw: LinkInput): GraphModel {
       hint: [service.name, '→', service.host, `${service.active}/${service.capacity} places`, issue].filter(Boolean).join(' · '),
       width: Math.min(5.5, 1.5 + load * 0.55),
       bad: !!issue,
+      warn: service.state === 'drain',
       failover: false,
       ghost: false,
       barred: from.barred,
